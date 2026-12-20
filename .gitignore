@@ -1,0 +1,14 @@
+/target
+**/*.rs.bk
+.DS_Store
+
+# Apple (M3+)
+*.xcframework
+apple/**/*.xcodeproj
+apple/**/xcuserdata
+DerivedData/
+build/
+
+# Local
+*.csv
+!crates/**/tests/fixtures/*.csv

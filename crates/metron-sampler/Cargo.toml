@@ -1,0 +1,26 @@
+[package]
+name = "metron-sampler"
+description = "Read-only Apple Silicon sampler: core tiers, per-core load and process table for macOS, no root needed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["macos", "apple-silicon", "cpu", "process", "monitoring"]
+categories = ["os::macos-apis", "hardware-support", "development-tools::profiling"]
+
+[dependencies]
+libc.workspace = true
+mach2.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+core-foundation.workspace = true
+io-kit-sys.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

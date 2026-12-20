@@ -1,0 +1,25 @@
+[package]
+name = "metron-cli"
+description = "metron: a read-only top for Apple Silicon showing core tiers, per-core load and processes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["macos", "apple-silicon", "top", "cpu", "cli"]
+categories = ["command-line-utilities", "os::macos-apis", "development-tools::profiling"]
+
+[[bin]]
+name = "metron"
+path = "src/main.rs"
+
+[dependencies]
+metron-sampler.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

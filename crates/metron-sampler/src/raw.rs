@@ -1,0 +1,115 @@
+//! Raw data as read from the OS: cumulative counters, no rates.
+//!
+//! Everything here is plain data with serde derives so that real samples can
+//! be recorded as JSON fixtures and fed back into the pure functions in tests.
+//! Times are already converted from Mach absolute units to nanoseconds.
+
+use serde::{Deserialize, Serialize};
+
+/// One `hw.perflevelN.*` group. Index 0 is the fastest tier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawPerfLevel {
+    pub name: String,
+    pub physical_cpu: u32,
+    pub logical_cpu: u32,
+    pub l2_cache_bytes: u64,
+    pub cpus_per_l2: u32,
+}
+
+/// One child of IODeviceTree `cpus`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawCpuNode {
+    pub logical_id: u32,
+    pub cluster_id: u32,
+    /// `cluster-type` as found in the device tree, e.g. `"P"`, `"M"`, `"E"`.
+    pub cluster_type: String,
+}
+
+/// Everything topology is built from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawTopologyInput {
+    /// `machdep.cpu.brand_string`, e.g. "Apple M5 Pro".
+    pub chip: String,
+    pub perf_levels: Vec<RawPerfLevel>,
+    /// `None` when the device tree could not be read.
+    pub cpu_nodes: Option<Vec<RawCpuNode>>,
+}
+
+/// Cumulative scheduler ticks for one logical CPU
+/// (`PROCESSOR_CPU_LOAD_INFO`). These wrap at `u32::MAX`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawCoreTicks {
+    pub user: u32,
+    pub system: u32,
+    pub idle: u32,
+    pub nice: u32,
+}
+
+/// `PROC_PIDTBSDINFO` fields we use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawBsdInfo {
+    pub ppid: i32,
+    pub uid: u32,
+    /// `pbi_name` if set, else `pbi_comm`.
+    pub name: String,
+    pub nice: i32,
+    /// Process start time, microseconds since the Unix epoch. Used with the
+    /// pid to tell a recycled pid from the same process. `None` when only the
+    /// short BSD info was readable.
+    pub start_time_us: Option<u64>,
+}
+
+/// `PROC_PIDTASKINFO` fields we use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawTaskInfo {
+    pub threads: u32,
+    pub user_ns: u64,
+    pub system_ns: u64,
+}
+
+/// `proc_pid_rusage` fields we use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawRusage {
+    /// Which `RUSAGE_INFO_V*` flavor succeeded.
+    pub flavor: u32,
+    pub user_ns: u64,
+    pub system_ns: u64,
+    pub phys_footprint: u64,
+    pub disk_read: u64,
+    pub disk_written: u64,
+    pub pkg_idle_wakeups: u64,
+    pub interrupt_wakeups: u64,
+    /// Only in `RUSAGE_INFO_V6` and later.
+    pub energy_nj: Option<u64>,
+}
+
+/// One process. Each source can fail on its own (usually `EPERM` for
+/// processes owned by other users); the errno is kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawProcess {
+    pub pid: i32,
+    /// `PROC_PIDTBSDINFO`.
+    pub bsd: Result<RawBsdInfo, i32>,
+    /// Filled from `PROC_PIDT_SHORTBSDINFO` + `getpriority` only when `bsd`
+    /// failed, so the row still has a name, owner and parent.
+    #[serde(default)]
+    pub bsd_fallback: Option<RawBsdInfo>,
+    pub task: Result<RawTaskInfo, i32>,
+    pub rusage: Result<RawRusage, i32>,
+    /// `getpriority(PRIO_DARWIN_PROCESS)`: is the process darwin-backgrounded.
+    pub darwin_bg: Result<bool, i32>,
+    /// Resolved from `bsd.uid`; `None` when the uid has no passwd entry.
+    pub user: Option<String>,
+}
+
+/// One full raw sample.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawSample {
+    /// Wall clock, milliseconds since the Unix epoch.
+    pub taken_at_ms: u64,
+    /// `mach_absolute_time` in nanoseconds, used for deltas.
+    pub monotonic_ns: u64,
+    /// Indexed by logical CPU id.
+    pub cores: Vec<RawCoreTicks>,
+    pub processes: Vec<RawProcess>,
+}

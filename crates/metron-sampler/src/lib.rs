@@ -1,0 +1,48 @@
+//! Read-only sampler for Apple Silicon Macs.
+//!
+//! `metron-sampler` reads core topology, per-core load and the process table
+//! without root, and turns them into an immutable [`Snapshot`] once per tick.
+//!
+//! Layout:
+//! - [`raw`]: plain data read straight from the OS (counters, not rates).
+//! - `sys` (private): the only place with `unsafe` and macOS FFI.
+//! - [`topology`] and [`snapshot`]: pure functions from raw data to finished numbers.
+//! - [`Sampler`]: keeps the previous raw sample and computes deltas.
+//!
+//! Metron never changes anything: no priority, QoS or affinity calls.
+
+#![deny(unsafe_code)]
+
+mod error;
+pub mod raw;
+mod sampler;
+pub mod snapshot;
+#[allow(unsafe_code)]
+mod sys;
+pub mod topology;
+
+pub use error::{Error, Result};
+pub use sampler::Sampler;
+pub use snapshot::{
+    CoreSample, FailedField, FieldSource, ProcessRow, Snapshot, TierInfo, build_snapshot,
+};
+pub use topology::{CpuInfo, Tier, Topology, TopologySource};
+
+/// Read the inputs topology is built from: chip name, perf levels and,
+/// when reachable, the IODeviceTree `cpus` nodes.
+pub fn read_topology_input() -> Result<raw::RawTopologyInput> {
+    sys::read_topology_input()
+}
+
+/// The uid Metron runs as; processes of other uids are usually `restricted`.
+pub fn current_uid() -> u32 {
+    sys::current_uid()
+}
+
+/// Take one raw sample of per-core ticks and the process table.
+///
+/// Sampling is a separate, stateful step so that fixtures for tests can be
+/// recorded from a real machine (`metron record-fixture`).
+pub fn collect_raw_sample() -> Result<raw::RawSample> {
+    sys::Collector::new().collect()
+}

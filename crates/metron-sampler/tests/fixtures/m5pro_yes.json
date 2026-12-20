@@ -1,0 +1,506 @@
+{
+  "cur": {
+    "cores": [
+      {
+        "idle": 645267,
+        "nice": 0,
+        "system": 111100,
+        "user": 224578
+      },
+      {
+        "idle": 656538,
+        "nice": 0,
+        "system": 101614,
+        "user": 223585
+      },
+      {
+        "idle": 668208,
+        "nice": 0,
+        "system": 93971,
+        "user": 220157
+      },
+      {
+        "idle": 679720,
+        "nice": 0,
+        "system": 88816,
+        "user": 214263
+      },
+      {
+        "idle": 690794,
+        "nice": 0,
+        "system": 84526,
+        "user": 207868
+      },
+      {
+        "idle": 655632,
+        "nice": 0,
+        "system": 104862,
+        "user": 220633
+      },
+      {
+        "idle": 665012,
+        "nice": 0,
+        "system": 97867,
+        "user": 218998
+      },
+      {
+        "idle": 675814,
+        "nice": 0,
+        "system": 91299,
+        "user": 215349
+      },
+      {
+        "idle": 686600,
+        "nice": 0,
+        "system": 86432,
+        "user": 209878
+      },
+      {
+        "idle": 696661,
+        "nice": 0,
+        "system": 82748,
+        "user": 203875
+      },
+      {
+        "idle": 561302,
+        "nice": 0,
+        "system": 115843,
+        "user": 306093
+      },
+      {
+        "idle": 574435,
+        "nice": 0,
+        "system": 111013,
+        "user": 298026
+      },
+      {
+        "idle": 582397,
+        "nice": 0,
+        "system": 108333,
+        "user": 292915
+      },
+      {
+        "idle": 585394,
+        "nice": 0,
+        "system": 107175,
+        "user": 291193
+      },
+      {
+        "idle": 586896,
+        "nice": 0,
+        "system": 106509,
+        "user": 290441
+      }
+    ],
+    "monotonic_ns": 9848562564375,
+    "processes": [
+      {
+        "bsd": {
+          "Ok": {
+            "name": "yes",
+            "nice": 5,
+            "ppid": 75014,
+            "start_time_us": 1797760599186918,
+            "uid": 501
+          }
+        },
+        "bsd_fallback": null,
+        "darwin_bg": {
+          "Ok": false
+        },
+        "pid": 75256,
+        "rusage": {
+          "Ok": {
+            "disk_read": 0,
+            "disk_written": 0,
+            "energy_nj": 25346438397,
+            "flavor": 6,
+            "interrupt_wakeups": 0,
+            "phys_footprint": 1147120,
+            "pkg_idle_wakeups": 0,
+            "system_ns": 5924170208,
+            "user_ns": 1082385041
+          }
+        },
+        "task": {
+          "Ok": {
+            "system_ns": 5924169416,
+            "threads": 1,
+            "user_ns": 1082384791
+          }
+        },
+        "user": "dev"
+      },
+      {
+        "bsd": {
+          "Err": 1
+        },
+        "bsd_fallback": {
+          "name": "corespeechd_system",
+          "nice": 0,
+          "ppid": 1,
+          "start_time_us": null,
+          "uid": 306
+        },
+        "darwin_bg": {
+          "Err": 1
+        },
+        "pid": 379,
+        "rusage": {
+          "Err": 1
+        },
+        "task": {
+          "Err": 1
+        },
+        "user": "_corespeechd"
+      },
+      {
+        "bsd": {
+          "Err": 1
+        },
+        "bsd_fallback": {
+          "name": "launchd",
+          "nice": 0,
+          "ppid": 0,
+          "start_time_us": null,
+          "uid": 0
+        },
+        "darwin_bg": {
+          "Err": 1
+        },
+        "pid": 1,
+        "rusage": {
+          "Err": 1
+        },
+        "task": {
+          "Err": 1
+        },
+        "user": "root"
+      },
+      {
+        "bsd": {
+          "Err": 1
+        },
+        "bsd_fallback": {
+          "name": "kernel_task",
+          "nice": 0,
+          "ppid": 0,
+          "start_time_us": null,
+          "uid": 0
+        },
+        "darwin_bg": {
+          "Ok": false
+        },
+        "pid": 0,
+        "rusage": {
+          "Err": 1
+        },
+        "task": {
+          "Err": 1
+        },
+        "user": "root"
+      }
+    ],
+    "taken_at_ms": 1797760606425
+  },
+  "prev": {
+    "cores": [
+      {
+        "idle": 645207,
+        "nice": 0,
+        "system": 111094,
+        "user": 224543
+      },
+      {
+        "idle": 656483,
+        "nice": 0,
+        "system": 101609,
+        "user": 223544
+      },
+      {
+        "idle": 668154,
+        "nice": 0,
+        "system": 93960,
+        "user": 220120
+      },
+      {
+        "idle": 679664,
+        "nice": 0,
+        "system": 88810,
+        "user": 214223
+      },
+      {
+        "idle": 690740,
+        "nice": 0,
+        "system": 84522,
+        "user": 207826
+      },
+      {
+        "idle": 655585,
+        "nice": 0,
+        "system": 104853,
+        "user": 220589
+      },
+      {
+        "idle": 664965,
+        "nice": 0,
+        "system": 97860,
+        "user": 218952
+      },
+      {
+        "idle": 675767,
+        "nice": 0,
+        "system": 91290,
+        "user": 215304
+      },
+      {
+        "idle": 686548,
+        "nice": 0,
+        "system": 86427,
+        "user": 209835
+      },
+      {
+        "idle": 696608,
+        "nice": 0,
+        "system": 82742,
+        "user": 203832
+      },
+      {
+        "idle": 561282,
+        "nice": 0,
+        "system": 115829,
+        "user": 306026
+      },
+      {
+        "idle": 574415,
+        "nice": 0,
+        "system": 111001,
+        "user": 297958
+      },
+      {
+        "idle": 582377,
+        "nice": 0,
+        "system": 108320,
+        "user": 292847
+      },
+      {
+        "idle": 585375,
+        "nice": 0,
+        "system": 107159,
+        "user": 291126
+      },
+      {
+        "idle": 586877,
+        "nice": 0,
+        "system": 106493,
+        "user": 290375
+      }
+    ],
+    "monotonic_ns": 9847547957833,
+    "processes": [
+      {
+        "bsd": {
+          "Ok": {
+            "name": "yes",
+            "nice": 5,
+            "ppid": 75014,
+            "start_time_us": 1797760599186918,
+            "uid": 501
+          }
+        },
+        "bsd_fallback": null,
+        "darwin_bg": {
+          "Ok": false
+        },
+        "pid": 75256,
+        "rusage": {
+          "Ok": {
+            "disk_read": 0,
+            "disk_written": 0,
+            "energy_nj": 21262378376,
+            "flavor": 6,
+            "interrupt_wakeups": 0,
+            "phys_footprint": 1147120,
+            "pkg_idle_wakeups": 0,
+            "system_ns": 5094759000,
+            "user_ns": 925415000
+          }
+        },
+        "task": {
+          "Ok": {
+            "system_ns": 5094757208,
+            "threads": 1,
+            "user_ns": 925414541
+          }
+        },
+        "user": "dev"
+      },
+      {
+        "bsd": {
+          "Err": 1
+        },
+        "bsd_fallback": {
+          "name": "corespeechd_system",
+          "nice": 0,
+          "ppid": 1,
+          "start_time_us": null,
+          "uid": 306
+        },
+        "darwin_bg": {
+          "Err": 1
+        },
+        "pid": 379,
+        "rusage": {
+          "Err": 1
+        },
+        "task": {
+          "Err": 1
+        },
+        "user": "_corespeechd"
+      },
+      {
+        "bsd": {
+          "Err": 1
+        },
+        "bsd_fallback": {
+          "name": "launchd",
+          "nice": 0,
+          "ppid": 0,
+          "start_time_us": null,
+          "uid": 0
+        },
+        "darwin_bg": {
+          "Err": 1
+        },
+        "pid": 1,
+        "rusage": {
+          "Err": 1
+        },
+        "task": {
+          "Err": 1
+        },
+        "user": "root"
+      },
+      {
+        "bsd": {
+          "Err": 1
+        },
+        "bsd_fallback": {
+          "name": "kernel_task",
+          "nice": 0,
+          "ppid": 0,
+          "start_time_us": null,
+          "uid": 0
+        },
+        "darwin_bg": {
+          "Ok": false
+        },
+        "pid": 0,
+        "rusage": {
+          "Err": 1
+        },
+        "task": {
+          "Err": 1
+        },
+        "user": "root"
+      }
+    ],
+    "taken_at_ms": 1797760605410
+  },
+  "topology_input": {
+    "chip": "Apple M5 Pro",
+    "cpu_nodes": [
+      {
+        "cluster_id": 0,
+        "cluster_type": "M",
+        "logical_id": 0
+      },
+      {
+        "cluster_id": 0,
+        "cluster_type": "M",
+        "logical_id": 1
+      },
+      {
+        "cluster_id": 0,
+        "cluster_type": "M",
+        "logical_id": 2
+      },
+      {
+        "cluster_id": 0,
+        "cluster_type": "M",
+        "logical_id": 3
+      },
+      {
+        "cluster_id": 0,
+        "cluster_type": "M",
+        "logical_id": 4
+      },
+      {
+        "cluster_id": 1,
+        "cluster_type": "M",
+        "logical_id": 5
+      },
+      {
+        "cluster_id": 1,
+        "cluster_type": "M",
+        "logical_id": 6
+      },
+      {
+        "cluster_id": 1,
+        "cluster_type": "M",
+        "logical_id": 7
+      },
+      {
+        "cluster_id": 1,
+        "cluster_type": "M",
+        "logical_id": 8
+      },
+      {
+        "cluster_id": 1,
+        "cluster_type": "M",
+        "logical_id": 9
+      },
+      {
+        "cluster_id": 2,
+        "cluster_type": "P",
+        "logical_id": 10
+      },
+      {
+        "cluster_id": 2,
+        "cluster_type": "P",
+        "logical_id": 11
+      },
+      {
+        "cluster_id": 2,
+        "cluster_type": "P",
+        "logical_id": 12
+      },
+      {
+        "cluster_id": 2,
+        "cluster_type": "P",
+        "logical_id": 13
+      },
+      {
+        "cluster_id": 2,
+        "cluster_type": "P",
+        "logical_id": 14
+      }
+    ],
+    "perf_levels": [
+      {
+        "cpus_per_l2": 5,
+        "l2_cache_bytes": 16777216,
+        "logical_cpu": 5,
+        "name": "Super",
+        "physical_cpu": 5
+      },
+      {
+        "cpus_per_l2": 5,
+        "l2_cache_bytes": 8388608,
+        "logical_cpu": 10,
+        "name": "Performance",
+        "physical_cpu": 10
+      }
+    ]
+  }
+}
