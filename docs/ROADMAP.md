@@ -1,0 +1,95 @@
+# Roadmap
+
+Metron is a free, open-source, read-only inspector for processes and CPU cores. It shows both what each process did over time and how the load spreads over the CPU's core tiers, with their frequency, residency and power. Most tools show only one of these: hardware monitors list just the top few processes, and process explorers ignore core types.
+
+This roadmap takes Metron from a Mac app to macOS and Windows. Mac and Windows milestones alternate.
+
+**What never changes**
+
+- **Read-only.** Metron never changes a process's priority, QoS, affinity or anything else.
+- **No sudo, kernel extension or driver.** Everything is read from user space.
+- **No telemetry and no outbound network.** The only network feature planned is an optional local endpoint, in M9.
+- **Tier names come from the operating system.** Metron never hardcodes "P" or "E".
+- **Builds are unsigned.** The Mac app isn't notarized and Windows builds aren't code-signed. Both READMEs explain how to approve the app on first launch, or how to build it from source.
+
+## At a glance
+
+| Milestone | Platform | Theme |
+| --- | --- | --- |
+| M1–M6 | macOS | Sampler, CLI, app, process grid, inspector, release 0.1.0 *(done)* |
+| M7 | macOS | Trust and honest numbers |
+| W1 | Windows | Cross-platform sampler and CLI |
+| M8 | macOS | What happened while you weren't looking |
+| W2 | Windows | The Windows app |
+| M9 | Both | Developer integrations |
+| W3 | Windows | Windows depth |
+| Later | Both | Deep trace (opt-in) |
+
+## M7: Trust and honest numbers (macOS)
+
+- **CPU % that accounts for frequency.** Each tier and cluster gets a "capacity used" figure: active residency × frequency ÷ the tier's top frequency. It sits next to the tick-based load. Every CPU % column says which figure it shows, for example "% of one core" or "% of tier capacity".
+- **"Why Metron's CPU % differs from Activity Monitor":** a short explainer in the docs.
+- **Honest power.** On macOS 27, CPU watts are estimates. Metron will label them that way and show how old each reading is.
+- **Trust statement.** The README and the About panel list what Metron does not do. The overhead per tick is published, and Metron's own CPU and memory use appear in the status bar.
+- **Process Explorer touches:**
+  - new processes are highlighted briefly;
+  - exited processes stay greyed out for a few seconds before they disappear;
+  - a CPU sparkline column;
+  - a tier summary in the status bar.
+- **Faster ticks.** A cheaper Rust-to-Swift conversion of each snapshot.
+- **Easier install:**
+  - a Homebrew tap, with a formula that builds the CLI from source and a cask for the app;
+  - a step-by-step "Open Anyway" guide.
+
+## W1: Cross-platform sampler and CLI (Windows)
+
+- `metron-sampler` gains a Windows backend next to the macOS one. All of it runs in user mode, with no admin rights and no driver:
+  - **Processes:** the system process list, which reports CPU times, threads, memory, I/O and start time for every process, protected ones included.
+  - **Topology:** core tiers from the OS's efficiency classes, and clusters from shared L3 caches (CCDs on AMD, modules on Intel).
+  - **Frequency:** effective frequency and a frequency-aware CPU %, the same figure as Task Manager's "CPU Utility".
+  - **Residency:** C-state time per core.
+  - **Power and temperature:** read where Windows exposes them, and reported as unavailable otherwise.
+- **Tier names:** Windows doesn't name its core tiers, so Metron labels them by rank ("Tier 1 · fastest") and never guesses "P" or "E".
+- **CLI:** `metron top` and `metron record` work on Windows, and the CSV format stays the same.
+- **Install:** `cargo install metron-cli`, winget and Scoop.
+- **CI:** builds and tests on Windows.
+
+## M8: What happened while you weren't looking (macOS)
+
+- **Background recorder:** an opt-in agent that records a compact history while the window is closed. It runs as a per-user LaunchAgent, without root. Files rotate by age and size; by default it keeps 7 days, up to 500 MB.
+- **Timeline window:** pick a range (an hour, a day, a week) and see the graph with its spikes and alerts. Click any moment to see the top processes, tier load and power at that second. Questions such as "what used the CPU between 02:00 and 04:00?" become one click.
+- **Menu-bar extra:** tier load and power at a glance, with the latest events and alerts.
+- **Shared model crate:** event detection, alerts, insights and history move into a shared Rust crate, `metron-model`, used by the app, the recorder and the Windows app.
+
+## W2: The Windows app
+
+A native WinUI 3 app built on the same Rust core, with the Mac app's features:
+
+- a history graph, with tiles for each tier and cluster;
+- a process tree or flat list, with icons and pinning;
+- the inspector;
+- the event log and recording;
+- Insights and alerts, with alerts shown as Windows notifications.
+
+It ships as a zip and through winget.
+
+## M9: Developer integrations (both)
+
+- `metron top --json` and `--ndjson`, with a versioned schema.
+- `metron serve`: an opt-in Prometheus/OpenMetrics endpoint, bound to localhost only.
+- `metron replay`: plays a recording or the recorder's history back.
+- `metron-sampler` and `metron-model` documented as libraries for process sampling and core-tier topology.
+
+## W3: Windows depth
+
+- Effective clock and C-state residency per tier and cluster.
+- Performance-limit reasons, which explain why a core runs below its top frequency.
+- The background recorder on Windows, as a per-user task at logon, with the Timeline and a tray icon.
+
+## Later: Deep trace (optional, both)
+
+Per-thread attribution to core tiers, answering "how much of this process ran on the fastest cores?". It would use kdebug scheduler events through a root helper on macOS and ETW context switches on Windows. It is strictly opt-in, separate from the default app, and still read-only.
+
+## Contributing hardware data
+
+The Windows tier logic is tested with recorded fixtures, so it can be checked on CPUs the maintainers don't have. If you have an Intel hybrid (12th gen or later, or Core Ultra), Snapdragon X or Zen 4c/5c machine, a fixture from `metron record-fixture` helps. Instructions will come with W1.
