@@ -6,7 +6,8 @@
 //! Layout:
 //! - [`raw`]: plain data read straight from the OS (counters, not rates).
 //! - `sys` (private): the only place with `unsafe` and macOS FFI.
-//! - [`topology`] and [`snapshot`]: pure functions from raw data to finished numbers.
+//! - [`topology`], [`power`] and [`snapshot`]: pure functions from raw data to finished numbers.
+//! - [`record`]: CSV session recording.
 //! - [`Sampler`]: keeps the previous raw sample and computes deltas.
 //!
 //! Metron never changes anything: no priority, QoS or affinity calls.
@@ -14,7 +15,9 @@
 #![deny(unsafe_code)]
 
 mod error;
+pub mod power;
 pub mod raw;
+pub mod record;
 mod sampler;
 pub mod snapshot;
 #[allow(unsafe_code)]
@@ -22,9 +25,11 @@ mod sys;
 pub mod topology;
 
 pub use error::{Error, Result};
-pub use sampler::Sampler;
+pub use power::PowerSource;
+pub use sampler::{Sampler, start_power_source};
 pub use snapshot::{
-    CoreSample, FailedField, FieldSource, ProcessRow, Snapshot, TierInfo, build_snapshot,
+    ClusterSample, CoreSample, FailedField, FieldSource, GpuInfo, MemoryInfo, PowerInfo,
+    ProcessRow, Snapshot, SourceStatus, Temps, TierInfo, build_snapshot,
 };
 pub use topology::{CpuInfo, Tier, Topology, TopologySource};
 

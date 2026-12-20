@@ -1,7 +1,7 @@
 //! Calls the real macOS APIs once. No sleeps and no timing assertions: this
 //! only checks that each source returns sane, non-empty data on this machine.
 
-use metron_sampler::{Sampler, TopologySource};
+use metron_sampler::{Sampler, SourceStatus, TopologySource};
 
 #[test]
 fn real_sampler_returns_data() {
@@ -46,4 +46,31 @@ fn real_sampler_returns_data() {
         .find(|p| p.pid == 1)
         .expect("pid 1 listed");
     assert_eq!(launchd.name, "launchd");
+
+    // Every cluster in the topology appears once.
+    let mut clusters: Vec<u32> = topo.cpus.iter().map(|c| c.cluster_id).collect();
+    clusters.sort_unstable();
+    clusters.dedup();
+    assert_eq!(snap.clusters.len(), clusters.len());
+
+    // IOReport may legitimately be unavailable; if it is, nothing else breaks.
+    match &snap.power_status {
+        SourceStatus::Available => {
+            let p = snap.power.as_ref().expect("power present when available");
+            assert!(p.cpu_w >= 0.0 && p.chip_w >= 0.0);
+            assert!(snap.memory.as_ref().is_some_and(|m| m.ram_total > 0));
+        }
+        SourceStatus::Unavailable { reason } => {
+            eprintln!("note: power unavailable: {reason}");
+            assert!(snap.power.is_none());
+        }
+    }
+}
+
+#[test]
+fn sampler_without_power_still_samples() {
+    let mut sampler = Sampler::without_power().expect("sampler starts");
+    let snap = sampler.tick().expect("tick succeeds");
+    assert!(snap.power.is_none());
+    assert!(!snap.cores.is_empty());
 }

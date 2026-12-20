@@ -5,7 +5,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::raw::{RawCoreTicks, RawProcess, RawSample};
+use crate::power::{CoreActivity, active_weighted_mhz, map_cores, mean_active_pct};
+use crate::raw::{PowerReading, RawCoreTicks, RawProcess, RawSample};
 use crate::topology::{Topology, TopologySource};
 use crate::{Error, Result};
 
@@ -19,8 +20,19 @@ pub struct Snapshot {
     pub chip: String,
     pub topology_source: TopologySource,
     pub tiers: Vec<TierInfo>,
+    /// Ordered by cluster id.
+    pub clusters: Vec<ClusterSample>,
     /// Indexed by logical CPU id.
     pub cores: Vec<CoreSample>,
+    /// Whether frequency, residency, power, temperature and memory figures
+    /// (IOReport/SMC via macmon) are available this tick.
+    pub power_status: SourceStatus,
+    /// Why per-core frequency/residency could not be matched, if so.
+    pub power_note: Option<String>,
+    pub power: Option<PowerInfo>,
+    pub gpu: Option<GpuInfo>,
+    pub temps: Option<Temps>,
+    pub memory: Option<MemoryInfo>,
     /// Ordered by pid.
     pub processes: Vec<ProcessRow>,
     /// Average over all cores, 0–100.
@@ -43,6 +55,24 @@ pub struct TierInfo {
     pub cluster_ids: Vec<u32>,
     /// Average load over the tier's cores, 0–100.
     pub load_pct: f64,
+    /// Average frequency while active; `None` if idle or unavailable.
+    pub freq_mhz: Option<u32>,
+    /// Mean active residency over the tier's cores, 0–100.
+    pub active_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClusterSample {
+    pub cluster_id: u32,
+    /// Index into [`Snapshot::tiers`].
+    pub tier: usize,
+    pub logical_ids: Vec<u32>,
+    /// Average load over the cluster's cores, 0–100.
+    pub load_pct: f64,
+    /// Average frequency while active; `None` if idle or unavailable.
+    pub freq_mhz: Option<u32>,
+    /// Mean active residency, 0–100.
+    pub active_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55,6 +85,52 @@ pub struct CoreSample {
     pub user_pct: f64,
     pub system_pct: f64,
     pub total_pct: f64,
+    /// Average frequency while active; `None` if idle or unavailable.
+    pub freq_mhz: Option<u32>,
+    /// Active residency, 0–100 (hardware view; compare with `total_pct`).
+    pub active_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SourceStatus {
+    Available,
+    Unavailable { reason: String },
+}
+
+/// Power over the interval, watts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PowerInfo {
+    pub cpu_w: f64,
+    pub gpu_w: f64,
+    pub ane_w: f64,
+    pub ram_w: f64,
+    /// Whole SoC: CPU + GPU + ANE + DRAM + other rails.
+    pub chip_w: f64,
+    /// Whole machine from the SMC, when reported.
+    pub system_w: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GpuInfo {
+    /// Average frequency while active; `None` if idle.
+    pub freq_mhz: Option<u32>,
+    pub active_pct: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Temps {
+    pub cpu_c: Option<f64>,
+    pub gpu_c: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryInfo {
+    pub ram_total: u64,
+    pub ram_used: u64,
+    pub swap_total: u64,
+    pub swap_used: u64,
+    pub pressure_pct: Option<u8>,
 }
 
 /// Which read failed for a process.
@@ -118,7 +194,15 @@ pub struct ProcessRow {
 /// disk, wakeups and energy toward this tick, so short-lived processes still
 /// show up. A process missing from `prev` with an unknown start time gets 0
 /// rates. Processes in `prev` but not `cur` have exited and are dropped.
-pub fn build_snapshot(topology: &Topology, prev: &RawSample, cur: &RawSample) -> Result<Snapshot> {
+///
+/// `power` is the frequency/residency/power reading for the same interval;
+/// `PowerReading::Unavailable` leaves those fields `None` and changes nothing else.
+pub fn build_snapshot(
+    topology: &Topology,
+    prev: &RawSample,
+    cur: &RawSample,
+    power: &PowerReading,
+) -> Result<Snapshot> {
     if prev.cores.len() != cur.cores.len() {
         return Err(Error::CoreCountChanged {
             prev: prev.cores.len(),
@@ -134,6 +218,11 @@ pub fn build_snapshot(topology: &Topology, prev: &RawSample, cur: &RawSample) ->
     }
 
     let dt_ns = cur.monotonic_ns.saturating_sub(prev.monotonic_ns);
+    let core_map = map_cores(topology, power);
+    let activity = |ids: &mut dyn Iterator<Item = usize>| -> Vec<CoreActivity> {
+        ids.filter_map(|i| core_map.cores.get(i).copied().flatten())
+            .collect()
+    };
 
     let cores: Vec<CoreSample> = topology
         .cpus
@@ -141,6 +230,7 @@ pub fn build_snapshot(topology: &Topology, prev: &RawSample, cur: &RawSample) ->
         .zip(prev.cores.iter().zip(&cur.cores))
         .map(|(cpu, (p, c))| {
             let (user_pct, system_pct) = core_load(p, c);
+            let act = core_map.cores[cpu.logical_id as usize];
             CoreSample {
                 logical_id: cpu.logical_id,
                 tier: cpu.tier,
@@ -148,6 +238,8 @@ pub fn build_snapshot(topology: &Topology, prev: &RawSample, cur: &RawSample) ->
                 user_pct,
                 system_pct,
                 total_pct: user_pct + system_pct,
+                freq_mhz: act.and_then(|a| active_weighted_mhz([&a])),
+                active_pct: act.map(|a| a.active_ratio * 100.0),
             }
         })
         .collect();
@@ -160,17 +252,62 @@ pub fn build_snapshot(topology: &Topology, prev: &RawSample, cur: &RawSample) ->
     let tiers = topology
         .tiers
         .iter()
-        .map(|t| TierInfo {
-            index: t.index,
-            name: t.name.clone(),
-            core_count: t.core_count,
-            cluster_ids: t.cluster_ids.clone(),
-            load_pct: mean(
-                &|c| c.total_pct,
-                &mut cores.iter().filter(|c| c.tier == t.index),
-            ),
+        .map(|t| {
+            let act = activity(
+                &mut cores
+                    .iter()
+                    .filter(|c| c.tier == t.index)
+                    .map(|c| c.logical_id as usize),
+            );
+            TierInfo {
+                index: t.index,
+                name: t.name.clone(),
+                core_count: t.core_count,
+                cluster_ids: t.cluster_ids.clone(),
+                load_pct: mean(
+                    &|c| c.total_pct,
+                    &mut cores.iter().filter(|c| c.tier == t.index),
+                ),
+                freq_mhz: active_weighted_mhz(&act),
+                active_pct: if act.is_empty() {
+                    None
+                } else {
+                    mean_active_pct(&act)
+                },
+            }
         })
         .collect();
+
+    let mut cluster_ids: Vec<(u32, usize)> = cores.iter().map(|c| (c.cluster_id, c.tier)).collect();
+    cluster_ids.sort_unstable();
+    cluster_ids.dedup();
+    let clusters = cluster_ids
+        .into_iter()
+        .map(|(cluster_id, tier)| {
+            let members: Vec<&CoreSample> = cores
+                .iter()
+                .filter(|c| c.cluster_id == cluster_id && c.tier == tier)
+                .collect();
+            let act = activity(&mut members.iter().map(|c| c.logical_id as usize));
+            ClusterSample {
+                cluster_id,
+                tier,
+                logical_ids: members.iter().map(|c| c.logical_id).collect(),
+                load_pct: mean(&|c| c.total_pct, &mut members.iter().copied()),
+                freq_mhz: active_weighted_mhz(&act),
+                active_pct: if act.is_empty() {
+                    None
+                } else {
+                    mean_active_pct(&act)
+                },
+            }
+        })
+        .collect();
+
+    let sample = match power {
+        PowerReading::Available(s) => Some(s),
+        PowerReading::Unavailable(_) => None,
+    };
 
     let prev_by_pid: HashMap<i32, &RawProcess> =
         prev.processes.iter().map(|p| (p.pid, p)).collect();
@@ -194,6 +331,37 @@ pub fn build_snapshot(topology: &Topology, prev: &RawSample, cur: &RawSample) ->
         interval_ms: dt_ns as f64 / 1e6,
         chip: topology.chip.clone(),
         topology_source: topology.source,
+        power_status: match power {
+            PowerReading::Available(_) => SourceStatus::Available,
+            PowerReading::Unavailable(reason) => SourceStatus::Unavailable {
+                reason: reason.clone(),
+            },
+        },
+        power_note: core_map.note.clone(),
+        power: sample.map(|s| PowerInfo {
+            cpu_w: s.cpu_w,
+            gpu_w: s.gpu_w,
+            ane_w: s.ane_w,
+            ram_w: s.ram_w,
+            chip_w: s.chip_w,
+            system_w: s.system_w,
+        }),
+        gpu: sample.map(|s| GpuInfo {
+            freq_mhz: (s.gpu_active_ratio > 0.0 && s.gpu_freq_mhz > 0).then_some(s.gpu_freq_mhz),
+            active_pct: s.gpu_active_ratio * 100.0,
+        }),
+        temps: sample.map(|s| Temps {
+            cpu_c: s.cpu_temp_c,
+            gpu_c: s.gpu_temp_c,
+        }),
+        memory: sample.map(|s| MemoryInfo {
+            ram_total: s.ram_total,
+            ram_used: s.ram_used,
+            swap_total: s.swap_total,
+            swap_used: s.swap_used,
+            pressure_pct: s.mem_pressure_pct,
+        }),
+        clusters,
         cpu_user_pct: mean(&|c| c.user_pct, &mut cores.iter()),
         cpu_system_pct: mean(&|c| c.system_pct, &mut cores.iter()),
         cpu_total_pct: mean(&|c| c.total_pct, &mut cores.iter()),

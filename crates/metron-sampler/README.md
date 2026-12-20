@@ -5,6 +5,9 @@ Read-only sampler for Apple Silicon Macs. No root needed. It reads:
 - core tiers and cluster membership (`hw.perflevelN.*`, IODeviceTree `cpus`)
 - per-core load (`host_processor_info`)
 - the process table (`libproc`: CPU time, footprint, disk I/O, wakeups, energy)
+- frequency, active residency and power per core, cluster and tier, plus GPU, temperatures and memory (IOReport/SMC via `macmon`, optional: if it fails, the snapshot says so and everything else still works)
+
+It also includes CSV writers for recording sessions (`record::SystemCsv`, `record::ProcessCsv`).
 
 It turns them into an immutable `Snapshot` once per tick.
 

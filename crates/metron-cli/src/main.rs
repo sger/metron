@@ -1,6 +1,7 @@
 //! `metron`: a read-only `top` for Apple Silicon.
 
 mod probe;
+mod record;
 mod render;
 
 use std::io::{self, Write};
@@ -26,6 +27,10 @@ struct Cli {
 enum Command {
     /// Live view: tiers, one bar per core, and the busiest processes.
     Top(TopArgs),
+    /// Record snapshots to CSV until Ctrl-C, for --duration, or while a command runs.
+    ///
+    /// Example: metron record build.csv --procs build-procs.csv -- cargo build --release
+    Record(record::RecordArgs),
     /// Report which per-process reads fail (EPERM etc.) and for whom.
     #[command(hide = true)]
     ProbePerms {
@@ -58,11 +63,18 @@ struct TopArgs {
     /// Refresh interval in milliseconds.
     #[arg(long, default_value_t = 1000)]
     interval_ms: u64,
+    /// Don't read frequency, residency, power, temperature or memory (IOReport).
+    #[arg(long)]
+    no_power: bool,
 }
 
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Top(args) => top(&args),
+        Command::Record(args) => {
+            let code = record::run(&args)?;
+            std::process::exit(code)
+        }
         Command::ProbePerms { interval_ms } => probe::run(Duration::from_millis(interval_ms)),
         Command::RecordFixture { pids, interval_ms } => {
             record_fixture(&pids, Duration::from_millis(interval_ms))
@@ -72,7 +84,12 @@ fn main() -> Result<()> {
 
 fn top(args: &TopArgs) -> Result<()> {
     let interval = Duration::from_millis(args.interval_ms.max(100));
-    let mut sampler = Sampler::new().context("starting sampler")?;
+    let mut sampler = if args.no_power {
+        Sampler::without_power()
+    } else {
+        Sampler::new()
+    }
+    .context("starting sampler")?;
     let stdout = io::stdout();
 
     loop {
@@ -111,9 +128,14 @@ fn top(args: &TopArgs) -> Result<()> {
 
 fn record_fixture(pids: &[i32], interval: Duration) -> Result<()> {
     let topology_input = metron_sampler::read_topology_input()?;
+    let mut power = metron_sampler::start_power_source();
     let mut prev = metron_sampler::collect_raw_sample()?;
     thread::sleep(interval);
     let mut cur = metron_sampler::collect_raw_sample()?;
+    let power = match &mut power {
+        Ok(source) => source.read(),
+        Err(reason) => metron_sampler::raw::PowerReading::Unavailable(reason.clone()),
+    };
     if !pids.is_empty() {
         prev.processes.retain(|p| pids.contains(&p.pid));
         cur.processes.retain(|p| pids.contains(&p.pid));
@@ -122,6 +144,7 @@ fn record_fixture(pids: &[i32], interval: Duration) -> Result<()> {
         "topology_input": topology_input,
         "prev": prev,
         "cur": cur,
+        "power": power,
     });
     serde_json::to_writer_pretty(io::stdout().lock(), &fixture)?;
     println!();

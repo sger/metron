@@ -1,0 +1,535 @@
+{
+  "cur": {
+    "cores": [
+      {
+        "idle": 724153,
+        "nice": 0,
+        "system": 125852,
+        "user": 267000
+      },
+      {
+        "idle": 736422,
+        "nice": 0,
+        "system": 115106,
+        "user": 266397
+      },
+      {
+        "idle": 749314,
+        "nice": 0,
+        "system": 106538,
+        "user": 262755
+      },
+      {
+        "idle": 762048,
+        "nice": 0,
+        "system": 100701,
+        "user": 256380
+      },
+      {
+        "idle": 774361,
+        "nice": 0,
+        "system": 95849,
+        "user": 249360
+      },
+      {
+        "idle": 733722,
+        "nice": 0,
+        "system": 119568,
+        "user": 263868
+      },
+      {
+        "idle": 744370,
+        "nice": 0,
+        "system": 111391,
+        "user": 262273
+      },
+      {
+        "idle": 756454,
+        "nice": 0,
+        "system": 103871,
+        "user": 258381
+      },
+      {
+        "idle": 768417,
+        "nice": 0,
+        "system": 98302,
+        "user": 252499
+      },
+      {
+        "idle": 779906,
+        "nice": 0,
+        "system": 94086,
+        "user": 245650
+      },
+      {
+        "idle": 622557,
+        "nice": 0,
+        "system": 130794,
+        "user": 366232
+      },
+      {
+        "idle": 636981,
+        "nice": 0,
+        "system": 125330,
+        "user": 357558
+      },
+      {
+        "idle": 646108,
+        "nice": 0,
+        "system": 122270,
+        "user": 351697
+      },
+      {
+        "idle": 649615,
+        "nice": 0,
+        "system": 120876,
+        "user": 349722
+      },
+      {
+        "idle": 651428,
+        "nice": 0,
+        "system": 120138,
+        "user": 348744
+      }
+    ],
+    "monotonic_ns": 11214781718083,
+    "processes": [
+      {
+        "bsd": {
+          "Ok": {
+            "name": "yes",
+            "nice": 5,
+            "ppid": 89972,
+            "start_time_us": 1797761970555560,
+            "uid": 501
+          }
+        },
+        "bsd_fallback": null,
+        "darwin_bg": {
+          "Ok": false
+        },
+        "pid": 89974,
+        "rusage": {
+          "Ok": {
+            "disk_read": 0,
+            "disk_written": 0,
+            "energy_nj": 12866366879,
+            "flavor": 6,
+            "interrupt_wakeups": 0,
+            "phys_footprint": 1147120,
+            "pkg_idle_wakeups": 0,
+            "system_ns": 1743104916,
+            "user_ns": 342378750
+          }
+        },
+        "task": {
+          "Ok": {
+            "system_ns": 1743103333,
+            "threads": 1,
+            "user_ns": 342378500
+          }
+        },
+        "user": "dev"
+      },
+      {
+        "bsd": {
+          "Err": 1
+        },
+        "bsd_fallback": {
+          "name": "launchd",
+          "nice": 0,
+          "ppid": 0,
+          "start_time_us": null,
+          "uid": 0
+        },
+        "darwin_bg": {
+          "Err": 1
+        },
+        "pid": 1,
+        "rusage": {
+          "Err": 1
+        },
+        "task": {
+          "Err": 1
+        },
+        "user": "root"
+      }
+    ],
+    "taken_at_ms": 1797761972655
+  },
+  "power": {
+    "available": {
+      "ane_w": 0.0,
+      "chip_w": 14.779001235961914,
+      "cpu_temp_c": 51.889705657958984,
+      "cpu_w": 12.086408615112305,
+      "gpu_active_ratio": 0.09264254570007324,
+      "gpu_freq_mhz": 338,
+      "gpu_temp_c": 47.41183090209961,
+      "gpu_w": 0.05837597697973251,
+      "mem_pressure_pct": 48,
+      "ram_total": 25769803776,
+      "ram_used": 21065744384,
+      "ram_w": 0.3797938823699951,
+      "swap_total": 2147483648,
+      "swap_used": 1186201600,
+      "system_w": 22.279809951782227,
+      "tiers": [
+        {
+          "cores": [
+            {
+              "active_ratio": 0.0,
+              "core_id": 0,
+              "die_id": 0,
+              "freq_mhz": 0
+            },
+            {
+              "active_ratio": 0.0,
+              "core_id": 1,
+              "die_id": 0,
+              "freq_mhz": 0
+            },
+            {
+              "active_ratio": 0.0,
+              "core_id": 2,
+              "die_id": 0,
+              "freq_mhz": 0
+            },
+            {
+              "active_ratio": 0.0,
+              "core_id": 3,
+              "die_id": 0,
+              "freq_mhz": 0
+            },
+            {
+              "active_ratio": 0.0,
+              "core_id": 4,
+              "die_id": 0,
+              "freq_mhz": 0
+            },
+            {
+              "active_ratio": 0.21507656574249268,
+              "core_id": 10,
+              "die_id": 0,
+              "freq_mhz": 1921
+            },
+            {
+              "active_ratio": 0.1673138439655304,
+              "core_id": 11,
+              "die_id": 0,
+              "freq_mhz": 1934
+            },
+            {
+              "active_ratio": 0.14678363502025604,
+              "core_id": 12,
+              "die_id": 0,
+              "freq_mhz": 1967
+            },
+            {
+              "active_ratio": 0.11144772917032242,
+              "core_id": 13,
+              "die_id": 0,
+              "freq_mhz": 1968
+            },
+            {
+              "active_ratio": 0.09363630414009094,
+              "core_id": 14,
+              "die_id": 0,
+              "freq_mhz": 2514
+            }
+          ],
+          "label": "P"
+        },
+        {
+          "cores": [
+            {
+              "active_ratio": 0.3461063802242279,
+              "core_id": 0,
+              "die_id": 0,
+              "freq_mhz": 4579
+            },
+            {
+              "active_ratio": 0.33851000666618347,
+              "core_id": 1,
+              "die_id": 0,
+              "freq_mhz": 4578
+            },
+            {
+              "active_ratio": 0.34834811091423035,
+              "core_id": 2,
+              "die_id": 0,
+              "freq_mhz": 4579
+            },
+            {
+              "active_ratio": 0.3521398603916168,
+              "core_id": 3,
+              "die_id": 0,
+              "freq_mhz": 4580
+            },
+            {
+              "active_ratio": 0.34578606486320496,
+              "core_id": 4,
+              "die_id": 0,
+              "freq_mhz": 4579
+            }
+          ],
+          "label": "S"
+        }
+      ]
+    }
+  },
+  "prev": {
+    "cores": [
+      {
+        "idle": 724055,
+        "nice": 0,
+        "system": 125851,
+        "user": 266998
+      },
+      {
+        "idle": 736324,
+        "nice": 0,
+        "system": 115106,
+        "user": 266395
+      },
+      {
+        "idle": 749217,
+        "nice": 0,
+        "system": 106537,
+        "user": 262752
+      },
+      {
+        "idle": 761950,
+        "nice": 0,
+        "system": 100701,
+        "user": 256377
+      },
+      {
+        "idle": 774262,
+        "nice": 0,
+        "system": 95849,
+        "user": 249359
+      },
+      {
+        "idle": 733641,
+        "nice": 0,
+        "system": 119558,
+        "user": 263858
+      },
+      {
+        "idle": 744284,
+        "nice": 0,
+        "system": 111385,
+        "user": 262265
+      },
+      {
+        "idle": 756366,
+        "nice": 0,
+        "system": 103865,
+        "user": 258374
+      },
+      {
+        "idle": 768326,
+        "nice": 0,
+        "system": 98298,
+        "user": 252493
+      },
+      {
+        "idle": 779814,
+        "nice": 0,
+        "system": 94082,
+        "user": 245646
+      },
+      {
+        "idle": 622489,
+        "nice": 0,
+        "system": 130777,
+        "user": 366215
+      },
+      {
+        "idle": 636914,
+        "nice": 0,
+        "system": 125311,
+        "user": 357543
+      },
+      {
+        "idle": 646042,
+        "nice": 0,
+        "system": 122251,
+        "user": 351681
+      },
+      {
+        "idle": 649548,
+        "nice": 0,
+        "system": 120858,
+        "user": 349706
+      },
+      {
+        "idle": 651362,
+        "nice": 0,
+        "system": 120119,
+        "user": 348727
+      }
+    ],
+    "monotonic_ns": 11213769809583,
+    "processes": [
+      {
+        "bsd": {
+          "Ok": {
+            "name": "yes",
+            "nice": 5,
+            "ppid": 89972,
+            "start_time_us": 1797761970555560,
+            "uid": 501
+          }
+        },
+        "bsd_fallback": null,
+        "darwin_bg": {
+          "Ok": false
+        },
+        "pid": 89974,
+        "rusage": {
+          "Ok": {
+            "disk_read": 0,
+            "disk_written": 0,
+            "energy_nj": 6714019238,
+            "flavor": 6,
+            "interrupt_wakeups": 0,
+            "phys_footprint": 1147120,
+            "pkg_idle_wakeups": 0,
+            "system_ns": 904463791,
+            "user_ns": 177026666
+          }
+        },
+        "task": {
+          "Ok": {
+            "system_ns": 904462666,
+            "threads": 1,
+            "user_ns": 177026500
+          }
+        },
+        "user": "dev"
+      },
+      {
+        "bsd": {
+          "Err": 1
+        },
+        "bsd_fallback": {
+          "name": "launchd",
+          "nice": 0,
+          "ppid": 0,
+          "start_time_us": null,
+          "uid": 0
+        },
+        "darwin_bg": {
+          "Err": 1
+        },
+        "pid": 1,
+        "rusage": {
+          "Err": 1
+        },
+        "task": {
+          "Err": 1
+        },
+        "user": "root"
+      }
+    ],
+    "taken_at_ms": 1797761971643
+  },
+  "topology_input": {
+    "chip": "Apple M5 Pro",
+    "cpu_nodes": [
+      {
+        "cluster_id": 0,
+        "cluster_type": "M",
+        "logical_id": 0
+      },
+      {
+        "cluster_id": 0,
+        "cluster_type": "M",
+        "logical_id": 1
+      },
+      {
+        "cluster_id": 0,
+        "cluster_type": "M",
+        "logical_id": 2
+      },
+      {
+        "cluster_id": 0,
+        "cluster_type": "M",
+        "logical_id": 3
+      },
+      {
+        "cluster_id": 0,
+        "cluster_type": "M",
+        "logical_id": 4
+      },
+      {
+        "cluster_id": 1,
+        "cluster_type": "M",
+        "logical_id": 5
+      },
+      {
+        "cluster_id": 1,
+        "cluster_type": "M",
+        "logical_id": 6
+      },
+      {
+        "cluster_id": 1,
+        "cluster_type": "M",
+        "logical_id": 7
+      },
+      {
+        "cluster_id": 1,
+        "cluster_type": "M",
+        "logical_id": 8
+      },
+      {
+        "cluster_id": 1,
+        "cluster_type": "M",
+        "logical_id": 9
+      },
+      {
+        "cluster_id": 2,
+        "cluster_type": "P",
+        "logical_id": 10
+      },
+      {
+        "cluster_id": 2,
+        "cluster_type": "P",
+        "logical_id": 11
+      },
+      {
+        "cluster_id": 2,
+        "cluster_type": "P",
+        "logical_id": 12
+      },
+      {
+        "cluster_id": 2,
+        "cluster_type": "P",
+        "logical_id": 13
+      },
+      {
+        "cluster_id": 2,
+        "cluster_type": "P",
+        "logical_id": 14
+      }
+    ],
+    "perf_levels": [
+      {
+        "cpus_per_l2": 5,
+        "l2_cache_bytes": 16777216,
+        "logical_cpu": 5,
+        "name": "Super",
+        "physical_cpu": 5
+      },
+      {
+        "cpus_per_l2": 5,
+        "l2_cache_bytes": 8388608,
+        "logical_cpu": 10,
+        "name": "Performance",
+        "physical_cpu": 10
+      }
+    ]
+  }
+}

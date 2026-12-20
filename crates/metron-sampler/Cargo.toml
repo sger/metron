@@ -18,6 +18,7 @@ thiserror.workspace = true
 serde.workspace = true
 core-foundation.workspace = true
 io-kit-sys.workspace = true
+macmon.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

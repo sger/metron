@@ -9,7 +9,7 @@
 //!
 //! Expected values were computed independently from the fixture's raw ticks.
 
-use metron_sampler::raw::{RawSample, RawTopologyInput};
+use metron_sampler::raw::{PowerReading, RawSample, RawTopologyInput};
 use metron_sampler::{FieldSource, ProcessRow, Snapshot, Topology, TopologySource, build_snapshot};
 use serde::Deserialize;
 
@@ -26,7 +26,11 @@ fn fixture() -> Fixture {
 
 fn build(f: &Fixture) -> Snapshot {
     let topo = Topology::from_input(&f.topology_input, f.cur.cores.len()).unwrap();
-    build_snapshot(&topo, &f.prev, &f.cur).unwrap()
+    build_snapshot(&topo, &f.prev, &f.cur, &no_power()).unwrap()
+}
+
+fn no_power() -> PowerReading {
+    PowerReading::Unavailable("not recorded in this fixture".into())
 }
 
 fn row(s: &Snapshot, pid: i32) -> &ProcessRow {
@@ -179,7 +183,7 @@ fn core_count_change_is_an_error() {
     let mut f = fixture();
     let topo = Topology::from_input(&f.topology_input, f.cur.cores.len()).unwrap();
     f.cur.cores.pop();
-    assert!(build_snapshot(&topo, &f.prev, &f.cur).is_err());
+    assert!(build_snapshot(&topo, &f.prev, &f.cur, &no_power()).is_err());
 }
 
 #[test]

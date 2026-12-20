@@ -4,32 +4,40 @@ A read-only process and core inspector for Apple Silicon Macs, laid out like Pro
 
 *Metron* is Greek for "measure".
 
-> **Status:** early development. Milestone 1 (Rust sampler + `metron` CLI) is done. The macOS app arrives in milestone 3.
+> **Status:** early development. Milestones 1 and 2 (Rust sampler, `metron top`, cluster metrics, CSV recording) are done. The macOS app arrives in milestone 3.
 
 ## What it shows
 
 - **Core tiers**, named as macOS reports them: Super / Performance on M5 Pro and Max, Performance / Efficiency on M1–M4. Tier names come from `sysctl` and are never hardcoded.
 - **Per-core load**, grouped by tier and cluster. Cluster membership comes from the IODeviceTree. On M5 Pro the Super cores are logical CPUs 10–14, not 0–4.
+- **Frequency and residency** per core, per cluster and per tier, from IOReport via [macmon](https://github.com/vladkens/macmon).
+- **Power:** CPU, GPU, ANE, DRAM, whole chip and whole system. Also GPU frequency, CPU and GPU temperatures, and memory pressure.
 - **Processes:** CPU %, CPU time, memory footprint, threads, disk I/O, wakeups, energy (power), nice, and the Darwin background ("demoted") flag.
 
 ```text
 Metron · Apple M5 Pro · Super ×5 · Performance ×10 · topology: device tree
-CPU  16.5%  (user 12.1%, sys 4.4%)  ·  646 processes  ·  3455 threads  ·  195 restricted
+CPU  13.5%  (user 9.3%, sys 4.2%)  ·  658 processes  ·  3650 threads  ·  198 restricted  ·  interval 1012 ms
+Power   CPU 1.36 W · GPU 0.09 W · ANE 0.00 W · DRAM 0.24 W · chip 2.73 W · system 19.3 W
+        GPU 338 MHz 12%  ·  temp CPU 62°C GPU 59°C  ·  RAM 19.8 GB / 24.0 GB · swap 1.1 GB · pressure 50%
 
-Super — 5 cores, cluster 2 — avg 28%
-  cpu10  c2  [█████████░░░░░░░░░░░░░░░░░░░░░]  29.7%
+Super — 5 cores — load 3% · active 4% · 2767 MHz
+  cpu10  c2  [██░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   7.0%   2616 MHz
   ...
-Performance — 10 cores, clusters 0, 1 — avg 11%
-  cpu0   c0  [███████░░░░░░░░░░░░░░░░░░░░░░░]  23.0%
+Performance — 10 cores — load 19% · active 20% · 1811 MHz
+  cluster 0 — load 37% · active 39% · 1811 MHz
+  cpu0   c0  [█████████████░░░░░░░░░░░░░░░░░]  42.6%   1819 MHz
+  ...
+  cluster 1 — load 0% · active 0% · —
+  cpu5   c1  [░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   0.0%          —
   ...
 
    PID NAME                     USER   THR   CPU%    CPU TIME  FOOTPRNT  WAKE/s   POWER  R
-  1658 Code Helper              you     24   52.6    27:55.31  186.0 MB       2  1262mW
+  1638 Code Helper              you     20   12.7     8:20.90  419.0 MB     259    58mW
 ```
 
 ## Install
 
-Requires macOS on Apple Silicon and Rust 1.85 or later.
+Requires macOS on Apple Silicon and Rust 1.88 or later.
 
 ```sh
 git clone https://github.com/sger/metron.git
@@ -44,7 +52,26 @@ metron top              # live view, refreshes every second
 metron top --once       # one frame after a 1 s warm-up, then exit
 metron top --json       # Snapshot as JSON, one line per tick
 metron top -n 40        # show 40 processes (default 20)
+metron top --no-power   # skip IOReport (frequency, power, temperatures)
 ```
+
+### Recording sessions
+
+`metron record` writes one CSV row per second, for comparing workloads such as builds or local LLMs.
+
+```sh
+# Record exactly while a command runs; exits with the command's exit code.
+metron record build.csv --procs build-procs.csv -- cargo build --release
+
+# Record for 60 s, or until Ctrl-C.
+metron record idle.csv --duration 60
+metron record session.csv
+```
+
+- `build.csv` has one wide row per tick: total, tier, cluster and per-core load, MHz and active residency; CPU/GPU/ANE/DRAM/chip/system watts; GPU MHz; temperatures; memory; process counts.
+- `build-procs.csv` (with `--procs`) has one row per process per tick at or above `--procs-min-cpu` (default 0.5%).
+
+Every row is flushed as it is written, so stopping with Ctrl-C loses nothing.
 
 ### Without root
 
@@ -56,7 +83,7 @@ Rust does the sampling. The planned Swift app will only display it.
 
 | Crate | Role |
 | --- | --- |
-| `metron-sampler` | Topology, per-core load and the process table. All macOS FFI is isolated in `src/sys/`. Snapshots are built by pure functions and tested against recorded fixtures. |
+| `metron-sampler` | Topology, per-core load, the process table, cluster frequency/residency/power (macmon, on its own thread, degrading to "unavailable"), and the CSV recorder. All macOS FFI is isolated in `src/sys/`. Snapshots are built by pure functions and tested against recorded fixtures. |
 | `metron-cli` | The `metron` binary. |
 | `metron-ffi` | UniFFI bindings for the macOS app (from milestone 3). |
 
@@ -65,7 +92,7 @@ Metron only reads. It never changes priority, QoS or affinity, and macOS has no 
 ## Roadmap
 
 1. ~~Rust sampler + CLI~~
-2. Cluster frequency, residency and power (IOReport via `macmon`); `metron record out.csv`
+2. ~~Cluster frequency, residency and power (IOReport via `macmon`); `metron record out.csv`~~
 3. SwiftUI app shell with a live per-core grid
 4. Process grid: sorting, filtering, All/Active toggle
 5. Inspector, graphs, event log, recording

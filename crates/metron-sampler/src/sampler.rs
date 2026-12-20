@@ -1,20 +1,51 @@
-use crate::raw::RawSample;
+use crate::power::PowerSource;
+use crate::raw::{PowerReading, RawSample};
 use crate::snapshot::{Snapshot, build_snapshot};
 use crate::topology::Topology;
 use crate::{Result, sys};
 
 /// Pull-based sampler. Call [`Sampler::tick`] about once a second; each call
 /// returns a finished [`Snapshot`] covering the time since the previous call
-/// (or since [`Sampler::new`] for the first tick).
+/// (or since the sampler was created, for the first tick).
+///
+/// `Sampler` is `Send`, so it can live on a background thread or actor.
 pub struct Sampler {
     topology: Topology,
     collector: sys::Collector,
     prev: RawSample,
+    power: Result<Box<dyn PowerSource>, String>,
 }
 
+// The app (M3) drives the sampler from a background actor through UniFFI,
+// which requires `Send`. Keep it that way.
+const _: () = {
+    const fn assert_send<T: Send>() {}
+    assert_send::<Sampler>();
+};
+
 impl Sampler {
-    /// Read the topology and take the baseline sample.
+    /// Read the topology, start the IOReport (macmon) power source and take
+    /// the baseline sample. If the power source can't start, the sampler
+    /// still works and reports power as unavailable.
     pub fn new() -> Result<Self> {
+        let power = sys::MacmonWorker::start().map(|w| Box::new(w) as Box<dyn PowerSource>);
+        Self::build(power)
+    }
+
+    /// A sampler without frequency, residency, power, temperature or memory
+    /// figures (no IOReport access at all).
+    pub fn without_power() -> Result<Self> {
+        Self::build(Err("disabled".into()))
+    }
+
+    /// A sampler with a custom power source (tests, or an alternative backend).
+    pub fn with_power_source(source: Box<dyn PowerSource>) -> Result<Self> {
+        Self::build(Ok(source))
+    }
+
+    fn build(power: Result<Box<dyn PowerSource>, String>) -> Result<Self> {
+        // The power source's interval starts when it is created, so take our
+        // baseline right after it.
         let mut collector = sys::Collector::new();
         let prev = collector.collect()?;
         let topology = Topology::from_input(&sys::read_topology_input()?, prev.cores.len())?;
@@ -22,6 +53,7 @@ impl Sampler {
             topology,
             collector,
             prev,
+            power,
         })
     }
 
@@ -32,8 +64,18 @@ impl Sampler {
     /// Take a new sample and build a snapshot against the previous one.
     pub fn tick(&mut self) -> Result<Snapshot> {
         let cur = self.collector.collect()?;
-        let snapshot = build_snapshot(&self.topology, &self.prev, &cur)?;
+        // Read power immediately after the counters so both cover the same interval.
+        let reading = match &mut self.power {
+            Ok(source) => source.read(),
+            Err(reason) => PowerReading::Unavailable(reason.clone()),
+        };
+        let snapshot = build_snapshot(&self.topology, &self.prev, &cur, &reading)?;
         self.prev = cur;
         Ok(snapshot)
     }
+}
+
+/// Start the production power source (macmon on a worker thread).
+pub fn start_power_source() -> std::result::Result<Box<dyn PowerSource>, String> {
+    sys::MacmonWorker::start().map(|w| Box::new(w) as Box<dyn PowerSource>)
 }

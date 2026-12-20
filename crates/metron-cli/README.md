@@ -7,7 +7,10 @@ cargo install metron-cli
 metron top            # refresh every second
 metron top --once     # one frame after a 1 s warm-up
 metron top --json     # Snapshot as JSON (one line per tick)
+metron record build.csv --procs procs.csv -- cargo build --release
 ```
+
+`metron top` also shows MHz and active residency per tier, cluster and core, along with power, temperatures and memory. `metron record` writes one CSV row per second while a command runs, for `--duration`, or until Ctrl-C.
 
 Without root, processes owned by other users are marked restricted (`*`) and their CPU and memory columns show `—`.
 

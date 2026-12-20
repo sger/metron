@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use metron_sampler::{ProcessRow, Snapshot, Topology, TopologySource};
+use metron_sampler::{ClusterSample, ProcessRow, Snapshot, SourceStatus, Topology, TopologySource};
 
 const BAR_WIDTH: usize = 30;
 const NAME_WIDTH: usize = 24;
@@ -46,35 +46,104 @@ fn header(out: &mut String, s: &Snapshot, topo: &Topology) {
         s.restricted_count,
         s.interval_ms,
     );
+    power_lines(out, s);
     let _ = writeln!(out);
+}
+
+fn power_lines(out: &mut String, s: &Snapshot) {
+    if let SourceStatus::Unavailable { reason } = &s.power_status {
+        let _ = writeln!(out, "Power   unavailable ({reason})");
+        return;
+    }
+    if let Some(p) = &s.power {
+        let mut line = format!(
+            "Power   CPU {:.2} W · GPU {:.2} W · ANE {:.2} W · DRAM {:.2} W · chip {:.2} W",
+            p.cpu_w, p.gpu_w, p.ane_w, p.ram_w, p.chip_w
+        );
+        if let Some(w) = p.system_w {
+            let _ = write!(line, " · system {w:.1} W");
+        }
+        let _ = writeln!(out, "{line}");
+    }
+    let mut line = String::new();
+    if let Some(g) = &s.gpu {
+        let _ = write!(line, "GPU {} {:.0}%", mhz(g.freq_mhz), g.active_pct);
+    }
+    if let Some(t) = &s.temps {
+        let _ = write!(
+            line,
+            "  ·  temp CPU {} GPU {}",
+            opt(t.cpu_c, |c| format!("{c:.0}°C")),
+            opt(t.gpu_c, |c| format!("{c:.0}°C"))
+        );
+    }
+    if let Some(m) = &s.memory {
+        let _ = write!(
+            line,
+            "  ·  RAM {} / {} · swap {} · pressure {}",
+            bytes(m.ram_used),
+            bytes(m.ram_total),
+            bytes(m.swap_used),
+            opt(m.pressure_pct, |p| format!("{p}%"))
+        );
+    }
+    if !line.is_empty() {
+        let _ = writeln!(out, "        {line}");
+    }
+    if let Some(note) = &s.power_note {
+        let _ = writeln!(out, "  note: {note}");
+    }
+}
+
+fn mhz(v: Option<u32>) -> String {
+    opt(v, |m| format!("{m} MHz"))
+}
+
+fn activity(load_pct: f64, freq: Option<u32>, active: Option<f64>) -> String {
+    let mut s = format!("load {load_pct:.0}%");
+    if let Some(a) = active {
+        let _ = write!(s, " · active {a:.0}% · {}", mhz(freq));
+    }
+    s
 }
 
 fn cores(out: &mut String, s: &Snapshot) {
     for tier in &s.tiers {
-        let clusters: Vec<String> = tier.cluster_ids.iter().map(u32::to_string).collect();
+        let clusters: Vec<&ClusterSample> =
+            s.clusters.iter().filter(|c| c.tier == tier.index).collect();
         let _ = writeln!(
             out,
-            "{} — {} cores, cluster{} {} — avg {:.0}%",
+            "{} — {} cores — {}",
             tier.name,
             tier.core_count,
-            if clusters.len() == 1 { "" } else { "s" },
-            clusters.join(", "),
-            tier.load_pct
+            activity(tier.load_pct, tier.freq_mhz, tier.active_pct)
         );
-        let mut last_cluster = None;
-        for core in s.cores.iter().filter(|c| c.tier == tier.index) {
-            if last_cluster.is_some_and(|c| c != core.cluster_id) {
-                let _ = writeln!(out);
+        for cluster in clusters {
+            if tier.cluster_ids.len() > 1 {
+                let _ = writeln!(
+                    out,
+                    "  cluster {} — {}",
+                    cluster.cluster_id,
+                    activity(cluster.load_pct, cluster.freq_mhz, cluster.active_pct)
+                );
             }
-            last_cluster = Some(core.cluster_id);
-            let _ = writeln!(
-                out,
-                "  cpu{:<3} c{:<2} {} {:5.1}%",
-                core.logical_id,
-                core.cluster_id,
-                bar(core.total_pct, BAR_WIDTH),
-                core.total_pct
-            );
+            for core in s
+                .cores
+                .iter()
+                .filter(|c| c.cluster_id == cluster.cluster_id && c.tier == tier.index)
+            {
+                let mut line = format!(
+                    "  cpu{:<3} c{:<2} {} {:5.1}%",
+                    core.logical_id,
+                    core.cluster_id,
+                    bar(core.total_pct, BAR_WIDTH),
+                    core.total_pct
+                );
+                if core.active_pct.is_some() {
+                    let _ = write!(line, "  {:>9}", mhz(core.freq_mhz));
+                }
+                let _ = writeln!(out, "{line}");
+            }
         }
         let _ = writeln!(out);
     }

@@ -113,3 +113,57 @@ pub struct RawSample {
     pub cores: Vec<RawCoreTicks>,
     pub processes: Vec<RawProcess>,
 }
+
+/// One core's frequency and residency over an interval, as macmon reports it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RawPowerCore {
+    /// macmon's die index and core index within the die (cluster-grouped:
+    /// on M5 Pro the Performance tier reports 0–4 and 10–14).
+    pub die_id: u32,
+    pub core_id: u32,
+    /// Average MHz while active; 0 when the core was idle all interval.
+    pub freq_mhz: u32,
+    /// Fraction of the interval in active states, 0–1.
+    pub active_ratio: f64,
+}
+
+/// One macmon CPU tier. macmon orders tiers slowest first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RawPowerTier {
+    /// `E`, `P`, `S`, or `_` when unknown.
+    pub label: String,
+    pub cores: Vec<RawPowerCore>,
+}
+
+/// Interval metrics from IOReport/SMC (via macmon). Unlike [`RawSample`]
+/// these are already rates: macmon keeps its own baseline between reads.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RawPowerSample {
+    pub tiers: Vec<RawPowerTier>,
+    pub cpu_w: f64,
+    pub gpu_w: f64,
+    pub ane_w: f64,
+    pub ram_w: f64,
+    /// CPU + GPU + ANE + DRAM + other SoC rails.
+    pub chip_w: f64,
+    /// Whole-system power from the SMC, when reported.
+    pub system_w: Option<f64>,
+    pub gpu_freq_mhz: u32,
+    pub gpu_active_ratio: f64,
+    pub cpu_temp_c: Option<f64>,
+    pub gpu_temp_c: Option<f64>,
+    pub ram_total: u64,
+    pub ram_used: u64,
+    pub swap_total: u64,
+    pub swap_used: u64,
+    pub mem_pressure_pct: Option<u8>,
+}
+
+/// The result of one power read. The private IOReport API can break with a
+/// macOS update; when it does, everything else keeps working.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerReading {
+    Available(RawPowerSample),
+    Unavailable(String),
+}

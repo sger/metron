@@ -6,9 +6,12 @@
 mod iokit;
 mod libproc;
 mod mach;
+mod macmon;
 mod sysctl;
 mod time;
 mod users;
+
+pub(crate) use macmon::MacmonWorker;
 
 use crate::Result;
 use crate::raw::{RawProcess, RawSample, RawTopologyInput};
