@@ -152,7 +152,7 @@ impl<W: Write> ProcessCsv<W> {
     pub fn new(mut out: W, start_ms: u64, min_cpu_pct: f64) -> io::Result<Self> {
         writeln!(
             out,
-            "t_ms,elapsed_s,pid,ppid,name,user,cpu_pct,cpu_time_ns,footprint_bytes,threads,\
+            "t_ms,elapsed_s,pid,ppid,name,user,cpu_pct,cpu_avg_pct,cpu_time_ns,footprint_bytes,threads,\
              disk_read_per_s,disk_written_per_s,wakeups_per_s,power_w,demoted"
         )?;
         Ok(Self {
@@ -186,6 +186,7 @@ impl<W: Write> ProcessCsv<W> {
             r.text(&p.name);
             r.text(p.user.as_deref().unwrap_or(""));
             r.opt(p.cpu_pct, 2);
+            r.opt(p.cpu_avg_pct, 2);
             r.opt_int(p.cpu_time_ns);
             r.opt_int(p.footprint_bytes);
             r.opt_int(p.threads);

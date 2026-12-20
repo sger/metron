@@ -7,6 +7,7 @@
 //! - [`raw`]: plain data read straight from the OS (counters, not rates).
 //! - `sys` (private): the only place with `unsafe` and macOS FFI.
 //! - [`topology`], [`power`] and [`snapshot`]: pure functions from raw data to finished numbers.
+//! - [`history`]: the rolling 60 s CPU average.
 //! - [`record`]: CSV session recording.
 //! - [`Sampler`]: keeps the previous raw sample and computes deltas.
 //!
@@ -15,6 +16,7 @@
 #![deny(unsafe_code)]
 
 mod error;
+pub mod history;
 pub mod power;
 pub mod raw;
 pub mod record;
@@ -25,6 +27,7 @@ mod sys;
 pub mod topology;
 
 pub use error::{Error, Result};
+pub use history::CpuHistory;
 pub use power::PowerSource;
 pub use sampler::{Sampler, start_power_source};
 pub use snapshot::{

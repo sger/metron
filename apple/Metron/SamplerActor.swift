@@ -10,8 +10,9 @@ actor SamplerActor {
         sampler = try Sampler(power: power)
     }
 
-    func tick() throws -> Snapshot {
-        try sampler.tick()
+    /// The next snapshot, and how long the Rust tick plus FFI conversion took.
+    func tick() throws -> (Snapshot, Duration) {
+        try Perf.timed("tick") { try sampler.tick() }
     }
 
     func topology() -> Topology {

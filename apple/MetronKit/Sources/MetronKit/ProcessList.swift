@@ -1,0 +1,273 @@
+import Foundation
+
+// Pure arranging logic for the process grid: scope, filter, tree and sort.
+// No AppKit here, so `swift test` covers it.
+
+/// All processes, or only those that used CPU recently.
+public enum ProcessScope: String, CaseIterable, Sendable {
+    case all
+    case active
+}
+
+/// Parent/child tree, or one flat list.
+public enum ProcessLayout: String, CaseIterable, Sendable {
+    case tree
+    case flat
+}
+
+/// The process grid's columns, in their default order.
+public enum ProcessColumn: String, CaseIterable, Sendable {
+    case name, pid, user, threads, cpu, cpuAvg, cpuTime, footprint, diskIO, wakeups, energy, nice, demoted
+
+    public var title: String {
+        switch self {
+        case .name: "Name"
+        case .pid: "PID"
+        case .user: "User"
+        case .threads: "Threads"
+        case .cpu: "CPU %"
+        case .cpuAvg: "CPU avg"
+        case .cpuTime: "CPU time"
+        case .footprint: "Memory"
+        case .diskIO: "Disk I/O"
+        case .wakeups: "Wakeups"
+        case .energy: "Energy"
+        case .nice: "Nice"
+        case .demoted: "Demoted"
+        }
+    }
+
+    /// Text columns sort A–Z first; numbers sort biggest first.
+    public var defaultAscending: Bool {
+        switch self {
+        case .name, .user, .pid: true
+        default: false
+        }
+    }
+
+    public var isNumeric: Bool {
+        switch self {
+        case .name, .user, .demoted: false
+        default: true
+        }
+    }
+}
+
+public struct ProcessQuery: Equatable, Sendable {
+    public var scope: ProcessScope
+    public var layout: ProcessLayout
+    public var filter: String
+    public var sort: ProcessColumn
+    public var ascending: Bool
+
+    public init(
+        scope: ProcessScope = .all,
+        layout: ProcessLayout = .tree,
+        filter: String = "",
+        sort: ProcessColumn = .cpu,
+        ascending: Bool = false
+    ) {
+        self.scope = scope
+        self.layout = layout
+        self.filter = filter
+        self.sort = sort
+        self.ascending = ascending
+    }
+}
+
+/// What the grid shows: an ordered forest of pids.
+public struct ProcessArrangement: Sendable {
+    /// Shape of the forest. Equal shapes mean only the numbers changed.
+    public struct Shape: Equatable, Sendable {
+        public var roots: [Int32] = []
+        public var children: [Int32: [Int32]] = [:]
+        /// Ancestors shown only to keep the tree intact: they are outside the
+        /// scope or don't match the filter.
+        public var context: Set<Int32> = []
+
+        public init() {}
+    }
+
+    public var shape = Shape()
+    public var rows: [Int32: ProcessRow] = [:]
+
+    public init() {}
+
+    public var roots: [Int32] { shape.roots }
+    public var context: Set<Int32> { shape.context }
+
+    public func children(of pid: Int32) -> [Int32] {
+        shape.children[pid] ?? []
+    }
+
+    /// Rows that match the scope and filter (context ancestors excluded).
+    public var matchedCount: Int {
+        var count = shape.roots.count
+        for list in shape.children.values { count += list.count }
+        return count - shape.context.count
+    }
+}
+
+/// Used CPU this tick, or at least 0.1 % on average over the last 60 s.
+/// Restricted rows have no CPU figures, so they never count as active.
+public func isActive(_ row: ProcessRow) -> Bool {
+    (row.cpuPct ?? 0) > 0 || (row.cpuAvgPct ?? 0) >= 0.1
+}
+
+/// Case-insensitive match on name or user; digits also match a PID prefix.
+public func matches(_ row: ProcessRow, filter: String) -> Bool {
+    let needle = filter.trimmingCharacters(in: .whitespaces)
+    if needle.isEmpty { return true }
+    if row.name.range(of: needle, options: .caseInsensitive) != nil { return true }
+    if let user = row.user, user.range(of: needle, options: .caseInsensitive) != nil { return true }
+    return needle.allSatisfy(\.isASCIIDigit) && String(row.pid).hasPrefix(needle)
+}
+
+public func arrange(_ rows: [ProcessRow], query: ProcessQuery) -> ProcessArrangement {
+    var result = ProcessArrangement()
+    result.rows = Dictionary(rows.map { ($0.pid, $0) }, uniquingKeysWith: { _, last in last })
+
+    let included = result.rows.values.filter {
+        (query.scope == .all || isActive($0)) && matches($0, filter: query.filter)
+    }.map(\.pid)
+
+    let order = SortOrder(rows: result.rows, column: query.sort, ascending: query.ascending)
+
+    switch query.layout {
+    case .flat:
+        result.shape.roots = order.sorted(included)
+
+    case .tree:
+        let parent = effectiveParents(result.rows)
+        // Shown = included rows plus every ancestor on their way to a root.
+        var shown = Set<Int32>()
+        for pid in included {
+            var cur: Int32? = pid
+            while let c = cur, shown.insert(c).inserted {
+                cur = parent[c]
+            }
+        }
+        result.shape.context = shown.subtracting(included)
+
+        var children: [Int32: [Int32]] = [:]
+        var roots: [Int32] = []
+        for pid in shown {
+            if let p = parent[pid] {
+                children[p, default: []].append(pid)
+            } else {
+                roots.append(pid)
+            }
+        }
+        result.shape.roots = order.sorted(roots)
+        result.shape.children = children.mapValues(order.sorted)
+    }
+    return result
+}
+
+/// Each row's parent within `rows`: its ppid when that process is present and
+/// isn't the row itself. Cycles (pid 0 is its own parent) are cut.
+func effectiveParents(_ rows: [Int32: ProcessRow]) -> [Int32: Int32] {
+    var parent: [Int32: Int32] = [:]
+    for (pid, row) in rows {
+        if let pp = row.ppid, pp != pid, rows[pp] != nil {
+            parent[pid] = pp
+        }
+    }
+    // 1 = on the current walk, 2 = done.
+    var state: [Int32: UInt8] = [:]
+    for start in rows.keys where state[start] == nil {
+        var path: [Int32] = []
+        var cur = start
+        while state[cur] == nil {
+            state[cur] = 1
+            path.append(cur)
+            guard let p = parent[cur] else { break }
+            if state[p] == 1 {
+                parent[cur] = nil // closes a cycle: make `cur` a root
+                break
+            }
+            cur = p
+        }
+        for pid in path { state[pid] = 2 }
+    }
+    return parent
+}
+
+/// Sorts pids by one column. Missing values always go last, whichever the
+/// direction; ties break on PID so the order is stable from tick to tick.
+struct SortOrder {
+    private enum Key {
+        case number(Double)
+        case text(String)
+    }
+
+    private let keys: [Int32: Key]
+    private let ascending: Bool
+
+    init(rows: [Int32: ProcessRow], column: ProcessColumn, ascending: Bool) {
+        self.ascending = ascending
+        var keys: [Int32: Key] = [:]
+        keys.reserveCapacity(rows.count)
+        for (pid, row) in rows {
+            if let key = Self.key(row, column) { keys[pid] = key }
+        }
+        self.keys = keys
+    }
+
+    func sorted(_ pids: [Int32]) -> [Int32] {
+        pids.sorted(by: areInIncreasingOrder)
+    }
+
+    func areInIncreasingOrder(_ a: Int32, _ b: Int32) -> Bool {
+        switch (keys[a], keys[b]) {
+        case (nil, nil): return a < b
+        case (nil, _): return false
+        case (_, nil): return true
+        case let (ka?, kb?):
+            let order = Self.compare(ka, kb)
+            if order == .orderedSame { return a < b }
+            return ascending ? order == .orderedAscending : order == .orderedDescending
+        }
+    }
+
+    private static func compare(_ a: Key, _ b: Key) -> ComparisonResult {
+        switch (a, b) {
+        case let (.number(x), .number(y)):
+            x < y ? .orderedAscending : x > y ? .orderedDescending : .orderedSame
+        case let (.text(x), .text(y)):
+            x.compare(y, options: [.caseInsensitive, .numeric])
+        case (.number, .text): .orderedAscending
+        case (.text, .number): .orderedDescending
+        }
+    }
+
+    private static func key(_ r: ProcessRow, _ column: ProcessColumn) -> Key? {
+        func num<T: BinaryInteger>(_ v: T?) -> Key? { v.map { .number(Double($0)) } }
+        func num(_ v: Double?) -> Key? { v.map { .number($0) } }
+        switch column {
+        case .name: return .text(r.name)
+        case .pid: return num(r.pid)
+        case .user: return r.user.map { .text($0) }
+        case .threads: return num(r.threads)
+        case .cpu: return num(r.cpuPct)
+        case .cpuAvg: return num(r.cpuAvgPct)
+        case .cpuTime: return num(r.cpuTimeNs)
+        case .footprint: return num(r.footprintBytes)
+        case .diskIO: return num(diskPerSecond(r))
+        case .wakeups: return num(r.wakeupsPerS)
+        case .energy: return num(r.powerW)
+        case .nice: return num(r.nice)
+        case .demoted: return r.demoted.map { .number($0 ? 1 : 0) }
+        }
+    }
+}
+
+/// Read plus written bytes per second, or nil when neither is known.
+public func diskPerSecond(_ r: ProcessRow) -> Double? {
+    if r.diskReadPerS == nil, r.diskWrittenPerS == nil { return nil }
+    return (r.diskReadPerS ?? 0) + (r.diskWrittenPerS ?? 0)
+}
+
+private extension Character {
+    var isASCIIDigit: Bool { isASCII && isNumber }
+}

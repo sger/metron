@@ -7,7 +7,7 @@ struct MetronApp: App {
     var body: some Scene {
         Window("Metron", id: "main") {
             ContentView(model: model)
-                .frame(minWidth: 760, minHeight: 520)
+                .frame(minWidth: 900, minHeight: 640)
                 // Runs the sampling loop; cancelled when the window closes.
                 .task { await model.run() }
         }

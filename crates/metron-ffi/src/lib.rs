@@ -205,6 +205,8 @@ pub struct ProcessRow {
     pub user: Option<String>,
     pub threads: Option<u32>,
     pub cpu_pct: Option<f64>,
+    /// Average CPU % over the last 60 s (or the process's life, if shorter).
+    pub cpu_avg_pct: Option<f64>,
     pub cpu_time_ns: Option<u64>,
     pub footprint_bytes: Option<u64>,
     pub disk_read: Option<u64>,
@@ -313,6 +315,7 @@ impl From<ms::ProcessRow> for ProcessRow {
             user: p.user,
             threads: p.threads,
             cpu_pct: p.cpu_pct,
+            cpu_avg_pct: p.cpu_avg_pct,
             cpu_time_ns: p.cpu_time_ns,
             footprint_bytes: p.footprint_bytes,
             disk_read: p.disk_read,

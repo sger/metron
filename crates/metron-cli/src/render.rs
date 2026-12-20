@@ -159,18 +159,19 @@ fn processes(out: &mut String, s: &Snapshot, count: usize) {
 
     let _ = writeln!(
         out,
-        "{:>6} {:<NAME_WIDTH$} {:<16} {:>4} {:>6} {:>11} {:>9} {:>7} {:>7}  R",
-        "PID", "NAME", "USER", "THR", "CPU%", "CPU TIME", "FOOTPRNT", "WAKE/s", "POWER"
+        "{:>6} {:<NAME_WIDTH$} {:<16} {:>4} {:>6} {:>6} {:>11} {:>9} {:>7} {:>7}  R",
+        "PID", "NAME", "USER", "THR", "CPU%", "AVG%", "CPU TIME", "FOOTPRNT", "WAKE/s", "POWER"
     );
     for p in rows.into_iter().take(count) {
         let _ = writeln!(
             out,
-            "{:>6} {:<NAME_WIDTH$} {:<16} {:>4} {:>6} {:>11} {:>9} {:>7} {:>7}  {}",
+            "{:>6} {:<NAME_WIDTH$} {:<16} {:>4} {:>6} {:>6} {:>11} {:>9} {:>7} {:>7}  {}",
             p.pid,
             truncate(&p.name, NAME_WIDTH),
             truncate(p.user.as_deref().unwrap_or(DASH), 16),
             opt(p.threads, |t| t.to_string()),
             opt(p.cpu_pct, |v| format!("{v:.1}")),
+            opt(p.cpu_avg_pct, |v| format!("{v:.1}")),
             opt(p.cpu_time_ns, cpu_time),
             opt(p.footprint_bytes, bytes),
             opt(p.wakeups_per_s, |v| format!("{v:.0}")),

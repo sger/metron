@@ -1,0 +1,89 @@
+import Foundation
+
+// Cell text for the process grid. The formats match `metron top`, so the app
+// and the CLI can be compared number for number.
+
+public enum ProcessFormat {
+    public static let missing = "—"
+
+    /// The text for one cell; `missing` when the value couldn't be read.
+    public static func text(_ column: ProcessColumn, _ r: ProcessRow) -> String {
+        switch column {
+        case .name: r.name
+        case .pid: String(r.pid)
+        case .user: r.user ?? r.uid.map(String.init) ?? missing
+        case .threads: r.threads.map(String.init) ?? missing
+        case .cpu: r.cpuPct.map(percent) ?? missing
+        case .cpuAvg: r.cpuAvgPct.map(percent) ?? missing
+        case .cpuTime: r.cpuTimeNs.map(cpuTime) ?? missing
+        case .footprint: r.footprintBytes.map(bytes) ?? missing
+        case .diskIO: diskPerSecond(r).map(bytesPerSecond) ?? missing
+        case .wakeups: r.wakeupsPerS.map { String(Int($0.rounded())) } ?? missing
+        case .energy: r.powerW.map(power) ?? missing
+        case .nice: r.nice.map(String.init) ?? missing
+        case .demoted: r.demoted.map { $0 ? "Yes" : "" } ?? missing
+        }
+    }
+
+    /// Hover text with detail the cell leaves out, if any.
+    public static func tooltip(_ column: ProcessColumn, _ r: ProcessRow) -> String? {
+        switch column {
+        case .name:
+            guard r.restricted else { return nil }
+            let failed = r.failed.map { "\(source($0.source)) (errno \($0.errno))" }
+            return "Restricted: macOS refused \(failed.joined(separator: ", ")). "
+                + "Reading these needs root."
+        case .diskIO:
+            guard diskPerSecond(r) != nil else { return nil }
+            let read = r.diskReadPerS.map(bytesPerSecond) ?? missing
+            let written = r.diskWrittenPerS.map(bytesPerSecond) ?? missing
+            return "Read \(read) · Written \(written)"
+        case .energy:
+            return r.energyNj.map { String(format: "%.1f J since launch", Double($0) / 1e9) }
+        default:
+            return nil
+        }
+    }
+
+    public static func percent(_ v: Double) -> String {
+        String(format: "%.1f", v)
+    }
+
+    /// `m:ss.cc`, or `h:mm:ss.cc` from one hour, as Activity Monitor shows it.
+    public static func cpuTime(_ ns: UInt64) -> String {
+        let cs = ns / 10_000_000
+        let (h, m, s, c) = (cs / 360_000, cs % 360_000 / 6_000, cs % 6_000 / 100, cs % 100)
+        let tail = String(format: "%02llu.%02llu", s, c)
+        return h > 0 ? String(format: "%llu:%02llu:", h, m) + tail : "\(m):" + tail
+    }
+
+    /// Binary units labelled KB/MB/GB, as Activity Monitor labels them.
+    public static func bytes(_ b: UInt64) -> String {
+        let units = ["B", "KB", "MB", "GB", "TB"]
+        var v = Double(b)
+        var unit = 0
+        while v >= 1024, unit < units.count - 1 {
+            v /= 1024
+            unit += 1
+        }
+        return unit == 0 ? "\(b) B" : String(format: "%.1f %@", v, units[unit])
+    }
+
+    public static func bytesPerSecond(_ v: Double) -> String {
+        v < 0.5 ? "0" : bytes(UInt64(v.rounded())) + "/s"
+    }
+
+    /// Milliwatts below 1 W, watts above.
+    public static func power(_ w: Double) -> String {
+        w < 1 ? String(format: "%.0f mW", w * 1000) : String(format: "%.2f W", w)
+    }
+
+    static func source(_ s: FieldSource) -> String {
+        switch s {
+        case .bsdInfo: "BSD info"
+        case .taskInfo: "task info"
+        case .rusage: "resource usage"
+        case .darwinBg: "background flag"
+        }
+    }
+}

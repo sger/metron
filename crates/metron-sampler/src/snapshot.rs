@@ -164,6 +164,11 @@ pub struct ProcessRow {
     pub threads: Option<u32>,
     /// Percent of one core (Activity Monitor convention: 2 busy cores = 200 %).
     pub cpu_pct: Option<f64>,
+    /// Average CPU % over the last 60 s, or over the process's life if it is
+    /// younger. [`build_snapshot`] alone sees one interval, so it sets this to
+    /// `cpu_pct`; the [`Sampler`](crate::Sampler) fills in the rolling value.
+    #[serde(default)]
+    pub cpu_avg_pct: Option<f64>,
     /// Cumulative user + system CPU time.
     pub cpu_time_ns: Option<u64>,
     pub footprint_bytes: Option<u64>,
@@ -393,7 +398,7 @@ fn core_load(prev: &RawCoreTicks, cur: &RawCoreTicks) -> (f64, f64) {
     (pct(user + nice), pct(system))
 }
 
-fn start_time_us(p: &RawProcess) -> Option<u64> {
+pub(crate) fn start_time_us(p: &RawProcess) -> Option<u64> {
     p.bsd.as_ref().ok().and_then(|b| b.start_time_us)
 }
 
@@ -452,6 +457,7 @@ fn process_row(
     };
 
     let cpu_time = cpu_time_ns(p);
+    let cpu_pct = rate(cpu_time, prev.and_then(cpu_time_ns), 100.0);
     let wakeups = ru.map(|r| r.pkg_idle_wakeups + r.interrupt_wakeups);
     let prev_wakeups = prev_ru.map(|r| r.pkg_idle_wakeups + r.interrupt_wakeups);
     let energy = ru.and_then(|r| r.energy_nj);
@@ -463,7 +469,8 @@ fn process_row(
         uid: bsd.map(|b| b.uid),
         user: p.user.clone(),
         threads: task.map(|t| t.threads),
-        cpu_pct: rate(cpu_time, prev.and_then(cpu_time_ns), 100.0),
+        cpu_pct,
+        cpu_avg_pct: cpu_pct,
         cpu_time_ns: cpu_time,
         footprint_bytes: ru.map(|r| r.phys_footprint),
         disk_read: ru.map(|r| r.disk_read),

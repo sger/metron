@@ -4,7 +4,7 @@ A read-only process and core inspector for Apple Silicon Macs, laid out like Pro
 
 *Metron* is Greek for "measure".
 
-> **Status:** early development. Milestones 1–3 are done: the Rust sampler, `metron top`, cluster metrics, CSV recording, and a macOS app shell with a live per-core grid. The process grid arrives in milestone 4.
+> **Status:** early development. Milestones 1–4 are done: the Rust sampler, `metron top`, cluster metrics, CSV recording, and a macOS app with a live per-core grid and process grid. The inspector, graphs and event log arrive in milestone 5.
 
 ## What it shows
 
@@ -12,7 +12,7 @@ A read-only process and core inspector for Apple Silicon Macs, laid out like Pro
 - **Per-core load**, grouped by tier and cluster. Cluster membership comes from the IODeviceTree. On M5 Pro the Super cores are logical CPUs 10–14, not 0–4.
 - **Frequency and residency** per core, per cluster and per tier, from IOReport via [macmon](https://github.com/vladkens/macmon).
 - **Power:** CPU, GPU, ANE, DRAM, whole chip and whole system. Also GPU frequency, CPU and GPU temperatures, and memory pressure.
-- **Processes:** CPU %, CPU time, memory footprint, threads, disk I/O, wakeups, energy (power), nice, and the Darwin background ("demoted") flag.
+- **Processes:** CPU %, 60 s average CPU, CPU time, memory footprint, threads, disk I/O, wakeups, energy (power), nice, and the Darwin background ("demoted") flag. In the app they appear as a parent/child tree or a flat list, sortable by any column, with a filter and an All/Active toggle.
 
 ```text
 Metron · Apple M5 Pro · Super ×5 · Performance ×10 · topology: device tree
@@ -31,8 +31,8 @@ Performance — 10 cores — load 19% · active 20% · 1811 MHz
   cpu5   c1  [░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   0.0%          —
   ...
 
-   PID NAME                     USER   THR   CPU%    CPU TIME  FOOTPRNT  WAKE/s   POWER  R
-  1638 Code Helper              you     20   12.7     8:20.90  419.0 MB     259    58mW
+   PID NAME                     USER   THR   CPU%   AVG%    CPU TIME  FOOTPRNT  WAKE/s   POWER  R
+  1638 Code Helper              you     20   12.7    9.4     8:20.90  419.0 MB     259    58mW
 ```
 
 ## Install
@@ -95,7 +95,7 @@ Metron only reads. It never changes priority, QoS or affinity, and macOS has no 
 1. ~~Rust sampler + CLI~~
 2. ~~Cluster frequency, residency and power (IOReport via `macmon`); `metron record out.csv`~~
 3. ~~SwiftUI app shell with a live per-core grid~~
-4. Process grid: sorting, filtering, All/Active toggle
+4. ~~Process grid: sorting, filtering, All/Active toggle~~
 5. Inspector, graphs, event log, recording
 6. Signed, notarized DMG; `metron-sampler` and `metron-cli` on crates.io
 

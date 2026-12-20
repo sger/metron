@@ -50,6 +50,11 @@ fn snapshot_converts_field_for_field() {
     );
     assert_eq!(f.memory.as_ref().unwrap().pressure_pct, Some(48));
     assert_eq!(f.processes.len(), s.processes.len());
+    for (a, b) in f.processes.iter().zip(&s.processes) {
+        assert_eq!(a.pid, b.pid);
+        assert_eq!(a.cpu_pct, b.cpu_pct);
+        assert_eq!(a.cpu_avg_pct, b.cpu_avg_pct);
+    }
     let launchd = f.processes.iter().find(|p| p.pid == 1).unwrap();
     assert!(launchd.restricted);
     assert_eq!(launchd.failed.len(), 4);

@@ -1,0 +1,145 @@
+import Testing
+@testable import MetronKit
+
+/// A process row with only the fields the arranging logic reads.
+private func row(
+    _ pid: Int32,
+    parent: Int32? = nil,
+    _ name: String = "proc",
+    user: String? = "dev",
+    cpu: Double? = 0,
+    avg: Double? = nil,
+    threads: UInt32? = nil
+) -> ProcessRow {
+    ProcessRow(
+        pid: pid, ppid: parent, name: name, uid: nil, user: user, threads: threads,
+        cpuPct: cpu, cpuAvgPct: avg ?? cpu, cpuTimeNs: nil, footprintBytes: nil,
+        diskRead: nil, diskWritten: nil, diskReadPerS: nil, diskWrittenPerS: nil,
+        wakeups: nil, wakeupsPerS: nil, energyNj: nil, powerW: nil, nice: nil,
+        demoted: nil, restricted: cpu == nil, failed: []
+    )
+}
+
+/// kernel_task (0, its own parent) → launchd (1, restricted) → apps.
+private let sample: [ProcessRow] = [
+    row(0, parent: 0, "kernel_task", user: "root", cpu: nil),
+    row(1, parent: 0, "launchd", user: "root", cpu: nil),
+    row(100, parent: 1, "Finder", cpu: 0, avg: 0),
+    row(200, parent: 1, "Xcode", cpu: 12, avg: 8),
+    row(201, parent: 200, "swift-frontend", cpu: 90, avg: 40),
+    row(202, parent: 200, "SourceKitService", cpu: 0, avg: 0.05),
+    row(300, parent: 1, "zsh", cpu: 0, avg: 0.2),
+    row(400, parent: 999, "orphan", cpu: 3), // parent not in the table
+]
+
+@Suite struct ProcessListTests {
+    @Test func activeMeansCpuNowOrRecently() {
+        #expect(isActive(row(1, cpu: 0.01)))
+        #expect(isActive(row(1, cpu: 0, avg: 0.1)))
+        #expect(!isActive(row(1, cpu: 0, avg: 0.09)))
+        #expect(!isActive(row(1, cpu: nil))) // restricted: no evidence
+    }
+
+    @Test func filterMatchesNameUserOrPidPrefix() {
+        let r = row(4321, "Safari", user: "alice")
+        #expect(matches(r, filter: ""))
+        #expect(matches(r, filter: "  "))
+        #expect(matches(r, filter: "safa"))
+        #expect(matches(r, filter: "ALI"))
+        #expect(matches(r, filter: "43"))
+        #expect(!matches(r, filter: "21")) // a PID matches by prefix only
+        #expect(!matches(r, filter: "chrome"))
+    }
+
+    @Test func treeFollowsParentsAndCutsCycles() {
+        let a = arrange(sample, query: ProcessQuery(sort: .pid, ascending: true))
+        #expect(a.roots == [0, 400]) // kernel_task's self-parent is cut; orphan is a root
+        #expect(a.children(of: 0) == [1])
+        #expect(a.children(of: 1) == [100, 200, 300])
+        #expect(a.children(of: 200) == [201, 202])
+        #expect(a.context.isEmpty)
+        #expect(a.matchedCount == sample.count)
+    }
+
+    @Test func twoProcessCycleBecomesOneRoot() {
+        let a = arrange([row(5, parent: 6), row(6, parent: 5)], query: ProcessQuery())
+        #expect(a.roots.count == 1)
+        #expect(a.matchedCount == 2)
+    }
+
+    @Test func activeTreeKeepsAncestorsAsContext() {
+        let a = arrange(sample, query: ProcessQuery(scope: .active, sort: .pid, ascending: true))
+        // Active: Xcode, swift-frontend, zsh, orphan. Restricted launchd and
+        // kernel_task stay as context so the tree is intact.
+        #expect(a.roots == [0, 400])
+        #expect(a.children(of: 1) == [200, 300])
+        #expect(a.children(of: 200) == [201])
+        #expect(a.context == [0, 1])
+        #expect(a.matchedCount == 4)
+    }
+
+    @Test func filteredTreeKeepsAncestorsAsContext() {
+        let a = arrange(sample, query: ProcessQuery(filter: "swift"))
+        #expect(a.roots == [0])
+        #expect(a.children(of: 200) == [201])
+        #expect(a.context == [0, 1, 200])
+        #expect(a.matchedCount == 1)
+    }
+
+    @Test func flatListHasNoContext() {
+        let a = arrange(sample, query: ProcessQuery(scope: .active, layout: .flat))
+        #expect(a.roots == [201, 200, 400, 300]) // CPU % descending, ties by PID
+        #expect(a.context.isEmpty)
+        #expect(a.children(of: 200).isEmpty)
+    }
+
+    @Test func missingValuesSortLastInBothDirections() {
+        let rows = [row(1, cpu: nil), row(2, cpu: 5), row(3, cpu: 50), row(4, cpu: nil), row(5, cpu: 5)]
+        let down = arrange(rows, query: ProcessQuery(layout: .flat, sort: .cpu, ascending: false))
+        #expect(down.roots == [3, 2, 5, 1, 4])
+        let up = arrange(rows, query: ProcessQuery(layout: .flat, sort: .cpu, ascending: true))
+        #expect(up.roots == [2, 5, 3, 1, 4])
+    }
+
+    @Test func namesSortCaseInsensitivelyAndNumerically() {
+        let rows = [row(1, "b"), row(2, "A"), row(3, "item10"), row(4, "item9")]
+        let a = arrange(rows, query: ProcessQuery(layout: .flat, sort: .name, ascending: true))
+        #expect(a.roots == [2, 1, 4, 3])
+    }
+
+    @Test func shapeIgnoresNumbersThatDontReorder() {
+        let q = ProcessQuery(sort: .pid, ascending: true)
+        var later = sample
+        later[3] = row(200, parent: 1, "Xcode", cpu: 30, avg: 9)
+        #expect(arrange(sample, query: q).shape == arrange(later, query: q).shape)
+    }
+}
+
+@Suite struct ProcessFormatTests {
+    @Test func cpuTimeMatchesTheCli() {
+        #expect(ProcessFormat.cpuTime(1_230_000_000) == "0:01.23")
+        #expect(ProcessFormat.cpuTime(61_500_000_000) == "1:01.50")
+        #expect(ProcessFormat.cpuTime(3_725_000_000_000) == "1:02:05.00")
+    }
+
+    @Test func bytesUseBinaryUnits() {
+        #expect(ProcessFormat.bytes(512) == "512 B")
+        #expect(ProcessFormat.bytes(1536) == "1.5 KB")
+        #expect(ProcessFormat.bytes(310 * 1024 * 1024 + 400 * 1024) == "310.4 MB")
+        #expect(ProcessFormat.bytesPerSecond(0.2) == "0")
+        #expect(ProcessFormat.bytesPerSecond(2048) == "2.0 KB/s")
+    }
+
+    @Test func powerSwitchesToWatts() {
+        #expect(ProcessFormat.power(0.047) == "47 mW")
+        #expect(ProcessFormat.power(1.234) == "1.23 W")
+    }
+
+    @Test func restrictedRowsShowDashesAndExplainWhy() {
+        var r = row(1, "launchd", user: "root", cpu: nil)
+        r.failed = [FailedField(source: .rusage, errno: 1)]
+        #expect(ProcessFormat.text(.cpu, r) == "—")
+        #expect(ProcessFormat.text(.cpuTime, r) == "—")
+        #expect(ProcessFormat.tooltip(.name, r)?.contains("resource usage (errno 1)") == true)
+    }
+}

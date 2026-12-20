@@ -4,6 +4,8 @@ import SwiftUI
 /// CPU %, power, temperature, memory pressure and process/thread counts.
 struct StatusBarView: View {
     let snapshot: Snapshot?
+    /// Processes matching the grid's scope and filter.
+    let shown: Int?
     let error: String?
 
     var body: some View {
@@ -23,6 +25,9 @@ struct StatusBarView: View {
                     item("Memory pressure", "\(pressure)%")
                 }
                 item("Processes", "\(s.processCount)")
+                if let shown, shown != s.processCount {
+                    item("Shown", "\(shown)")
+                }
                 item("Threads", "\(s.threadCount)")
             }
             Spacer()

@@ -252,7 +252,7 @@ fn process_csv_filters_sorts_and_escapes() {
     // launchd is restricted (no CPU %), so only `yes` is written.
     assert_eq!(written, 1);
     assert_eq!(lines.len(), 2);
-    assert!(lines[0].starts_with("t_ms,elapsed_s,pid,ppid,name,user,cpu_pct,"));
+    assert!(lines[0].starts_with("t_ms,elapsed_s,pid,ppid,name,user,cpu_pct,cpu_avg_pct,"));
     assert!(lines[1].contains(&format!(",{YES},")));
     assert!(lines[1].contains(",\"yes, \"\"really\"\"\",dev,"));
 
