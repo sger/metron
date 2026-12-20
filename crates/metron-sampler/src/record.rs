@@ -5,7 +5,9 @@
 //! A value that isn't available is written as an empty cell.
 
 use std::fmt::Write as _;
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
 
 use crate::snapshot::{ProcessRow, Snapshot};
 
@@ -207,6 +209,142 @@ impl<W: Write> ProcessCsv<W> {
 
     pub fn into_inner(self) -> W {
         self.out
+    }
+}
+
+/// A recording session: the system CSV, the optional process CSV and running
+/// totals for a summary. The CLI's `metron record` and the app's Record
+/// button both write through this, so the files are identical.
+pub struct Session<W: Write> {
+    /// The system writer until the first snapshot fixes the columns.
+    pending: Option<W>,
+    system: Option<SystemCsv<W>>,
+    procs: Option<ProcessCsv<W>>,
+    start_ms: u64,
+    totals: Totals,
+}
+
+/// What a session recorded so far.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Summary {
+    /// System rows (one per tick).
+    pub rows: usize,
+    /// Process rows, if a process CSV is written.
+    pub proc_rows: usize,
+    /// Time covered by the rows.
+    pub seconds: f64,
+    /// Time-weighted mean of the system CPU %.
+    pub cpu_avg_pct: Option<f64>,
+    pub cpu_peak_pct: Option<f64>,
+    /// Mean chip power over the ticks that had a power reading.
+    pub chip_avg_w: Option<f64>,
+    pub chip_peak_w: Option<f64>,
+    /// Chip energy over the ticks that had a power reading.
+    pub energy_j: Option<f64>,
+    pub cpu_temp_max_c: Option<f64>,
+}
+
+#[derive(Default)]
+struct Totals {
+    rows: usize,
+    proc_rows: usize,
+    seconds: f64,
+    cpu_pct_s: f64,
+    cpu_peak: f64,
+    energy_j: f64,
+    power_s: f64,
+    chip_peak: f64,
+    temp_max: Option<f64>,
+}
+
+impl Session<BufWriter<File>> {
+    /// Create (truncate) the files. A bad path fails here, before any tick.
+    pub fn create(
+        system: &Path,
+        procs: Option<&Path>,
+        procs_min_cpu: f64,
+        start_ms: u64,
+    ) -> io::Result<Self> {
+        let open = |p: &Path| {
+            File::create(p)
+                .map(BufWriter::new)
+                .map_err(|e| io::Error::new(e.kind(), format!("creating {}: {e}", p.display())))
+        };
+        let procs = procs.map(open).transpose()?;
+        Self::new(open(system)?, procs, procs_min_cpu, start_ms)
+    }
+}
+
+impl<W: Write> Session<W> {
+    /// `start_ms` is the session start (wall clock, Unix ms) that `elapsed_s`
+    /// counts from. The process CSV's header is written now; the system
+    /// CSV's waits for the first snapshot.
+    pub fn new(system: W, procs: Option<W>, procs_min_cpu: f64, start_ms: u64) -> io::Result<Self> {
+        let procs = procs
+            .map(|w| ProcessCsv::new(w, start_ms, procs_min_cpu))
+            .transpose()?;
+        Ok(Self {
+            pending: Some(system),
+            system: None,
+            procs,
+            start_ms,
+            totals: Totals::default(),
+        })
+    }
+
+    /// Append one tick to both files and flush them.
+    pub fn write(&mut self, s: &Snapshot) -> io::Result<()> {
+        let system = match (&mut self.system, self.pending.take()) {
+            (Some(csv), _) => csv,
+            (None, Some(out)) => self.system.insert(SystemCsv::new(out, s, self.start_ms)?),
+            (None, None) => {
+                return Err(io::Error::other("an earlier write failed"));
+            }
+        };
+        system.write(s)?;
+        if let Some(p) = &mut self.procs {
+            self.totals.proc_rows += p.write(s)?;
+        }
+
+        let t = &mut self.totals;
+        let dt = s.interval_ms / 1000.0;
+        t.rows += 1;
+        t.seconds += dt;
+        t.cpu_pct_s += s.cpu_total_pct * dt;
+        t.cpu_peak = t.cpu_peak.max(s.cpu_total_pct);
+        if let Some(p) = &s.power {
+            t.energy_j += p.chip_w * dt;
+            t.power_s += dt;
+            t.chip_peak = t.chip_peak.max(p.chip_w);
+        }
+        if let Some(c) = s.temps.as_ref().and_then(|t| t.cpu_c) {
+            t.temp_max = Some(t.temp_max.map_or(c, |m| m.max(c)));
+        }
+        Ok(())
+    }
+
+    pub fn summary(&self) -> Summary {
+        let t = &self.totals;
+        let timed = t.seconds > 0.0;
+        let powered = t.power_s > 0.0;
+        Summary {
+            rows: t.rows,
+            proc_rows: t.proc_rows,
+            seconds: t.seconds,
+            cpu_avg_pct: timed.then(|| t.cpu_pct_s / t.seconds),
+            cpu_peak_pct: (t.rows > 0).then_some(t.cpu_peak),
+            chip_avg_w: powered.then(|| t.energy_j / t.power_s),
+            chip_peak_w: powered.then_some(t.chip_peak),
+            energy_j: powered.then_some(t.energy_j),
+            cpu_temp_max_c: t.temp_max,
+        }
+    }
+
+    /// The writers: the system one (`None` only if a write failed before the
+    /// header) and the process one.
+    pub fn into_inner(self) -> (Option<W>, Option<W>) {
+        let system = self.system.map(SystemCsv::into_inner).or(self.pending);
+        (system, self.procs.map(ProcessCsv::into_inner))
     }
 }
 

@@ -1,6 +1,6 @@
 //! The FFI records carry every field across, and the exported object works.
 
-use metron_ffi::{Sampler, Snapshot, SourceStatus, TopologySource};
+use metron_ffi::{MetronError, Sampler, Snapshot, SourceStatus, TopologySource};
 use metron_sampler as ms;
 use metron_sampler::raw::{PowerReading, RawSample, RawTopologyInput};
 
@@ -54,6 +54,7 @@ fn snapshot_converts_field_for_field() {
         assert_eq!(a.pid, b.pid);
         assert_eq!(a.cpu_pct, b.cpu_pct);
         assert_eq!(a.cpu_avg_pct, b.cpu_avg_pct);
+        assert_eq!(a.start_time_ms, b.start_time_ms);
     }
     let launchd = f.processes.iter().find(|p| p.pid == 1).unwrap();
     assert!(launchd.restricted);
@@ -89,4 +90,80 @@ fn exported_sampler_ticks() {
         snap.power_status,
         SourceStatus::Unavailable { .. }
     ));
+}
+
+/// A fresh, empty directory under the system temp dir.
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("metron-{name}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn exported_sampler_records_ticks_to_csv() {
+    let dir = temp_dir("rec");
+    let system = dir.join("s.csv");
+    let procs = dir.join("p.csv");
+    let sampler = Sampler::new(false).expect("sampler starts");
+    assert_eq!(sampler.recording_status(), None);
+    assert_eq!(sampler.stop_recording(), None);
+
+    sampler
+        .start_recording(
+            system.display().to_string(),
+            Some(procs.display().to_string()),
+            0.0,
+        )
+        .expect("recording starts");
+    // A second start is refused and leaves the first one running.
+    assert!(matches!(
+        sampler.start_recording(system.display().to_string(), None, 0.0),
+        Err(MetronError::Recording { .. })
+    ));
+    for _ in 0..3 {
+        sampler.tick().expect("tick");
+    }
+    let status = sampler.recording_status().expect("recording");
+    assert!(status.active);
+    assert_eq!(status.rows, 3);
+
+    let done = sampler.stop_recording().expect("summary");
+    assert!(!done.active);
+    assert_eq!(done.rows, 3);
+    assert!(done.proc_rows > 0);
+    assert!(done.seconds > 0.0);
+    assert!(done.cpu_avg_pct.is_some());
+    assert_eq!(done.chip_avg_w, None); // power disabled
+    assert_eq!(done.error, None);
+    assert_eq!(sampler.recording_status(), None);
+
+    // Ticks after stopping write nothing.
+    sampler.tick().expect("tick");
+    let sys = std::fs::read_to_string(&system).unwrap();
+    let lines: Vec<&str> = sys.lines().collect();
+    assert_eq!(lines.len(), 4);
+    assert!(lines[0].starts_with("t_ms,elapsed_s,interval_ms,cpu_pct,"));
+    let columns = lines[0].split(',').count();
+    assert!(lines[1..].iter().all(|l| l.split(',').count() == columns));
+    let procs = std::fs::read_to_string(&procs).unwrap();
+    assert!(procs.starts_with("t_ms,elapsed_s,pid,ppid,name,user,cpu_pct,"));
+    assert_eq!(procs.lines().count() as u64, done.proc_rows + 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn recording_into_a_missing_folder_fails_to_start() {
+    let sampler = Sampler::new(false).expect("sampler starts");
+    let err = sampler
+        .start_recording("/nonexistent/metron/x.csv".into(), None, 0.0)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("/nonexistent/metron/x.csv"),
+        "{err}"
+    );
+    assert_eq!(sampler.recording_status(), None);
 }

@@ -194,3 +194,14 @@ fn snapshot_round_trips_through_json() {
     let back: Snapshot = serde_json::from_value(value).unwrap();
     assert_eq!(back, s);
 }
+
+#[test]
+fn start_time_is_in_ms_and_missing_when_restricted() {
+    let s = build(&fixture());
+    assert_eq!(row(&s, YES).start_time_ms, Some(1_797_760_599_186));
+    // PROC_PIDTBSDINFO is EPERM for other users; the short-info fallback has
+    // no start time.
+    for pid in [0, 1, 379] {
+        assert_eq!(row(&s, pid).start_time_ms, None, "pid {pid}");
+    }
+}

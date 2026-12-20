@@ -10,12 +10,25 @@ actor SamplerActor {
         sampler = try Sampler(power: power)
     }
 
-    /// The next snapshot, and how long the Rust tick plus FFI conversion took.
-    func tick() throws -> (Snapshot, Duration) {
-        try Perf.timed("tick") { try sampler.tick() }
+    /// The next snapshot, how long the Rust tick plus FFI conversion took,
+    /// and the recording's state after this tick was written.
+    func tick() throws -> (Snapshot, Duration, RecordingStatus?) {
+        let (snapshot, duration) = try Perf.timed("tick") { try sampler.tick() }
+        return (snapshot, duration, sampler.recordingStatus())
     }
 
     func topology() -> Topology {
         sampler.topology()
+    }
+
+    /// Creates the files; every following tick is written to them.
+    func startRecording(system: String, procs: String?, procsMinCpu: Double) throws -> RecordingStatus? {
+        try sampler.startRecording(systemPath: system, procsPath: procs, procsMinCpu: procsMinCpu)
+        return sampler.recordingStatus()
+    }
+
+    /// Closes the files and returns the session's totals.
+    func stopRecording() -> RecordingStatus? {
+        sampler.stopRecording()
     }
 }

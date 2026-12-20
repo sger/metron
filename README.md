@@ -4,7 +4,7 @@ A read-only process and core inspector for Apple Silicon Macs, laid out like Pro
 
 *Metron* is Greek for "measure".
 
-> **Status:** early development. Milestones 1–4 are done: the Rust sampler, `metron top`, cluster metrics, CSV recording, and a macOS app with a live per-core grid and process grid. The inspector, graphs and event log arrive in milestone 5.
+> **Status:** v1 features are complete (milestones 1–5): the Rust sampler, `metron top`, `metron record`, and a macOS app with graphs, a per-core grid, a process grid, an inspector, an event log and recording. Signed downloads arrive in milestone 6; until then, build it yourself.
 
 ## What it shows
 
@@ -13,6 +13,14 @@ A read-only process and core inspector for Apple Silicon Macs, laid out like Pro
 - **Frequency and residency** per core, per cluster and per tier, from IOReport via [macmon](https://github.com/vladkens/macmon).
 - **Power:** CPU, GPU, ANE, DRAM, whole chip and whole system. Also GPU frequency, CPU and GPU temperatures, and memory pressure.
 - **Processes:** CPU %, 60 s average CPU, CPU time, memory footprint, threads, disk I/O, wakeups, energy (power), nice, and the Darwin background ("demoted") flag. In the app they appear as a parent/child tree or a flat list, sortable by any column, with a filter and an All/Active toggle.
+
+The macOS app adds:
+
+- **Graphs** of the last five minutes: total CPU and each tier's load, memory pressure and chip power.
+- **An inspector** for the selected process: its CPU % next to each tier's load over the last 60 s, every counter Metron reads for it, and its parent chain.
+- **An event log:** process starts and exits, CPU spikes (≥ 80 % after a quiet minute), thermal state changes and switches of the frontmost app. When a build starts dozens of processes a second, they are summarised in one line.
+- **Pinning:** pin a process name (right-click a row) to keep it at the top of the grid and draw it on the CPU graph.
+- **Recording:** the Record button writes the same CSV files as `metron record --procs` to `~/Documents/Metron`.
 
 ```text
 Metron · Apple M5 Pro · Super ×5 · Performance ×10 · topology: device tree
@@ -90,13 +98,22 @@ Rust does the sampling. The SwiftUI app only displays it: once a second it pulls
 
 Metron only reads. It never changes priority, QoS or affinity, and macOS has no core-pinning API anyway.
 
+### Cost of a tick
+
+Measured on a Mac mini M5 Pro with about 600 processes (Debug build):
+
+- A Rust sample plus its conversion through UniFFI takes about 36 ms, on a background actor.
+- Updating the process grid on the main thread takes about 8 ms at the 99th percentile.
+
+The app can still drop a frame now and then when the grid updates: Instruments shows occasional 8–40 ms hitches with 600 rows, more when the machine is busy. That is still open.
+
 ## Roadmap
 
 1. ~~Rust sampler + CLI~~
 2. ~~Cluster frequency, residency and power (IOReport via `macmon`); `metron record out.csv`~~
 3. ~~SwiftUI app shell with a live per-core grid~~
 4. ~~Process grid: sorting, filtering, All/Active toggle~~
-5. Inspector, graphs, event log, recording
+5. ~~Inspector, graphs, event log, recording~~
 6. Signed, notarized DMG; `metron-sampler` and `metron-cli` on crates.io
 
 ## Development

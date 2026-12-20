@@ -59,19 +59,24 @@ public struct ProcessQuery: Equatable, Sendable {
     public var filter: String
     public var sort: ProcessColumn
     public var ascending: Bool
+    /// Process names kept at the top and always shown, whatever the scope
+    /// and filter.
+    public var pinned: Set<String>
 
     public init(
         scope: ProcessScope = .all,
         layout: ProcessLayout = .tree,
         filter: String = "",
         sort: ProcessColumn = .cpu,
-        ascending: Bool = false
+        ascending: Bool = false,
+        pinned: Set<String> = []
     ) {
         self.scope = scope
         self.layout = layout
         self.filter = filter
         self.sort = sort
         self.ascending = ascending
+        self.pinned = pinned
     }
 }
 
@@ -90,6 +95,8 @@ public struct ProcessArrangement: Sendable {
 
     public var shape = Shape()
     public var rows: [Int32: ProcessRow] = [:]
+    /// Shown rows whose name is pinned.
+    public var pinned: Set<Int32> = []
 
     public init() {}
 
@@ -127,18 +134,36 @@ public func arrange(_ rows: [ProcessRow], query: ProcessQuery) -> ProcessArrange
     var result = ProcessArrangement()
     result.rows = Dictionary(rows.map { ($0.pid, $0) }, uniquingKeysWith: { _, last in last })
 
+    if !query.pinned.isEmpty {
+        result.pinned = Set(result.rows.values.lazy.filter { query.pinned.contains($0.name) }.map(\.pid))
+    }
+    let pinned = result.pinned
     let included = result.rows.values.filter {
-        (query.scope == .all || isActive($0)) && matches($0, filter: query.filter)
+        pinned.contains($0.pid)
+            || ((query.scope == .all || isActive($0)) && matches($0, filter: query.filter))
     }.map(\.pid)
 
     let order = SortOrder(rows: result.rows, column: query.sort, ascending: query.ascending)
+    /// Pinned pids first, each group in sort order.
+    func pinnedFirst(_ pids: [Int32]) -> [Int32] {
+        guard !pinned.isEmpty else { return order.sorted(pids) }
+        let (top, rest) = pids.reduce(into: ([Int32](), [Int32]())) {
+            if pinned.contains($1) { $0.0.append($1) } else { $0.1.append($1) }
+        }
+        return order.sorted(top) + order.sorted(rest)
+    }
 
     switch query.layout {
     case .flat:
-        result.shape.roots = order.sorted(included)
+        result.shape.roots = pinnedFirst(included)
 
     case .tree:
-        let parent = effectiveParents(result.rows)
+        var parent = effectiveParents(result.rows)
+        // A pinned row moves to the top level with its subtree, unless it
+        // already sits under another pinned row.
+        for pid in pinned where !hasPinnedAncestor(pid, parent: parent, pinned: pinned) {
+            parent[pid] = nil
+        }
         // Shown = included rows plus every ancestor on their way to a root.
         var shown = Set<Int32>()
         for pid in included {
@@ -158,10 +183,19 @@ public func arrange(_ rows: [ProcessRow], query: ProcessQuery) -> ProcessArrange
                 roots.append(pid)
             }
         }
-        result.shape.roots = order.sorted(roots)
+        result.shape.roots = pinnedFirst(roots)
         result.shape.children = children.mapValues(order.sorted)
     }
     return result
+}
+
+private func hasPinnedAncestor(_ pid: Int32, parent: [Int32: Int32], pinned: Set<Int32>) -> Bool {
+    var cur = parent[pid]
+    while let c = cur {
+        if pinned.contains(c) { return true }
+        cur = parent[c]
+    }
+    return false
 }
 
 /// Each row's parent within `rows`: its ppid when that process is present and

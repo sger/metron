@@ -1,0 +1,249 @@
+import Charts
+import MetronKit
+import SwiftUI
+
+/// The selected process: its CPU % next to each tier's load over the last
+/// 60 s, every figure the sampler has for it, and its parent chain.
+///
+/// macOS doesn't say which cluster a process ran on, so the chart shows tier
+/// load; a process that tracks one tier's line is likely running there.
+struct InspectorView: View {
+    let model: MetronModel
+
+    var body: some View {
+        if let row = model.inspected {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Header(row: row, exited: model.inspectedExited, pinned: model.query.pinned.contains(row.name)) {
+                        model.togglePin(row.name)
+                    }
+                    CpuChart(
+                        process: model.processHistory.points(for: ProcessKey(row)),
+                        system: model.systemHistory,
+                        restricted: row.cpuPct == nil,
+                        // Redraw once per tick, when the snapshot changes.
+                        tick: model.snapshot?.takenAtMs ?? 0
+                    )
+                    Details(row: row)
+                    ParentChain(row: row, rows: model.arrangement.rows) { model.selectedPid = $0 }
+                }
+                .padding()
+            }
+        } else {
+            ContentUnavailableView(
+                "No Process Selected",
+                systemImage: "sidebar.right",
+                description: Text("Select a process in the list to inspect it.")
+            )
+        }
+    }
+}
+
+private struct Header: View {
+    let row: ProcessRow
+    let exited: Bool
+    let pinned: Bool
+    let togglePin: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(row.name)
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+                Spacer()
+                Button(action: togglePin) {
+                    Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+                }
+                .help(pinned ? "Stop keeping “\(row.name)” at the top" : "Keep every “\(row.name)” at the top and on the CPU graph")
+            }
+            HStack(spacing: 6) {
+                Text("PID \(row.pid)")
+                if let user = row.user { Text("· \(user)") }
+                if exited {
+                    Text("Exited")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 5)
+                        .background(.red.opacity(0.15), in: .capsule)
+                        .foregroundStyle(.red)
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            if let start = row.startTimeMs {
+                let date = Date(timeIntervalSince1970: Double(start) / 1000)
+                Text("Started \(date.formatted(date: .abbreviated, time: .standard))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+private struct CpuChart: View {
+    let process: [ProcessPoint]
+    let system: SystemHistory
+    let restricted: Bool
+    let tick: UInt64
+
+    private struct Point: Identifiable {
+        let id: Int
+        let time: Date
+        let series: String
+        let value: Double
+    }
+
+    private func data() -> [Point] {
+        let tiers = system.tierNames
+        var data: [Point] = []
+        for p in process {
+            data.append(Point(id: data.count, time: p.time, series: "This process", value: p.cpuPct))
+        }
+        for p in system.points.suffix(ProcessHistory.capacity) {
+            for (i, load) in p.tierLoadPct.enumerated() where i < tiers.count {
+                data.append(Point(id: data.count, time: p.time, series: "\(tiers[i]) load", value: load))
+            }
+        }
+        return data
+    }
+
+    var body: some View {
+        let end = system.points.last?.time ?? .now
+        let window = end.addingTimeInterval(-Double(ProcessHistory.capacity))...end
+        let data = data()
+        let maxValue = max(100, process.map(\.cpuPct).max() ?? 0)
+        let series = ["This process"] + system.tierNames.map { "\($0) load" }
+        let colors: [Color] = [.primary, .red, .blue, .green, .teal]
+
+        VStack(alignment: .leading, spacing: 4) {
+            Text("CPU, last 60 s").font(.headline)
+            if restricted {
+                Text("macOS doesn't report CPU figures for this process without root.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Chart(data) { p in
+                LineMark(x: .value("Time", p.time), y: .value("%", p.value), series: .value("Series", p.series))
+                    .foregroundStyle(by: .value("Series", p.series))
+                    .lineStyle(StrokeStyle(lineWidth: p.series == "This process" ? 2 : 1))
+            }
+            .chartForegroundStyleScale(domain: series, range: series.indices.map { colors[$0 % colors.count] })
+            .chartXScale(domain: window)
+            .chartYScale(domain: 0...(maxValue / 100).rounded(.up) * 100)
+            .chartXAxis {
+                AxisMarks(values: .stride(by: .second, count: 15)) { _ in AxisGridLine() }
+            }
+            .chartLegend(position: .bottom, alignment: .leading)
+            .frame(height: 150)
+            .transaction { $0.animation = nil }
+            Text("Process CPU is % of one core (200% = two busy cores). Tier load is % of all the tier's cores.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct Details: View {
+    let row: ProcessRow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Details").font(.headline)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 3) {
+                item("CPU", text(.cpu, suffix: "%"))
+                item("CPU avg (60 s)", text(.cpuAvg, suffix: "%"))
+                item("CPU time", text(.cpuTime))
+                item("Threads", text(.threads))
+                item("Memory", text(.footprint))
+                item("Disk read", rate(row.diskReadPerS, total: row.diskRead))
+                item("Disk written", rate(row.diskWrittenPerS, total: row.diskWritten))
+                item("Wakeups", wakeups)
+                item("Energy", energy)
+                item("Nice", text(.nice))
+                item("Demoted", row.demoted.map { $0 ? "Yes (Darwin background)" : "No" } ?? ProcessFormat.missing)
+                if let ppid = row.ppid { item("Parent PID", String(ppid)) }
+            }
+            .font(.callout)
+            if let why = ProcessFormat.tooltip(.name, row) {
+                Text(why)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func item(_ label: String, _ value: String) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(.secondary)
+            Text(value).monospacedDigit().textSelection(.enabled)
+        }
+    }
+
+    private func text(_ column: ProcessColumn, suffix: String = "") -> String {
+        let t = ProcessFormat.text(column, row)
+        return t == ProcessFormat.missing ? t : t + suffix
+    }
+
+    private func rate(_ perSecond: Double?, total: UInt64?) -> String {
+        guard let total else { return ProcessFormat.missing }
+        let now = perSecond.map(ProcessFormat.bytesPerSecond) ?? ProcessFormat.missing
+        return "\(now) · \(ProcessFormat.bytes(total)) total"
+    }
+
+    private var wakeups: String {
+        guard let total = row.wakeups else { return ProcessFormat.missing }
+        let now = row.wakeupsPerS.map { String(format: "%.0f/s", $0) } ?? ProcessFormat.missing
+        return "\(now) · \(total) total"
+    }
+
+    private var energy: String {
+        guard let nj = row.energyNj else { return ProcessFormat.missing }
+        let now = row.powerW.map(ProcessFormat.power) ?? ProcessFormat.missing
+        return "\(now) · " + String(format: "%.1f J total", Double(nj) / 1e9)
+    }
+}
+
+/// The process and its ancestors, nearest first. Clicking one selects it.
+private struct ParentChain: View {
+    let row: ProcessRow
+    let rows: [Int32: ProcessRow]
+    let select: (Int32) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Parent chain").font(.headline)
+            let chain = ancestors()
+            if chain.isEmpty {
+                Text("No parent in the process table.").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(Array(chain.enumerated()), id: \.element.pid) { depth, ancestor in
+                Button {
+                    select(ancestor.pid)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.turn.left.up")
+                            .foregroundStyle(.tertiary)
+                        Text(ancestor.name)
+                        Text("\(ancestor.pid)").foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                .buttonStyle(.link)
+                .padding(.leading, CGFloat(depth) * 10)
+            }
+        }
+    }
+
+    /// Parents up to the root, nearest first; stops at a cycle.
+    private func ancestors() -> [ProcessRow] {
+        var chain: [ProcessRow] = []
+        var seen: Set<Int32> = [row.pid]
+        var next = row.ppid
+        while let pid = next, seen.insert(pid).inserted, let parent = rows[pid] {
+            chain.append(parent)
+            next = parent.ppid
+        }
+        return chain
+    }
+}

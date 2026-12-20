@@ -1,11 +1,15 @@
 import MetronKit
 import SwiftUI
 
-/// CPU %, power, temperature, memory pressure and process/thread counts.
+/// CPU %, power, temperature, memory pressure, thermal state,
+/// process/thread counts and the recording indicator.
 struct StatusBarView: View {
     let snapshot: Snapshot?
     /// Processes matching the grid's scope and filter.
     let shown: Int?
+    let thermal: ProcessInfo.ThermalState
+    let recording: RecordingStatus?
+    let recordingError: String?
     let error: String?
 
     var body: some View {
@@ -30,7 +34,20 @@ struct StatusBarView: View {
                 }
                 item("Threads", "\(s.threadCount)")
             }
+            HStack(spacing: 4) {
+                Text("Thermal").foregroundStyle(.secondary)
+                Text(thermal.name)
+                    .foregroundStyle(thermal == .serious || thermal == .critical ? .red : .primary)
+            }
+            .help("macOS thermal state (ProcessInfo.thermalState)")
             Spacer()
+            if let recording {
+                RecordingIndicator(status: recording)
+            } else if let recordingError {
+                Label(recordingError, systemImage: "record.circle")
+                    .foregroundStyle(.red)
+                    .lineLimit(1)
+            }
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.red)
@@ -49,5 +66,23 @@ struct StatusBarView: View {
             Text(label).foregroundStyle(.secondary)
             Text(value)
         }
+    }
+}
+
+/// A red dot, the elapsed time and the row count; red text if writing failed.
+private struct RecordingIndicator: View {
+    let status: RecordingStatus
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: status.active ? "record.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+            if let error = status.error {
+                Text("Recording stopped: \(error)").foregroundStyle(.red).lineLimit(1)
+            } else {
+                Text("REC \(duration(status.seconds)) · \(status.rows) rows")
+            }
+        }
+        .help(status.procsPath.map { "\(status.systemPath)\n\($0)" } ?? status.systemPath)
     }
 }

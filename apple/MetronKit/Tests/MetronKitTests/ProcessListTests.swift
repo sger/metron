@@ -1,25 +1,6 @@
 import Testing
 @testable import MetronKit
 
-/// A process row with only the fields the arranging logic reads.
-private func row(
-    _ pid: Int32,
-    parent: Int32? = nil,
-    _ name: String = "proc",
-    user: String? = "dev",
-    cpu: Double? = 0,
-    avg: Double? = nil,
-    threads: UInt32? = nil
-) -> ProcessRow {
-    ProcessRow(
-        pid: pid, ppid: parent, name: name, uid: nil, user: user, threads: threads,
-        cpuPct: cpu, cpuAvgPct: avg ?? cpu, cpuTimeNs: nil, footprintBytes: nil,
-        diskRead: nil, diskWritten: nil, diskReadPerS: nil, diskWrittenPerS: nil,
-        wakeups: nil, wakeupsPerS: nil, energyNj: nil, powerW: nil, nice: nil,
-        demoted: nil, restricted: cpu == nil, failed: []
-    )
-}
-
 /// kernel_task (0, its own parent) → launchd (1, restricted) → apps.
 private let sample: [ProcessRow] = [
     row(0, parent: 0, "kernel_task", user: "root", cpu: nil),
@@ -141,5 +122,57 @@ private let sample: [ProcessRow] = [
         #expect(ProcessFormat.text(.cpu, r) == "—")
         #expect(ProcessFormat.text(.cpuTime, r) == "—")
         #expect(ProcessFormat.tooltip(.name, r)?.contains("resource usage (errno 1)") == true)
+    }
+}
+
+@Suite struct PinningTests {
+    @Test func flatPutsPinnedFirstInSortOrder() {
+        let rows = [row(1, "a", cpu: 50), row(2, "cargo", cpu: 1), row(3, "cargo", cpu: 9), row(4, "b", cpu: 30)]
+        let a = arrange(rows, query: ProcessQuery(layout: .flat, pinned: ["cargo"]))
+        #expect(a.roots == [3, 2, 1, 4])
+        #expect(a.pinned == [2, 3])
+    }
+
+    @Test func pinnedRowsIgnoreScopeAndFilter() {
+        let rows = [row(1, "idle", cpu: 0, avg: 0), row(2, "busy", cpu: 5)]
+        let active = arrange(rows, query: ProcessQuery(scope: .active, layout: .flat, pinned: ["idle"]))
+        #expect(active.roots == [1, 2])
+        let filtered = arrange(rows, query: ProcessQuery(layout: .flat, filter: "busy", pinned: ["idle"]))
+        #expect(filtered.roots == [1, 2])
+        #expect(filtered.matchedCount == 2)
+    }
+
+    @Test func treeLiftsPinnedRowWithItsSubtree() {
+        // Xcode (200) is pinned: it leaves launchd and its children follow.
+        let a = arrange(sample, query: ProcessQuery(sort: .pid, ascending: true, pinned: ["Xcode"]))
+        #expect(a.roots == [200, 0, 400])
+        #expect(a.children(of: 200) == [201, 202])
+        #expect(a.children(of: 1) == [100, 300])
+        #expect(a.pinned == [200])
+    }
+
+    @Test func pinnedRowInsideContextLeavesItBehind() {
+        // Active scope: zsh (300) is active, Finder (100) is not but pinned.
+        let a = arrange(sample, query: ProcessQuery(scope: .active, sort: .pid, ascending: true, pinned: ["Finder"]))
+        #expect(a.roots == [100, 0, 400])
+        #expect(a.children(of: 100).isEmpty)
+        #expect(a.children(of: 1) == [200, 300]) // launchd stays as context for the rest
+        #expect(a.context == [0, 1])
+        #expect(!a.context.contains(100))
+    }
+
+    @Test func pinnedUnderPinnedStaysNested() {
+        let rows = [row(1, "cargo", cpu: 1), row(2, parent: 1, "cargo", cpu: 2), row(3, parent: 2, "rustc", cpu: 3)]
+        let a = arrange(rows, query: ProcessQuery(pinned: ["cargo"]))
+        #expect(a.roots == [1])
+        #expect(a.children(of: 1) == [2])
+        #expect(a.children(of: 2) == [3])
+    }
+
+    @Test func unknownPinnedNameChangesNothing() {
+        let plain = arrange(sample, query: ProcessQuery())
+        let pinned = arrange(sample, query: ProcessQuery(pinned: ["nope"]))
+        #expect(plain.shape == pinned.shape)
+        #expect(pinned.pinned.isEmpty)
     }
 }

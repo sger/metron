@@ -8,7 +8,7 @@
 //! independently from the fixture's raw numbers.
 
 use metron_sampler::raw::{PowerReading, RawSample, RawTopologyInput};
-use metron_sampler::record::{ProcessCsv, SystemCsv};
+use metron_sampler::record::{ProcessCsv, Session, Summary, SystemCsv};
 use metron_sampler::{Snapshot, SourceStatus, Topology, build_snapshot};
 use serde::Deserialize;
 
@@ -259,4 +259,64 @@ fn process_csv_filters_sorts_and_escapes() {
     // A threshold above `yes` writes nothing.
     let mut none = ProcessCsv::new(Vec::new(), 0, 1000.0).unwrap();
     assert_eq!(none.write(&s).unwrap(), 0);
+}
+
+#[test]
+fn session_matches_the_separate_writers_and_sums_up() {
+    let f = fixture();
+    let powered = build(&f);
+    let mut unpowered = build_with(&f, &PowerReading::Unavailable("test".into()));
+    unpowered.taken_at_ms += 1_000;
+    let start = powered.taken_at_ms - 1_000;
+
+    let mut session = Session::new(Vec::new(), Some(Vec::new()), 0.5, start).unwrap();
+    assert_eq!(session.summary(), Summary::default());
+    session.write(&powered).unwrap();
+    session.write(&unpowered).unwrap();
+    let summary = session.summary();
+    let (system, procs) = session.into_inner();
+
+    // Byte-identical to writing each file on its own.
+    let mut sys = SystemCsv::new(Vec::new(), &powered, start).unwrap();
+    sys.write(&powered).unwrap();
+    sys.write(&unpowered).unwrap();
+    assert_eq!(system.unwrap(), sys.into_inner());
+    let mut pc = ProcessCsv::new(Vec::new(), start, 0.5).unwrap();
+    let proc_rows = pc.write(&powered).unwrap() + pc.write(&unpowered).unwrap();
+    assert_eq!(procs.unwrap(), pc.into_inner());
+
+    let dt = powered.interval_ms / 1000.0;
+    let chip = powered.power.as_ref().unwrap().chip_w;
+    assert_eq!(summary.rows, 2);
+    assert_eq!(summary.proc_rows, proc_rows);
+    assert!(close(summary.seconds, 2.0 * dt));
+    assert!(close(summary.cpu_avg_pct.unwrap(), powered.cpu_total_pct));
+    assert!(close(summary.cpu_peak_pct.unwrap(), powered.cpu_total_pct));
+    // Power covers only the tick that had it.
+    assert!(close(summary.chip_avg_w.unwrap(), chip));
+    assert!(close(summary.chip_peak_w.unwrap(), chip));
+    assert!(close(summary.energy_j.unwrap(), chip * dt));
+    assert_eq!(
+        summary.cpu_temp_max_c,
+        powered.temps.as_ref().and_then(|t| t.cpu_c)
+    );
+}
+
+#[test]
+fn session_without_power_or_process_file() {
+    let f = fixture();
+    let s = build_with(&f, &PowerReading::Unavailable("test".into()));
+    let mut session = Session::new(Vec::new(), None, 0.5, s.taken_at_ms).unwrap();
+    session.write(&s).unwrap();
+    let summary = session.summary();
+    assert_eq!((summary.rows, summary.proc_rows), (1, 0));
+    assert_eq!(summary.chip_avg_w, None);
+    assert_eq!(summary.energy_j, None);
+    assert_eq!(summary.cpu_temp_max_c, None);
+    let (system, procs) = session.into_inner();
+    assert_eq!(
+        String::from_utf8(system.unwrap()).unwrap().lines().count(),
+        2
+    );
+    assert!(procs.is_none());
 }

@@ -161,6 +161,10 @@ pub struct ProcessRow {
     pub name: String,
     pub uid: Option<u32>,
     pub user: Option<String>,
+    /// Wall-clock start time, Unix ms. Together with `pid` it identifies a
+    /// process across ticks (pids get reused).
+    #[serde(default)]
+    pub start_time_ms: Option<u64>,
     pub threads: Option<u32>,
     /// Percent of one core (Activity Monitor convention: 2 busy cores = 200 %).
     pub cpu_pct: Option<f64>,
@@ -468,6 +472,7 @@ fn process_row(
         name: bsd.map_or_else(|| format!("<pid {}>", p.pid), |b| b.name.clone()),
         uid: bsd.map(|b| b.uid),
         user: p.user.clone(),
+        start_time_ms: start_time_us(p).map(|us| us / 1000),
         threads: task.map(|t| t.threads),
         cpu_pct,
         cpu_avg_pct: cpu_pct,

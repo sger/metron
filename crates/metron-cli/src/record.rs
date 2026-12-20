@@ -1,8 +1,7 @@
 //! `metron record`: write snapshots to CSV until stopped, for a fixed
 //! duration, or for exactly as long as a wrapped command runs.
 
-use std::fs::File;
-use std::io::{self, BufWriter, IsTerminal, Write};
+use std::io::{self, IsTerminal, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus};
@@ -12,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use clap::Args;
 use metron_sampler::Sampler;
-use metron_sampler::record::{ProcessCsv, SystemCsv};
+use metron_sampler::record::{Session, Summary};
 use metron_sampler::{Snapshot, SourceStatus};
 
 /// A final tick shorter than this is skipped: its rates would be noise.
@@ -44,50 +43,10 @@ pub struct RecordArgs {
     command: Vec<String>,
 }
 
-#[derive(Default)]
-struct Stats {
-    rows: usize,
-    proc_rows: usize,
-    seconds: f64,
-    cpu_pct_s: f64,
-    cpu_peak: f64,
-    energy_j: f64,
-    chip_peak: f64,
-    power_s: f64,
-    temp_max: Option<f64>,
-}
-
-impl Stats {
-    fn add(&mut self, s: &Snapshot) {
-        let dt = s.interval_ms / 1000.0;
-        self.rows += 1;
-        self.seconds += dt;
-        self.cpu_pct_s += s.cpu_total_pct * dt;
-        self.cpu_peak = self.cpu_peak.max(s.cpu_total_pct);
-        if let Some(p) = &s.power {
-            self.energy_j += p.chip_w * dt;
-            self.power_s += dt;
-            self.chip_peak = self.chip_peak.max(p.chip_w);
-        }
-        if let Some(t) = s.temps.as_ref().and_then(|t| t.cpu_c) {
-            self.temp_max = Some(self.temp_max.map_or(t, |m: f64| m.max(t)));
-        }
-    }
-}
-
 /// Run a recording session. Returns the process exit code: the wrapped
 /// command's, or 0.
 pub fn run(args: &RecordArgs) -> Result<i32> {
     let interval = Duration::from_millis(args.interval_ms.max(100));
-    // Create the files first so a bad path fails before anything starts.
-    let out =
-        File::create(&args.out).with_context(|| format!("creating {}", args.out.display()))?;
-    let procs_out = args
-        .procs
-        .as_ref()
-        .map(|p| File::create(p).with_context(|| format!("creating {}", p.display())))
-        .transpose()?;
-
     let mut sampler = if args.no_power {
         Sampler::without_power()
     } else {
@@ -95,6 +54,13 @@ pub fn run(args: &RecordArgs) -> Result<i32> {
     }
     .context("starting sampler")?;
     let start_ms = now_ms();
+    // Create the files before anything runs, so a bad path fails first.
+    let mut session = Session::create(
+        &args.out,
+        args.procs.as_deref(),
+        args.procs_min_cpu,
+        start_ms,
+    )?;
     let started = Instant::now();
     let deadline = args
         .duration
@@ -118,12 +84,6 @@ pub fn run(args: &RecordArgs) -> Result<i32> {
         eprintln!("metron: recording to {} {until}", args.out.display());
     }
 
-    let mut out = Some(BufWriter::new(out));
-    let mut system: Option<SystemCsv<BufWriter<File>>> = None;
-    let mut procs = procs_out
-        .map(|f| ProcessCsv::new(BufWriter::new(f), start_ms, args.procs_min_cpu))
-        .transpose()?;
-    let mut stats = Stats::default();
     let mut exit: Option<ExitStatus> = None;
     let mut last_tick = Instant::now();
     // Ticks sit on a fixed grid so rows stay 1 s apart instead of drifting by
@@ -132,7 +92,7 @@ pub fn run(args: &RecordArgs) -> Result<i32> {
 
     loop {
         let finished = wait_for_tick(next_tick, deadline, &mut child, &mut exit)?;
-        if finished && last_tick.elapsed() < MIN_FINAL_TICK && stats.rows > 0 {
+        if finished && last_tick.elapsed() < MIN_FINAL_TICK && session.summary().rows > 0 {
             break;
         }
         let snap = sampler.tick().context("sampling")?;
@@ -143,27 +103,16 @@ pub fn run(args: &RecordArgs) -> Result<i32> {
             next_tick = last_tick + interval;
         }
 
-        let csv = match &mut system {
-            Some(csv) => csv,
-            None => system.insert(SystemCsv::new(
-                out.take().expect("output used once"),
-                &snap,
-                start_ms,
-            )?),
-        };
-        csv.write(&snap)?;
-        if let Some(p) = &mut procs {
-            stats.proc_rows += p.write(&snap)?;
-        }
-        if stats.rows == 0
+        let first = session.summary().rows == 0;
+        session.write(&snap).context("writing CSV")?;
+        if first
             && let SourceStatus::Unavailable { reason } = &snap.power_status
             && !args.no_power
         {
             eprintln!("metron: power/frequency unavailable ({reason}); recording load only");
         }
-        stats.add(&snap);
         if live_status {
-            eprint!("\r{}", status_line(&snap, &stats));
+            eprint!("\r{}", status_line(&snap, &session.summary()));
             let _ = io::stderr().flush();
         }
         if finished {
@@ -174,7 +123,7 @@ pub fn run(args: &RecordArgs) -> Result<i32> {
         eprintln!();
     }
 
-    summary(args, &stats, exit);
+    summary(args, &session.summary(), exit);
     Ok(exit.map_or(0, exit_code))
 }
 
@@ -214,7 +163,7 @@ fn wait_for_tick(
     }
 }
 
-fn status_line(s: &Snapshot, stats: &Stats) -> String {
+fn status_line(s: &Snapshot, stats: &Summary) -> String {
     let mut line = format!(
         "rec {:6.1} s · {} rows · CPU {:5.1}%",
         stats.seconds, stats.rows, s.cpu_total_pct
@@ -231,7 +180,7 @@ fn status_line(s: &Snapshot, stats: &Stats) -> String {
     line
 }
 
-fn summary(args: &RecordArgs, stats: &Stats, exit: Option<ExitStatus>) {
+fn summary(args: &RecordArgs, stats: &Summary, exit: Option<ExitStatus>) {
     let mut files = args.out.display().to_string();
     if let Some(p) = &args.procs {
         files.push_str(&format!(
@@ -244,21 +193,16 @@ fn summary(args: &RecordArgs, stats: &Stats, exit: Option<ExitStatus>) {
         "metron: {} rows over {:.1} s written to {files}",
         stats.rows, stats.seconds
     );
-    if stats.seconds > 0.0 {
-        let mut line = format!(
-            "metron: CPU avg {:.1}% (peak {:.1}%)",
-            stats.cpu_pct_s / stats.seconds,
-            stats.cpu_peak
-        );
-        if stats.power_s > 0.0 {
+    if let (Some(avg), Some(peak)) = (stats.cpu_avg_pct, stats.cpu_peak_pct) {
+        let mut line = format!("metron: CPU avg {avg:.1}% (peak {peak:.1}%)");
+        if let (Some(avg), Some(peak), Some(j)) =
+            (stats.chip_avg_w, stats.chip_peak_w, stats.energy_j)
+        {
             line.push_str(&format!(
-                " · chip avg {:.1} W (peak {:.1} W) · energy {:.1} J",
-                stats.energy_j / stats.power_s,
-                stats.chip_peak,
-                stats.energy_j
+                " · chip avg {avg:.1} W (peak {peak:.1} W) · energy {j:.1} J"
             ));
         }
-        if let Some(t) = stats.temp_max {
+        if let Some(t) = stats.cpu_temp_max_c {
             line.push_str(&format!(" · CPU temp max {t:.0} °C"));
         }
         eprintln!("{line}");

@@ -5,9 +5,14 @@
 //! back across the boundary. The types here are flat mirrors of the sampler's
 //! own types, so `metron-sampler` stays free of UniFFI.
 
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use metron_sampler as ms;
+use metron_sampler::record::{Session, Summary};
 
 uniffi::setup_scaffolding!();
 
@@ -15,12 +20,16 @@ uniffi::setup_scaffolding!();
 pub enum MetronError {
     /// Sampling failed for the whole tick (never for a single process).
     Sampling { message: String },
+    /// A recording couldn't start.
+    Recording { message: String },
 }
 
 impl std::fmt::Display for MetronError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MetronError::Sampling { message } => f.write_str(message),
+            MetronError::Sampling { message } | MetronError::Recording { message } => {
+                f.write_str(message)
+            }
         }
     }
 }
@@ -37,9 +46,72 @@ impl From<ms::Error> for MetronError {
 
 /// The sampler. Create one per app and call [`Sampler::tick`] about once a
 /// second; each snapshot covers the time since the previous call.
+///
+/// It can also record: between [`Sampler::start_recording`] and
+/// [`Sampler::stop_recording`], every tick is written to CSV (the same files
+/// as `metron record`) before it is returned.
 #[derive(uniffi::Object)]
 pub struct Sampler {
-    inner: Mutex<ms::Sampler>,
+    inner: Mutex<State>,
+}
+
+struct State {
+    sampler: ms::Sampler,
+    recording: Option<Recording>,
+}
+
+struct Recording {
+    /// `None` once a write failed; `error` says why.
+    session: Option<Session<BufWriter<File>>>,
+    system_path: String,
+    procs_path: Option<String>,
+    started_at_ms: u64,
+    /// Totals as of the last successful write (kept after a failure).
+    summary: Summary,
+    error: Option<String>,
+}
+
+impl Recording {
+    fn status(&self) -> RecordingStatus {
+        let s = &self.summary;
+        RecordingStatus {
+            system_path: self.system_path.clone(),
+            procs_path: self.procs_path.clone(),
+            started_at_ms: self.started_at_ms,
+            active: self.session.is_some(),
+            rows: s.rows as u64,
+            proc_rows: s.proc_rows as u64,
+            seconds: s.seconds,
+            cpu_avg_pct: s.cpu_avg_pct,
+            cpu_peak_pct: s.cpu_peak_pct,
+            chip_avg_w: s.chip_avg_w,
+            chip_peak_w: s.chip_peak_w,
+            energy_j: s.energy_j,
+            cpu_temp_max_c: s.cpu_temp_max_c,
+            error: self.error.clone(),
+        }
+    }
+}
+
+/// A recording session's files and totals so far.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct RecordingStatus {
+    pub system_path: String,
+    pub procs_path: Option<String>,
+    /// Wall clock, Unix ms.
+    pub started_at_ms: u64,
+    /// False once a write failed (see `error`); nothing more is written.
+    pub active: bool,
+    pub rows: u64,
+    pub proc_rows: u64,
+    pub seconds: f64,
+    pub cpu_avg_pct: Option<f64>,
+    pub cpu_peak_pct: Option<f64>,
+    pub chip_avg_w: Option<f64>,
+    pub chip_peak_w: Option<f64>,
+    pub energy_j: Option<f64>,
+    pub cpu_temp_max_c: Option<f64>,
+    pub error: Option<String>,
 }
 
 #[uniffi::export]
@@ -48,28 +120,99 @@ impl Sampler {
     /// temperatures, memory); everything else still works.
     #[uniffi::constructor]
     pub fn new(power: bool) -> Result<Arc<Self>, MetronError> {
-        let inner = if power {
+        let sampler = if power {
             ms::Sampler::new()?
         } else {
             ms::Sampler::without_power()?
         };
         Ok(Arc::new(Self {
-            inner: Mutex::new(inner),
+            inner: Mutex::new(State {
+                sampler,
+                recording: None,
+            }),
         }))
     }
 
-    /// Take a sample and return the snapshot since the previous tick.
+    /// Take a sample and return the snapshot since the previous tick. While
+    /// recording, the snapshot is written first; a write error stops the
+    /// recording (see [`Sampler::recording_status`]) but not the tick.
     pub fn tick(&self) -> Result<Snapshot, MetronError> {
-        Ok(self.lock().tick()?.into())
+        let mut state = self.lock();
+        let snapshot = state.sampler.tick()?;
+        if let Some(rec) = &mut state.recording
+            && let Some(session) = &mut rec.session
+        {
+            match session.write(&snapshot) {
+                Ok(()) => rec.summary = session.summary(),
+                Err(e) => {
+                    rec.error = Some(e.to_string());
+                    rec.session = None;
+                }
+            }
+        }
+        Ok(snapshot.into())
     }
 
     pub fn topology(&self) -> Topology {
-        self.lock().topology().into()
+        self.lock().sampler.topology().into()
+    }
+
+    /// Create the CSV files and record every following tick into them, until
+    /// [`Sampler::stop_recording`]. `procs_path` also writes processes at or
+    /// above `procs_min_cpu` percent. Fails if a recording is already open or
+    /// a file can't be created.
+    pub fn start_recording(
+        &self,
+        system_path: String,
+        procs_path: Option<String>,
+        procs_min_cpu: f64,
+    ) -> Result<(), MetronError> {
+        let mut state = self.lock();
+        if state.recording.is_some() {
+            return Err(MetronError::Recording {
+                message: "already recording".into(),
+            });
+        }
+        let started_at_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let session = Session::create(
+            Path::new(&system_path),
+            procs_path.as_deref().map(Path::new),
+            procs_min_cpu,
+            started_at_ms,
+        )
+        .map_err(|e| MetronError::Recording {
+            message: e.to_string(),
+        })?;
+        state.recording = Some(Recording {
+            session: Some(session),
+            system_path,
+            procs_path,
+            started_at_ms,
+            summary: Summary::default(),
+            error: None,
+        });
+        Ok(())
+    }
+
+    /// Close the files and return the session's totals, or `None` when
+    /// nothing was being recorded.
+    pub fn stop_recording(&self) -> Option<RecordingStatus> {
+        let rec = self.lock().recording.take()?;
+        let mut status = rec.status();
+        status.active = false;
+        Some(status)
+    }
+
+    /// The open recording, if any (including one stopped by a write error).
+    pub fn recording_status(&self) -> Option<RecordingStatus> {
+        self.lock().recording.as_ref().map(Recording::status)
     }
 }
 
 impl Sampler {
-    fn lock(&self) -> std::sync::MutexGuard<'_, ms::Sampler> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         // A panic mid-tick leaves no broken invariant: the next tick simply
         // diffs against the last good sample.
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
@@ -203,6 +346,9 @@ pub struct ProcessRow {
     pub name: String,
     pub uid: Option<u32>,
     pub user: Option<String>,
+    /// Wall-clock start time, Unix ms. With `pid`, identifies a process
+    /// across ticks.
+    pub start_time_ms: Option<u64>,
     pub threads: Option<u32>,
     pub cpu_pct: Option<f64>,
     /// Average CPU % over the last 60 s (or the process's life, if shorter).
@@ -313,6 +459,7 @@ impl From<ms::ProcessRow> for ProcessRow {
             name: p.name,
             uid: p.uid,
             user: p.user,
+            start_time_ms: p.start_time_ms,
             threads: p.threads,
             cpu_pct: p.cpu_pct,
             cpu_avg_pct: p.cpu_avg_pct,

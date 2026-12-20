@@ -1,0 +1,141 @@
+import Foundation
+
+// Rolling histories for the graphs and the inspector. Pure: fed one snapshot
+// per tick, so `swift test` covers them.
+
+/// A fixed-capacity buffer that drops its oldest element when full. Indexed
+/// oldest first.
+public struct RingBuffer<Element>: RandomAccessCollection {
+    public let capacity: Int
+    private var storage: [Element] = []
+    /// Index in `storage` of the oldest element once the buffer is full.
+    private var head = 0
+
+    public init(capacity: Int) {
+        precondition(capacity > 0, "a ring buffer needs room for one element")
+        self.capacity = capacity
+        storage.reserveCapacity(capacity)
+    }
+
+    public var startIndex: Int { 0 }
+    public var endIndex: Int { storage.count }
+
+    public subscript(position: Int) -> Element {
+        storage[(head + position) % storage.count]
+    }
+
+    public mutating func append(_ element: Element) {
+        if storage.count < capacity {
+            storage.append(element)
+        } else {
+            storage[head] = element
+            head = (head + 1) % capacity
+        }
+    }
+}
+
+extension RingBuffer: Sendable where Element: Sendable {}
+
+/// Identifies one process across ticks. PIDs get reused, so the start time
+/// is part of the key; it is nil for restricted processes, which then match
+/// on PID alone.
+public struct ProcessKey: Hashable, Sendable {
+    public var pid: Int32
+    public var startTimeMs: UInt64?
+
+    public init(pid: Int32, startTimeMs: UInt64?) {
+        self.pid = pid
+        self.startTimeMs = startTimeMs
+    }
+
+    public init(_ row: ProcessRow) {
+        self.init(pid: row.pid, startTimeMs: row.startTimeMs)
+    }
+}
+
+extension Snapshot {
+    /// When the snapshot was taken.
+    public var date: Date { Date(timeIntervalSince1970: Double(takenAtMs) / 1000) }
+}
+
+/// One tick of system-wide figures for the graphs.
+public struct SystemPoint: Sendable, Equatable {
+    public var time: Date
+    public var cpuPct: Double
+    /// Load per tier, indexed like `Snapshot.tiers`.
+    public var tierLoadPct: [Double]
+    public var memoryPressurePct: Double?
+    public var chipW: Double?
+    /// Summed CPU % of all processes with each pinned name. A name with no
+    /// running process is absent, so its line has a gap.
+    public var pinnedCpuPct: [String: Double]
+}
+
+/// The last five minutes of system figures (one point per tick).
+public struct SystemHistory: Sendable {
+    public static let capacity = 300
+
+    public private(set) var points = RingBuffer<SystemPoint>(capacity: SystemHistory.capacity)
+    /// Tier names from the newest snapshot, indexed like `tierLoadPct`.
+    public private(set) var tierNames: [String] = []
+
+    public init() {}
+
+    public mutating func append(_ s: Snapshot, pinned: Set<String>) {
+        var pinnedCpu: [String: Double] = [:]
+        if !pinned.isEmpty {
+            for row in s.processes where pinned.contains(row.name) {
+                pinnedCpu[row.name, default: 0] += row.cpuPct ?? 0
+            }
+        }
+        tierNames = s.tiers.map(\.name)
+        points.append(SystemPoint(
+            time: s.date,
+            cpuPct: s.cpuTotalPct,
+            tierLoadPct: s.tiers.map(\.loadPct),
+            memoryPressurePct: s.memory?.pressurePct.map(Double.init),
+            chipW: s.power?.chipW,
+            pinnedCpuPct: pinnedCpu
+        ))
+    }
+}
+
+/// One tick of one process's CPU.
+public struct ProcessPoint: Sendable, Equatable {
+    public var time: Date
+    public var cpuPct: Double
+}
+
+/// The last 60 s of CPU % for every process that reports it. Processes that
+/// exit are dropped, and a reused PID starts with an empty history.
+public struct ProcessHistory: Sendable {
+    public static let capacity = 60
+
+    private var series: [ProcessKey: RingBuffer<ProcessPoint>] = [:]
+
+    public init() {}
+
+    public var count: Int { series.count }
+
+    public mutating func append(_ s: Snapshot) {
+        let time = s.date
+        var next: [ProcessKey: RingBuffer<ProcessPoint>] = [:]
+        next.reserveCapacity(s.processes.count)
+        for row in s.processes {
+            // Restricted rows have no CPU figure to plot.
+            guard let cpu = row.cpuPct else { continue }
+            let key = ProcessKey(row)
+            // Move the buffer out so appending doesn't copy it.
+            var buffer = series.removeValue(forKey: key)
+                ?? RingBuffer(capacity: ProcessHistory.capacity)
+            buffer.append(ProcessPoint(time: time, cpuPct: cpu))
+            next[key] = buffer
+        }
+        series = next
+    }
+
+    /// Oldest first; empty for an unknown or restricted process.
+    public func points(for key: ProcessKey) -> [ProcessPoint] {
+        series[key].map(Array.init) ?? []
+    }
+}

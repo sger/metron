@@ -1,0 +1,78 @@
+import Foundation
+import Testing
+@testable import MetronKit
+
+@Suite struct HistoryTests {
+    @Test func ringKeepsTheNewestOldestFirst() {
+        var ring = RingBuffer<Int>(capacity: 3)
+        #expect(ring.isEmpty)
+        ring.append(1)
+        ring.append(2)
+        #expect(Array(ring) == [1, 2])
+        for i in 3...7 { ring.append(i) }
+        #expect(Array(ring) == [5, 6, 7])
+        #expect(ring.count == 3)
+        #expect(ring.first == 5 && ring.last == 7)
+        #expect(Array(ring.suffix(2)) == [6, 7])
+    }
+
+    @Test func systemHistoryRecordsFiguresAndPinnedSums() {
+        var h = SystemHistory()
+        let procs = [
+            row(1, "cargo", cpu: 50), row(2, "cargo", cpu: 30), row(3, "rustc", cpu: 90),
+            row(4, "cargo", cpu: nil), // restricted: adds nothing
+        ]
+        h.append(snapshot(second: 10, procs, cpu: 42, tierLoad: [70, 15]), pinned: ["cargo", "absent"])
+        h.append(snapshot(second: 11, [], chipW: nil, pressure: nil), pinned: ["cargo"])
+
+        #expect(h.tierNames == ["Super", "Performance"])
+        #expect(h.points.count == 2)
+        let p = h.points[0]
+        #expect(p.time == Date(timeIntervalSince1970: 10))
+        #expect(p.cpuPct == 42)
+        #expect(p.tierLoadPct == [70, 15])
+        #expect(p.memoryPressurePct == 40)
+        #expect(p.chipW == 3)
+        #expect(p.pinnedCpuPct == ["cargo": 80]) // no "absent" key: a gap
+        let q = h.points[1]
+        #expect(q.chipW == nil && q.memoryPressurePct == nil)
+        #expect(q.pinnedCpuPct.isEmpty)
+    }
+
+    @Test func systemHistoryHoldsFiveMinutes() {
+        var h = SystemHistory()
+        for s in 0..<UInt64(SystemHistory.capacity + 10) {
+            h.append(snapshot(second: s, []), pinned: [])
+        }
+        #expect(h.points.count == 300)
+        #expect(h.points.first?.time == Date(timeIntervalSince1970: 10))
+    }
+
+    @Test func processHistoryPrunesExitsAndResetsReusedPids() {
+        var h = ProcessHistory()
+        let a = row(7, "a", cpu: 10, start: 100)
+        h.append(snapshot(second: 1, [a, row(8, "b", cpu: 5, start: 100), row(9, cpu: nil)]))
+        h.append(snapshot(second: 2, [row(7, "a", cpu: 20, start: 100), row(8, "b", cpu: 6, start: 100)]))
+        let key = ProcessKey(a)
+        #expect(h.points(for: key).map(\.cpuPct) == [10, 20])
+        #expect(h.points(for: key).map(\.time) == [Date(timeIntervalSince1970: 1), Date(timeIntervalSince1970: 2)])
+        #expect(h.points(for: ProcessKey(pid: 9, startTimeMs: nil)).isEmpty) // restricted
+        #expect(h.count == 2)
+
+        // pid 8 exits; pid 7 is reused by a new process.
+        h.append(snapshot(second: 3, [row(7, "a2", cpu: 1, start: 2500)]))
+        #expect(h.count == 1)
+        #expect(h.points(for: key).isEmpty)
+        #expect(h.points(for: ProcessKey(pid: 7, startTimeMs: 2500)).map(\.cpuPct) == [1])
+    }
+
+    @Test func processHistoryHoldsSixtySeconds() {
+        var h = ProcessHistory()
+        for s in 0..<UInt64(100) {
+            h.append(snapshot(second: s, [row(1, cpu: Double(s), start: 0)]))
+        }
+        let points = h.points(for: ProcessKey(pid: 1, startTimeMs: 0))
+        #expect(points.count == 60)
+        #expect(points.first?.cpuPct == 40)
+    }
+}

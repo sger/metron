@@ -1,6 +1,8 @@
+import AppKit
 import Foundation
 import MetronKit
 import Observation
+import os
 
 /// UI state. The view layer only reads it; `run()` pulls one snapshot per
 /// second from the sampler actor (pull, not push: nothing calls back across
@@ -16,8 +18,8 @@ final class MetronModel {
     /// Bumped on every re-arrange, so the grid skips redundant updates.
     private(set) var arrangementVersion = 0
 
-    /// Scope, layout, filter and sort of the process grid. Everything but the
-    /// filter persists across launches.
+    /// Scope, layout, filter, sort and pinned names of the process grid.
+    /// Everything but the filter persists across launches.
     var query: ProcessQuery {
         didSet {
             guard query != oldValue else { return }
@@ -26,8 +28,42 @@ final class MetronModel {
         }
     }
 
-    /// The selected process, for the inspector (M5).
-    var selectedPid: Int32?
+    /// The selected process, shown in the inspector.
+    var selectedPid: Int32? {
+        didSet { if selectedPid != oldValue { updateInspected() } }
+    }
+
+    /// The inspected process's latest row. It outlives the process, so the
+    /// inspector can show its last values after it exits.
+    private(set) var inspected: ProcessRow?
+    /// True once the inspected process has exited.
+    private(set) var inspectedExited = false
+
+    /// Five minutes of system figures for the graphs.
+    private(set) var systemHistory = SystemHistory()
+    /// The last 60 s of every process's CPU %. Not observed: it changes
+    /// with `snapshot`, which views already observe.
+    @ObservationIgnored private(set) var processHistory = ProcessHistory()
+
+    /// Not observed (2,000 entries); `eventCount` changes when it does.
+    @ObservationIgnored private(set) var eventLog = EventLog()
+    private(set) var eventCount = 0
+
+    private(set) var thermalState = ProcessInfo.processInfo.thermalState
+    /// The open recording, updated every tick.
+    private(set) var recording: RecordingStatus? {
+        didSet { if isRecording != (recording != nil) { isRecording = recording != nil } }
+    }
+    /// Changes only when a recording starts or stops, unlike `recording`.
+    private(set) var isRecording = false
+    /// Why the last Record click failed, until the next one.
+    private(set) var recordingError: String?
+
+    @ObservationIgnored private var sampler: SamplerActor?
+    @ObservationIgnored private var detector = EventDetector()
+    @ObservationIgnored private var recordingFiles: [URL] = []
+
+    private static let eventLogger = Logger(subsystem: Perf.subsystem, category: "events")
 
     init() {
         query = QueryDefaults.load()
@@ -43,7 +79,10 @@ final class MetronModel {
             self.error = String(describing: error)
             return
         }
+        self.sampler = sampler
         topology = await sampler.topology()
+        let frontmost = Task { await watchFrontmostApp() }
+        defer { frontmost.cancel() }
 
         // Tick on a fixed 1 s grid so the interval doesn't drift by the time
         // each sample takes.
@@ -57,11 +96,13 @@ final class MetronModel {
                 return // cancelled
             }
             do {
-                let (snapshot, duration) = try await sampler.tick()
+                let (snapshot, duration, recording) = try await sampler.tick()
                 PerfStats.shared.record("tick", duration)
                 self.snapshot = snapshot
                 error = nil
                 rearrange()
+                let (_, historyDuration) = Perf.timed("history") { record(snapshot, recording: recording) }
+                PerfStats.shared.record("history", historyDuration)
                 PerfStats.shared.tickDone(
                     processes: snapshot.processes.count,
                     shown: arrangement.matchedCount
@@ -72,12 +113,167 @@ final class MetronModel {
         }
     }
 
+    // MARK: Per tick
+
+    /// Histories, events, thermal state, recording and the inspected row.
+    private func record(_ snapshot: Snapshot, recording: RecordingStatus?) {
+        systemHistory.append(snapshot, pinned: query.pinned)
+        processHistory.append(snapshot)
+
+        var events = detector.ingest(snapshot)
+        let thermal = ProcessInfo.processInfo.thermalState
+        if thermal != thermalState {
+            events.append(MetronEvent(
+                time: snapshot.date, kind: .thermal, name: "Thermal state \(thermal.name)",
+                detail: "was \(thermalState.name)"
+            ))
+            thermalState = thermal
+        }
+        if let recording, !recording.active, self.recording?.active == true {
+            events.append(MetronEvent(
+                time: snapshot.date, kind: .recording, name: "Recording stopped",
+                detail: recording.error ?? ""
+            ))
+        }
+        if recording != self.recording { self.recording = recording }
+        log(events)
+        updateInspected()
+    }
+
+    private func log(_ events: [MetronEvent]) {
+        guard !events.isEmpty else { return }
+        eventLog.append(events)
+        eventCount += events.count
+        #if DEBUG
+        for e in events {
+            let pid = e.pid.map(String.init) ?? "-"
+            Self.eventLogger.debug(
+                "\(e.kind.rawValue, privacy: .public) \(pid, privacy: .public) \(e.name, privacy: .public) · \(e.detail, privacy: .public)"
+            )
+        }
+        #endif
+    }
+
+    private func updateInspected() {
+        guard let pid = selectedPid else {
+            inspected = nil
+            inspectedExited = false
+            return
+        }
+        if let row = arrangement.rows[pid] {
+            if let old = inspected, old.pid == pid, old.startTimeMs != row.startTimeMs {
+                inspectedExited = true // the pid now belongs to another process
+            } else {
+                inspected = row
+                inspectedExited = false
+            }
+        } else if inspected?.pid == pid {
+            inspectedExited = true
+        } else {
+            inspected = nil
+            inspectedExited = false
+        }
+    }
+
     private func rearrange() {
         let rows = snapshot?.processes ?? []
         let (result, duration) = Perf.timed("arrange") { arrange(rows, query: query) }
         PerfStats.shared.record("arrange", duration)
         arrangement = result
         arrangementVersion &+= 1
+    }
+
+    // MARK: Pinning
+
+    func togglePin(_ name: String) {
+        if query.pinned.contains(name) {
+            query.pinned.remove(name)
+        } else {
+            query.pinned.insert(name)
+        }
+    }
+
+    // MARK: Frontmost app
+
+    private func watchFrontmostApp() async {
+        let center = NSWorkspace.shared.notificationCenter
+        for await note in center.notifications(named: NSWorkspace.didActivateApplicationNotification) {
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+                continue
+            }
+            log([MetronEvent(
+                time: .now, kind: .frontmost, pid: app.processIdentifier,
+                name: app.localizedName ?? app.bundleIdentifier ?? "pid \(app.processIdentifier)",
+                detail: app.bundleIdentifier ?? ""
+            )])
+        }
+    }
+
+    // MARK: Recording
+
+    func toggleRecording() async {
+        if isRecording {
+            await stopRecording()
+        } else {
+            await startRecording()
+        }
+    }
+
+    /// Records to `~/Documents/Metron/metron-<date-time>.csv` plus
+    /// `…-procs.csv`, in the same format as `metron record --procs`.
+    private func startRecording() async {
+        guard let sampler else { return }
+        recordingError = nil
+        do {
+            let folder = URL.documentsDirectory.appending(path: "Metron", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let stamp = Self.fileStamp.string(from: .now)
+            let system = folder.appending(path: "metron-\(stamp).csv")
+            let procs = folder.appending(path: "metron-\(stamp)-procs.csv")
+            recording = try await sampler.startRecording(
+                system: system.path, procs: procs.path, procsMinCpu: 0.5
+            )
+            recordingFiles = [system, procs]
+            log([MetronEvent(
+                time: .now, kind: .recording, name: "Recording started", detail: system.lastPathComponent
+            )])
+        } catch {
+            let message = String(describing: error)
+            recordingError = message
+            log([MetronEvent(time: .now, kind: .recording, name: "Recording failed", detail: message)])
+        }
+    }
+
+    private func stopRecording() async {
+        guard let sampler else { return }
+        let summary = await sampler.stopRecording()
+        recording = nil
+        if let summary {
+            log([MetronEvent(
+                time: .now, kind: .recording, name: "Recording saved", detail: Self.describe(summary)
+            )])
+        }
+        if !recordingFiles.isEmpty {
+            NSWorkspace.shared.activateFileViewerSelecting(recordingFiles)
+        }
+        recordingFiles = []
+    }
+
+    /// `2026-12-20-153012`, in local time.
+    private static let fileStamp: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd-HHmmss"
+        return f
+    }()
+
+    private static func describe(_ s: RecordingStatus) -> String {
+        var parts = ["\(s.rows) rows over \(duration(s.seconds))"]
+        if let cpu = s.cpuAvgPct { parts.append(String(format: "CPU avg %.1f%%", cpu)) }
+        if let w = s.chipAvgW { parts.append(String(format: "chip avg %.1f W", w)) }
+        if let j = s.energyJ { parts.append(String(format: "%.0f J", j)) }
+        if let e = s.error { parts.append("stopped early: \(e)") }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -92,6 +288,7 @@ private enum QueryDefaults {
             q.sort = v
             q.ascending = d.bool(forKey: "processAscending")
         }
+        q.pinned = Set(d.stringArray(forKey: "pinnedNames") ?? [])
         return q
     }
 
@@ -101,5 +298,6 @@ private enum QueryDefaults {
         d.set(q.layout.rawValue, forKey: "processLayout")
         d.set(q.sort.rawValue, forKey: "processSort")
         d.set(q.ascending, forKey: "processAscending")
+        d.set(q.pinned.sorted(), forKey: "pinnedNames")
     }
 }

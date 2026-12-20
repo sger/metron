@@ -17,8 +17,13 @@ struct ProcessGridView: NSViewRepresentable {
     let filtering: Bool
     let sort: ProcessColumn
     let ascending: Bool
+    /// The model's selection; set from outside (the inspector's parent
+    /// chain), the grid selects and reveals that row.
+    let selectedPid: Int32?
     let onSort: (ProcessColumn, Bool) -> Void
     let onSelect: (Int32?) -> Void
+    /// Pin or unpin every process with this name.
+    let onTogglePin: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -84,6 +89,7 @@ struct ProcessGridView: NSViewRepresentable {
             }
             outline.outlineTableColumn = outline.tableColumns.first
             outline.headerView?.menu = headerMenu()
+            outline.menu = rowMenu()
             outline.dataSource = self
             outline.delegate = self
             // Restores widths, order and hidden columns from the last launch.
@@ -128,8 +134,15 @@ struct ProcessGridView: NSViewRepresentable {
 
         func update() {
             guard let parent, let outline else { return }
-            guard parent.version != shownVersion || parent.layout != shownLayout else { return }
+            if parent.version != shownVersion || parent.layout != shownLayout {
+                updateRows(outline, parent)
+            }
+            if parent.selectedPid != selectedPid {
+                reveal(parent.selectedPid, in: outline)
+            }
+        }
 
+        private func updateRows(_ outline: NSOutlineView, _ parent: ProcessGridView) {
             let (_, duration) = Perf.timed("outline") {
                 let first = shownLayout == nil
                 let layoutChanged = parent.layout != shownLayout
@@ -222,6 +235,42 @@ struct ProcessGridView: NSViewRepresentable {
             arrangement.roots.forEach(visit)
         }
 
+        /// Selects `pid` for the model, expanding its ancestors and scrolling
+        /// to it. A pid the grid doesn't show hands the grid's selection back.
+        private func reveal(_ pid: Int32?, in outline: NSOutlineView) {
+            isUpdating = true
+            defer { isUpdating = false }
+            guard let pid else {
+                outline.deselectAll(nil)
+                selectedPid = nil
+                return
+            }
+            var parentOf: [Int32: Int32] = [:]
+            for (p, children) in arrangement.shape.children {
+                for c in children { parentOf[c] = p }
+            }
+            guard arrangement.rows[pid] != nil, parentOf[pid] != nil || arrangement.roots.contains(pid) else {
+                let current = selectedPid
+                Task { @MainActor [weak self] in self?.parent?.onSelect(current) }
+                return
+            }
+            var ancestors: [Int32] = []
+            var cur = parentOf[pid]
+            while let c = cur {
+                ancestors.append(c)
+                cur = parentOf[c]
+            }
+            for a in ancestors.reversed() {
+                collapsed.remove(a)
+                outline.expandItem(item(a))
+            }
+            let row = outline.row(forItem: item(pid))
+            guard row >= 0 else { return }
+            outline.selectRowIndexes([row], byExtendingSelection: false)
+            outline.scrollRowToVisible(row)
+            selectedPid = pid
+        }
+
         private func restoreSelection(_ outline: NSOutlineView) {
             guard let pid = selectedPid else { return }
             if let item = items[pid], case let row = outline.row(forItem: item), row >= 0 {
@@ -266,7 +315,8 @@ struct ProcessGridView: NSViewRepresentable {
                 ProcessFormat.text(column, row),
                 alignment: column.isNumeric ? .right : .left,
                 dimmed: dimmed,
-                tooltip: ProcessFormat.tooltip(column, row)
+                tooltip: ProcessFormat.tooltip(column, row),
+                pinned: column == .name && arrangement.pinned.contains(pid)
             )
         }
 
@@ -328,6 +378,19 @@ struct ProcessGridView: NSViewRepresentable {
             collapsed.insert(item.pid)
         }
 
+        // MARK: Row menu (pin and unpin)
+
+        private func rowMenu() -> NSMenu {
+            let menu = NSMenu()
+            menu.delegate = self
+            return menu
+        }
+
+        @objc private func togglePin(_ sender: NSMenuItem) {
+            guard let name = sender.representedObject as? String else { return }
+            parent?.onTogglePin(name)
+        }
+
         // MARK: Header menu (show and hide columns)
 
         private func headerMenu() -> NSMenu {
@@ -343,6 +406,20 @@ struct ProcessGridView: NSViewRepresentable {
         }
 
         func menuNeedsUpdate(_ menu: NSMenu) {
+            if let outline, menu === outline.menu {
+                menu.removeAllItems()
+                guard
+                    outline.clickedRow >= 0,
+                    let pid = (outline.item(atRow: outline.clickedRow) as? PidItem)?.pid,
+                    let row = arrangement.rows[pid]
+                else { return }
+                let title = arrangement.pinned.contains(pid) ? "Unpin “\(row.name)”" : "Pin “\(row.name)”"
+                let item = NSMenuItem(title: title, action: #selector(togglePin(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = row.name
+                menu.addItem(item)
+                return
+            }
             for item in menu.items {
                 guard let raw = item.representedObject as? String else { continue }
                 let hidden = outline?.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(raw))?.isHidden ?? true
@@ -369,6 +446,8 @@ final class ProcessCell: NSTableCellView {
     private static let lineHeight = ceil(font.ascender - font.descender + font.leading) + 1
 
     private let label = NSTextField(labelWithString: "")
+    /// Only name cells of pinned rows have one.
+    private var pin: NSImageView?
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
@@ -388,10 +467,27 @@ final class ProcessCell: NSTableCellView {
     override func layout() {
         super.layout()
         let h = Self.lineHeight
-        label.frame = NSRect(x: 2, y: ((bounds.height - h) / 2).rounded(), width: max(0, bounds.width - 4), height: h)
+        var x: CGFloat = 2
+        if let pin, !pin.isHidden {
+            pin.frame = NSRect(x: 1, y: ((bounds.height - 12) / 2).rounded(), width: 12, height: 12)
+            x = 15
+        }
+        label.frame = NSRect(x: x, y: ((bounds.height - h) / 2).rounded(), width: max(0, bounds.width - x - 2), height: h)
     }
 
-    func show(_ text: String, alignment: NSTextAlignment, dimmed: Bool, tooltip: String?) {
+    func show(_ text: String, alignment: NSTextAlignment, dimmed: Bool, tooltip: String?, pinned: Bool) {
+        if pinned, pin == nil {
+            let image = NSImageView(image: NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "Pinned") ?? NSImage())
+            image.symbolConfiguration = .init(pointSize: 9, weight: .regular)
+            image.contentTintColor = .systemOrange
+            addSubview(image)
+            pin = image
+            needsLayout = true
+        }
+        if let pin, pin.isHidden == pinned {
+            pin.isHidden = !pinned
+            needsLayout = true
+        }
         if label.stringValue != text { label.stringValue = text }
         if label.alignment != alignment { label.alignment = alignment }
         let color: NSColor = dimmed ? .secondaryLabelColor : .labelColor
