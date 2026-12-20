@@ -51,7 +51,7 @@ This roadmap takes Metron from a Mac app to macOS and Windows. Mac and Windows m
   - **Power and temperature:** read where Windows exposes them, and reported as unavailable otherwise.
 - **Tier names:** Windows doesn't name its core tiers, so Metron labels them by rank ("Tier 1 · fastest") and never guesses "P" or "E".
 - **CLI:** `metron top` and `metron record` work on Windows, and the CSV format stays the same.
-- **Install:** `cargo install metron-cli`, winget and Scoop.
+- **Install:** `cargo install` from the repository, winget and Scoop.
 - **CI:** builds and tests on Windows.
 
 ## M8: What happened while you weren't looking (macOS)

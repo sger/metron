@@ -4,7 +4,7 @@ A read-only process and core inspector for Apple Silicon Macs, laid out like Pro
 
 *Metron* is Greek for "measure".
 
-> **Status:** version 0.1.0. It includes the macOS app (graphs, per-core grid, process grid, inspector, event log, recording), the `metron` command line tool and the `metron-sampler` library. See [CHANGELOG.md](CHANGELOG.md).
+> **Status:** version 0.1.0. It includes the macOS app (graph and core tiles, process grid, inspector, event log, Insights, alerts, recording), the `metron` command line tool and the `metron-sampler` library. See [CHANGELOG.md](CHANGELOG.md). Windows support is planned: see the [roadmap](docs/ROADMAP.md).
 
 ## What it shows
 
@@ -12,19 +12,24 @@ A read-only process and core inspector for Apple Silicon Macs, laid out like Pro
 - **Per-core load**, grouped by tier and cluster. Cluster membership comes from the IODeviceTree. On M5 Pro the Super cores are logical CPUs 10–14, not 0–4.
 - **Frequency and residency** per core, per cluster and per tier, from IOReport via [macmon](https://github.com/vladkens/macmon).
 - **Power:** CPU, GPU, ANE, DRAM, whole chip and whole system. Also GPU frequency, CPU and GPU temperatures, and memory pressure.
-- **Processes:** CPU %, 60 s average CPU, CPU time, memory footprint, threads, disk I/O, wakeups, energy (power), nice, and the Darwin background ("demoted") flag. In the app they appear as a parent/child tree or a flat list, sortable by any column, with a filter and an All/Active toggle.
+- **Processes:** CPU %, 60 s average CPU, CPU time, memory footprint, threads, disk I/O, wakeups, energy (power), nice, status, executable path and the Darwin background ("demoted") flag. In the app they appear as a parent/child tree or a flat list, sortable by any column, with a filter and an All/Active toggle.
+- **System:** load average and uptime.
 
 The macOS app adds:
 
-- **Graphs** of the last five minutes: total CPU and each tier's load, memory pressure and chip power.
-- **An inspector** for the selected process: its CPU % next to each tier's load over the last 60 s, every counter Metron reads for it, and its parent chain.
-- **An event log:** process starts and exits, CPU spikes (≥ 80 % after a quiet minute), thermal state changes and switches of the frontmost app. When a build starts dozens of processes a second, they are summarised in one line.
-- **Pinning:** pin a process name (right-click a row) to keep it at the top of the grid and draw it on the CPU graph.
+- **A graph** of the last five minutes: total CPU, each tier's load, memory pressure and pinned processes, with current values in its legend. CPU spikes and alerts are marked (hover for the names) and recordings are shaded. ⌥⌘G hides it.
+- **Tiles** beside it: one per cluster with per-core bars, then GPU, memory and power.
+- **An inspector** that opens when you select a process: its CPU % next to each tier's load over the last 60 s, its path, status and run time, every counter Metron reads for it, and its parent chain.
+- **An event log:** process starts and exits, CPU spikes (≥ 80 % after a quiet minute), alerts, thermal state changes and switches of the frontmost app. When a build starts dozens of processes a second, they are summarised in one line.
+- **Insights** (⇧⌘I): CPU time, peak CPU, spikes, starts and exits per process name since launch.
+- **Alerts** (Settings): "processes named `cargo*` above 300 % for 10 s" logs an event, marks the graph and can post a notification. Alerts only watch.
+- **Pinning:** pin a process name (right-click a row) to keep it at the top of the grid and draw it on the graph.
 - **Recording:** the Record button writes the same CSV files as `metron record --procs` to `~/Documents/Metron`.
 
 ```text
 Metron · Apple M5 Pro · Super ×5 · Performance ×10 · topology: device tree
 CPU  13.5%  (user 9.3%, sys 4.2%)  ·  658 processes  ·  3650 threads  ·  198 restricted  ·  interval 1012 ms
+load 3.21 2.90 2.55  ·  up 5 d 1 h
 Power   CPU 1.36 W · GPU 0.09 W · ANE 0.00 W · DRAM 0.24 W · chip 2.73 W · system 19.3 W
         GPU 338 MHz 12%  ·  temp CPU 62°C GPU 59°C  ·  RAM 19.8 GB / 24.0 GB · swap 1.1 GB · pressure 50%
 
@@ -71,8 +76,10 @@ To check the download, compare `shasum -a 256 Metron-<version>.dmg` with the `.s
 Requires Rust 1.88 or later.
 
 ```sh
-cargo install metron-cli    # installs `metron`
+cargo install --git https://github.com/sger/metron metron-cli    # installs `metron`
 ```
+
+Or from a clone: `cargo install --path crates/metron-cli`. The crates aren't published on crates.io.
 
 ## Usage
 
@@ -104,7 +111,7 @@ Every row is flushed as it is written, so stopping with Ctrl-C loses nothing.
 
 ### Without root
 
-macOS refuses most per-process reads for processes owned by root or other users. Metron still shows their name, owner, parent and nice value, but marks them restricted (`*`). Their CPU and memory columns show `—`. Per-core and total CPU load always cover every process.
+macOS refuses most per-process reads for processes owned by root or other users. Metron still shows their name, owner, parent, nice value, path and status, but marks them restricted (`*`). Their CPU and memory columns show `—`. Per-core and total CPU load always cover every process.
 
 ## How it works
 
@@ -123,20 +130,14 @@ Metron only reads. It never changes priority, QoS or affinity, and macOS has no 
 
 Measured on a Mac mini M5 Pro with about 600 processes (Debug build):
 
-- A Rust sample plus its conversion through UniFFI takes about 36 ms, on a background actor.
-- Updating the process grid on the main thread takes about 8 ms at the 99th percentile.
+- A Rust sample plus its conversion through UniFFI takes about 30–50 ms, on a background actor. About 30 ms of it is the IOReport read, and about 14 ms the conversion to Swift.
+- Updating the process grid on the main thread takes about 5 ms at the median and 7–16 ms at the 99th percentile.
 
 The app can still drop a frame now and then when the grid updates: Instruments shows occasional 8–40 ms hitches with 600 rows, more when the machine is busy. That is still open.
 
 ## Roadmap
 
-1. ~~Rust sampler + CLI~~
-2. ~~Cluster frequency, residency and power (IOReport via `macmon`); `metron record out.csv`~~
-3. ~~SwiftUI app shell with a live per-core grid~~
-4. ~~Process grid: sorting, filtering, All/Active toggle~~
-5. ~~Inspector, graphs, event log, recording~~
-6. ~~DMG release; `metron-sampler` and `metron-cli` on crates.io~~
-7. Later: Deep trace, an optional root helper that shows which cores a process's threads ran on
+0.1.0 completes the first six milestones (sampler and CLI, cluster metrics, app shell, process grid, inspector and events, release). Next come honest CPU % and power figures, Windows support, a background recorder with a Timeline, and developer integrations. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Development
 
@@ -157,7 +158,7 @@ cd apple && xcodegen && open Metron.xcodeproj
 
 1. Bump `version` in `Cargo.toml` and `MARKETING_VERSION` in `apple/project.yml` (the packaging script refuses mismatches), and add a `CHANGELOG.md` entry.
 2. `scripts/package-app.sh` builds the Release app and signs it ad hoc with the hardened runtime. It writes `dist/Metron-<version>.dmg`, its `.sha256` and `dist/release-notes.md`. Releases aren't notarized.
-3. Publish: `cargo publish -p metron-sampler`, then `cargo publish -p metron-cli`. Tag `v<version>` and attach the DMG and checksum to a GitHub release, with `release-notes.md` as its notes.
+3. Publish: tag `v<version>` and attach the DMG and checksum to a GitHub release, with `release-notes.md` as its notes. The crates aren't published to crates.io.
 
 `swift scripts/make-icon.swift` redraws the app icon into `apple/Metron/Assets.xcassets`.
 

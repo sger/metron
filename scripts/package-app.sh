@@ -90,7 +90,7 @@ hdiutil verify -quiet "$DMG"
     echo "Or clear the quarantine flag: \`xattr -dr com.apple.quarantine /Applications/Metron.app\`."
     echo "You can also build it from source: see the README."
     echo
-    echo "The command line tool: \`cargo install metron-cli\`."
+    echo "The command line tool: \`cargo install --git https://github.com/sger/metron metron-cli\`."
     echo
     echo "SHA-256: \`$(cut -d' ' -f1 "$DMG.sha256")\`"
 } > "$DIST/release-notes.md"
