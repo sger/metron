@@ -1,6 +1,6 @@
 [package]
 name = "metron-ffi"
-description = "UniFFI bindings between metron-sampler and the Metron macOS app (stub until M3)"
+description = "UniFFI bindings between metron-sampler and the Metron macOS app"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,25 @@ publish = false
 
 [lib]
 path = "src/lib.rs"
+# staticlib for the XCFramework; lib for Rust tests.
+crate-type = ["staticlib", "lib"]
+
+[[bin]]
+# Generates the Swift bindings: scripts/build-xcframework.sh runs it.
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+metron-sampler.workspace = true
+uniffi.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -22,6 +22,7 @@ io-kit-sys = "0.5"
 macmon = { version = "0.12", default-features = false }
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
+uniffi = "0.33"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

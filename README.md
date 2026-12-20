@@ -4,7 +4,7 @@ A read-only process and core inspector for Apple Silicon Macs, laid out like Pro
 
 *Metron* is Greek for "measure".
 
-> **Status:** early development. Milestones 1 and 2 (Rust sampler, `metron top`, cluster metrics, CSV recording) are done. The macOS app arrives in milestone 3.
+> **Status:** early development. Milestones 1–3 are done: the Rust sampler, `metron top`, cluster metrics, CSV recording, and a macOS app shell with a live per-core grid. The process grid arrives in milestone 4.
 
 ## What it shows
 
@@ -79,13 +79,14 @@ macOS refuses most per-process reads for processes owned by root or other users.
 
 ## How it works
 
-Rust does the sampling. The planned Swift app will only display it.
+Rust does the sampling. The SwiftUI app only displays it: once a second it pulls a finished `Snapshot` through [UniFFI](https://github.com/mozilla/uniffi-rs).
 
 | Crate | Role |
 | --- | --- |
 | `metron-sampler` | Topology, per-core load, the process table, cluster frequency/residency/power (macmon, on its own thread, degrading to "unavailable"), and the CSV recorder. All macOS FFI is isolated in `src/sys/`. Snapshots are built by pure functions and tested against recorded fixtures. |
 | `metron-cli` | The `metron` binary. |
-| `metron-ffi` | UniFFI bindings for the macOS app (from milestone 3). |
+| `metron-ffi` | UniFFI bindings for the macOS app: a `Sampler` object and flat snapshot records. |
+| `apple/` | The macOS app (SwiftUI) and the `MetronKit` Swift package. See [apple/README.md](apple/README.md). |
 
 Metron only reads. It never changes priority, QoS or affinity, and macOS has no core-pinning API anyway.
 
@@ -93,7 +94,7 @@ Metron only reads. It never changes priority, QoS or affinity, and macOS has no 
 
 1. ~~Rust sampler + CLI~~
 2. ~~Cluster frequency, residency and power (IOReport via `macmon`); `metron record out.csv`~~
-3. SwiftUI app shell with a live per-core grid
+3. ~~SwiftUI app shell with a live per-core grid~~
 4. Process grid: sorting, filtering, All/Active toggle
 5. Inspector, graphs, event log, recording
 6. Signed, notarized DMG; `metron-sampler` and `metron-cli` on crates.io
@@ -104,6 +105,13 @@ Metron only reads. It never changes priority, QoS or affinity, and macOS has no 
 cargo fmt
 cargo clippy --all-targets -- -D warnings
 cargo test
+```
+
+The macOS app needs Xcode and XcodeGen:
+
+```sh
+scripts/build-xcframework.sh
+cd apple && xcodegen && open Metron.xcodeproj
 ```
 
 ## License

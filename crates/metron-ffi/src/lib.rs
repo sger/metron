@@ -1,4 +1,424 @@
 //! UniFFI boundary between `metron-sampler` and the Swift app.
 //!
-//! Empty until milestone M3 (see `docs/SPEC.md`). The only thing that will
-//! cross this boundary is a whole `Snapshot`, pulled once per second.
+//! The app pulls: it calls [`Sampler::tick`] about once a second from a
+//! background actor and gets back one immutable [`Snapshot`]. Nothing calls
+//! back across the boundary. The types here are flat mirrors of the sampler's
+//! own types, so `metron-sampler` stays free of UniFFI.
+
+use std::sync::{Arc, Mutex};
+
+use metron_sampler as ms;
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, uniffi::Error)]
+pub enum MetronError {
+    /// Sampling failed for the whole tick (never for a single process).
+    Sampling { message: String },
+}
+
+impl std::fmt::Display for MetronError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MetronError::Sampling { message } => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for MetronError {}
+
+impl From<ms::Error> for MetronError {
+    fn from(e: ms::Error) -> Self {
+        MetronError::Sampling {
+            message: e.to_string(),
+        }
+    }
+}
+
+/// The sampler. Create one per app and call [`Sampler::tick`] about once a
+/// second; each snapshot covers the time since the previous call.
+#[derive(uniffi::Object)]
+pub struct Sampler {
+    inner: Mutex<ms::Sampler>,
+}
+
+#[uniffi::export]
+impl Sampler {
+    /// `power: false` skips IOReport (frequency, residency, power,
+    /// temperatures, memory); everything else still works.
+    #[uniffi::constructor]
+    pub fn new(power: bool) -> Result<Arc<Self>, MetronError> {
+        let inner = if power {
+            ms::Sampler::new()?
+        } else {
+            ms::Sampler::without_power()?
+        };
+        Ok(Arc::new(Self {
+            inner: Mutex::new(inner),
+        }))
+    }
+
+    /// Take a sample and return the snapshot since the previous tick.
+    pub fn tick(&self) -> Result<Snapshot, MetronError> {
+        Ok(self.lock().tick()?.into())
+    }
+
+    pub fn topology(&self) -> Topology {
+        self.lock().topology().into()
+    }
+}
+
+impl Sampler {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ms::Sampler> {
+        // A panic mid-tick leaves no broken invariant: the next tick simply
+        // diffs against the last good sample.
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+// ---- Topology -------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum TopologySource {
+    DeviceTree,
+    Assumed,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Tier {
+    pub index: u32,
+    pub name: String,
+    pub core_count: u32,
+    pub l2_cache_bytes: u64,
+    pub cluster_type: Option<String>,
+    pub cluster_ids: Vec<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct CpuInfo {
+    pub logical_id: u32,
+    pub tier: u32,
+    pub cluster_id: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Topology {
+    pub chip: String,
+    pub tiers: Vec<Tier>,
+    pub cpus: Vec<CpuInfo>,
+    pub source: TopologySource,
+    pub note: Option<String>,
+}
+
+// ---- Snapshot -------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum SourceStatus {
+    Available,
+    Unavailable { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct TierInfo {
+    pub index: u32,
+    pub name: String,
+    pub core_count: u32,
+    pub cluster_ids: Vec<u32>,
+    pub load_pct: f64,
+    pub freq_mhz: Option<u32>,
+    pub active_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ClusterSample {
+    pub cluster_id: u32,
+    pub tier: u32,
+    pub logical_ids: Vec<u32>,
+    pub load_pct: f64,
+    pub freq_mhz: Option<u32>,
+    pub active_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct CoreSample {
+    pub logical_id: u32,
+    pub tier: u32,
+    pub cluster_id: u32,
+    pub user_pct: f64,
+    pub system_pct: f64,
+    pub total_pct: f64,
+    pub freq_mhz: Option<u32>,
+    pub active_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PowerInfo {
+    pub cpu_w: f64,
+    pub gpu_w: f64,
+    pub ane_w: f64,
+    pub ram_w: f64,
+    pub chip_w: f64,
+    pub system_w: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct GpuInfo {
+    pub freq_mhz: Option<u32>,
+    pub active_pct: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Temps {
+    pub cpu_c: Option<f64>,
+    pub gpu_c: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct MemoryInfo {
+    pub ram_total: u64,
+    pub ram_used: u64,
+    pub swap_total: u64,
+    pub swap_used: u64,
+    pub pressure_pct: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum FieldSource {
+    BsdInfo,
+    TaskInfo,
+    Rusage,
+    DarwinBg,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FailedField {
+    pub source: FieldSource,
+    pub errno: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ProcessRow {
+    pub pid: i32,
+    pub ppid: Option<i32>,
+    pub name: String,
+    pub uid: Option<u32>,
+    pub user: Option<String>,
+    pub threads: Option<u32>,
+    pub cpu_pct: Option<f64>,
+    pub cpu_time_ns: Option<u64>,
+    pub footprint_bytes: Option<u64>,
+    pub disk_read: Option<u64>,
+    pub disk_written: Option<u64>,
+    pub disk_read_per_s: Option<f64>,
+    pub disk_written_per_s: Option<f64>,
+    pub wakeups: Option<u64>,
+    pub wakeups_per_s: Option<f64>,
+    pub energy_nj: Option<u64>,
+    pub power_w: Option<f64>,
+    pub nice: Option<i32>,
+    pub demoted: Option<bool>,
+    pub restricted: bool,
+    pub failed: Vec<FailedField>,
+}
+
+/// One tick's finished numbers. Immutable on the Swift side.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Snapshot {
+    pub taken_at_ms: u64,
+    pub interval_ms: f64,
+    pub chip: String,
+    pub topology_source: TopologySource,
+    pub tiers: Vec<TierInfo>,
+    pub clusters: Vec<ClusterSample>,
+    pub cores: Vec<CoreSample>,
+    pub power_status: SourceStatus,
+    pub power_note: Option<String>,
+    pub power: Option<PowerInfo>,
+    pub gpu: Option<GpuInfo>,
+    pub temps: Option<Temps>,
+    pub memory: Option<MemoryInfo>,
+    pub processes: Vec<ProcessRow>,
+    pub cpu_user_pct: f64,
+    pub cpu_system_pct: f64,
+    pub cpu_total_pct: f64,
+    pub process_count: u32,
+    pub thread_count: u64,
+    pub restricted_count: u32,
+}
+
+// ---- Conversions ----------------------------------------------------------
+
+fn u32_of(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+impl From<ms::TopologySource> for TopologySource {
+    fn from(s: ms::TopologySource) -> Self {
+        match s {
+            ms::TopologySource::DeviceTree => Self::DeviceTree,
+            ms::TopologySource::Assumed => Self::Assumed,
+        }
+    }
+}
+
+impl From<&ms::Topology> for Topology {
+    fn from(t: &ms::Topology) -> Self {
+        Self {
+            chip: t.chip.clone(),
+            tiers: t
+                .tiers
+                .iter()
+                .map(|t| Tier {
+                    index: u32_of(t.index),
+                    name: t.name.clone(),
+                    core_count: t.core_count,
+                    l2_cache_bytes: t.l2_cache_bytes,
+                    cluster_type: t.cluster_type.clone(),
+                    cluster_ids: t.cluster_ids.clone(),
+                })
+                .collect(),
+            cpus: t
+                .cpus
+                .iter()
+                .map(|c| CpuInfo {
+                    logical_id: c.logical_id,
+                    tier: u32_of(c.tier),
+                    cluster_id: c.cluster_id,
+                })
+                .collect(),
+            source: t.source.into(),
+            note: t.note.clone(),
+        }
+    }
+}
+
+impl From<ms::FieldSource> for FieldSource {
+    fn from(s: ms::FieldSource) -> Self {
+        match s {
+            ms::FieldSource::BsdInfo => Self::BsdInfo,
+            ms::FieldSource::TaskInfo => Self::TaskInfo,
+            ms::FieldSource::Rusage => Self::Rusage,
+            ms::FieldSource::DarwinBg => Self::DarwinBg,
+        }
+    }
+}
+
+impl From<ms::ProcessRow> for ProcessRow {
+    fn from(p: ms::ProcessRow) -> Self {
+        Self {
+            pid: p.pid,
+            ppid: p.ppid,
+            name: p.name,
+            uid: p.uid,
+            user: p.user,
+            threads: p.threads,
+            cpu_pct: p.cpu_pct,
+            cpu_time_ns: p.cpu_time_ns,
+            footprint_bytes: p.footprint_bytes,
+            disk_read: p.disk_read,
+            disk_written: p.disk_written,
+            disk_read_per_s: p.disk_read_per_s,
+            disk_written_per_s: p.disk_written_per_s,
+            wakeups: p.wakeups,
+            wakeups_per_s: p.wakeups_per_s,
+            energy_nj: p.energy_nj,
+            power_w: p.power_w,
+            nice: p.nice,
+            demoted: p.demoted,
+            restricted: p.restricted,
+            failed: p
+                .failed
+                .into_iter()
+                .map(|f| FailedField {
+                    source: f.source.into(),
+                    errno: f.errno,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<ms::Snapshot> for Snapshot {
+    fn from(s: ms::Snapshot) -> Self {
+        Self {
+            taken_at_ms: s.taken_at_ms,
+            interval_ms: s.interval_ms,
+            chip: s.chip,
+            topology_source: s.topology_source.into(),
+            tiers: s
+                .tiers
+                .into_iter()
+                .map(|t| TierInfo {
+                    index: u32_of(t.index),
+                    name: t.name,
+                    core_count: t.core_count,
+                    cluster_ids: t.cluster_ids,
+                    load_pct: t.load_pct,
+                    freq_mhz: t.freq_mhz,
+                    active_pct: t.active_pct,
+                })
+                .collect(),
+            clusters: s
+                .clusters
+                .into_iter()
+                .map(|c| ClusterSample {
+                    cluster_id: c.cluster_id,
+                    tier: u32_of(c.tier),
+                    logical_ids: c.logical_ids,
+                    load_pct: c.load_pct,
+                    freq_mhz: c.freq_mhz,
+                    active_pct: c.active_pct,
+                })
+                .collect(),
+            cores: s
+                .cores
+                .into_iter()
+                .map(|c| CoreSample {
+                    logical_id: c.logical_id,
+                    tier: u32_of(c.tier),
+                    cluster_id: c.cluster_id,
+                    user_pct: c.user_pct,
+                    system_pct: c.system_pct,
+                    total_pct: c.total_pct,
+                    freq_mhz: c.freq_mhz,
+                    active_pct: c.active_pct,
+                })
+                .collect(),
+            power_status: match s.power_status {
+                ms::SourceStatus::Available => SourceStatus::Available,
+                ms::SourceStatus::Unavailable { reason } => SourceStatus::Unavailable { reason },
+            },
+            power_note: s.power_note,
+            power: s.power.map(|p| PowerInfo {
+                cpu_w: p.cpu_w,
+                gpu_w: p.gpu_w,
+                ane_w: p.ane_w,
+                ram_w: p.ram_w,
+                chip_w: p.chip_w,
+                system_w: p.system_w,
+            }),
+            gpu: s.gpu.map(|g| GpuInfo {
+                freq_mhz: g.freq_mhz,
+                active_pct: g.active_pct,
+            }),
+            temps: s.temps.map(|t| Temps {
+                cpu_c: t.cpu_c,
+                gpu_c: t.gpu_c,
+            }),
+            memory: s.memory.map(|m| MemoryInfo {
+                ram_total: m.ram_total,
+                ram_used: m.ram_used,
+                swap_total: m.swap_total,
+                swap_used: m.swap_used,
+                pressure_pct: m.pressure_pct,
+            }),
+            processes: s.processes.into_iter().map(Into::into).collect(),
+            cpu_user_pct: s.cpu_user_pct,
+            cpu_system_pct: s.cpu_system_pct,
+            cpu_total_pct: s.cpu_total_pct,
+            process_count: u32_of(s.process_count),
+            thread_count: s.thread_count,
+            restricted_count: u32_of(s.restricted_count),
+        }
+    }
+}
