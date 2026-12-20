@@ -18,3 +18,6 @@ apple/MetronKit/.ffi-stamp
 # Local
 *.csv
 !crates/**/tests/fixtures/*.csv
+
+# Release artifacts (scripts/package-app.sh)
+dist/

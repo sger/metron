@@ -7,9 +7,9 @@ Read-only sampler for Apple Silicon Macs. No root needed. It reads:
 - the process table (`libproc`: CPU time, footprint, disk I/O, wakeups, energy)
 - frequency, active residency and power per core, cluster and tier, plus GPU, temperatures and memory (IOReport/SMC via `macmon`, optional: if it fails, the snapshot says so and everything else still works)
 
-It also includes CSV writers for recording sessions (`record::SystemCsv`, `record::ProcessCsv`).
+It turns them into an immutable `Snapshot` once per tick. Each process row also carries a rolling 60 s CPU average.
 
-It turns them into an immutable `Snapshot` once per tick.
+For recording sessions, `record::Session` writes snapshots to CSV (one wide row per tick, plus an optional file of busy processes) and keeps summary totals. `metron record` and the Metron app both write through it.
 
 ```rust
 let mut sampler = metron_sampler::Sampler::new()?;

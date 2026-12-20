@@ -98,6 +98,14 @@ final class MetronModel {
             do {
                 let (snapshot, duration, recording) = try await sampler.tick()
                 PerfStats.shared.record("tick", duration)
+                if self.snapshot == nil {
+                    // Once per launch, in every build: shows a release build
+                    // is sampling (and whether IOReport works) without Debug logging.
+                    let power = snapshot.powerUnavailableReason.map { "unavailable (\($0))" } ?? "available"
+                    Perf.log.notice(
+                        "first snapshot: \(snapshot.processes.count) processes, \(snapshot.restrictedCount) restricted, power \(power, privacy: .public)"
+                    )
+                }
                 self.snapshot = snapshot
                 error = nil
                 rearrange()

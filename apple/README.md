@@ -35,6 +35,7 @@ swift test              # ticks the real Rust sampler through the xcframework
 ## Notes
 
 - **No App Sandbox.** The sandbox blocks `proc_pidinfo` on other processes and the IOKit/IOReport clients Metron reads, so Metron ships outside the Mac App Store.
-- **Ad-hoc signing** for now. Signing and notarisation come in milestone 6.
+- **Signing.** Builds are ad-hoc signed with the hardened runtime; libproc, IOKit and IOReport work under it without entitlements. Releases are deliberately not notarized (Metron is open source, for developers). `scripts/package-app.sh` makes the release DMG (see the root README, Releasing).
+- **Icon.** `swift scripts/make-icon.swift` (from the repository root) draws every AppIcon size into `Metron/Assets.xcassets`.
 - **Linking.** The Rust static library needs IOKit, CoreFoundation, `libIOReport` and `libiconv`; `MetronKit/Package.swift` declares them.
 - **Data flow.** The app pulls data rather than receiving it. An actor owns the Rust `Sampler` and calls `tick()` once a second; the main-actor model only stores the immutable `Snapshot` it gets back. No callbacks cross the FFI.

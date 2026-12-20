@@ -29,14 +29,23 @@ if [[ -z "${DEVELOPER_DIR:-}" ]] && [[ "$(xcode-select -p 2>/dev/null)" == *Comm
     export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
 fi
 
-# Xcode's build environment can carry SDK and toolchain settings that would
-# make cargo cross-compile oddly; build the Rust side with a clean slate.
-unset SDKROOT MACOSX_DEPLOYMENT_TARGET_FROM_XCODE 2>/dev/null || true
-# Match the app's minimum macOS.
-export MACOSX_DEPLOYMENT_TARGET=15.0
-
 # Cargo may not be on Xcode's PATH.
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
+
+# Run cargo with a minimal environment. Xcode's build settings (SDKROOT,
+# SWIFT_*, LD_* and hundreds more) would otherwise reach rustc and the
+# linker, which then warn or cross-compile oddly. MACOSX_DEPLOYMENT_TARGET
+# matches the app's minimum macOS.
+cargo() {
+    env -i \
+        HOME="$HOME" USER="${USER:-}" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" \
+        ${DEVELOPER_DIR:+DEVELOPER_DIR="$DEVELOPER_DIR"} \
+        ${CARGO_HOME:+CARGO_HOME="$CARGO_HOME"} \
+        ${RUSTUP_HOME:+RUSTUP_HOME="$RUSTUP_HOME"} \
+        ${RUSTUP_TOOLCHAIN:+RUSTUP_TOOLCHAIN="$RUSTUP_TOOLCHAIN"} \
+        MACOSX_DEPLOYMENT_TARGET=15.0 \
+        command cargo "$@"
+}
 
 cd "$ROOT"
 

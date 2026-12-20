@@ -53,14 +53,19 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Metron
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
         INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright © 2026 Spiros Gerokostas. MIT License."
-        # Ad-hoc signing for local runs. Signing and notarization come in M6.
+        # Drawn by scripts/make-icon.swift.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Ad-hoc signed, never notarized: Metron is open source, for
+        # developers. scripts/package-app.sh re-signs the release build.
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "-"
         # No App Sandbox: it blocks proc_pidinfo on other processes and the
         # IOKit/IOReport clients Metron reads from. Metron ships outside the
         # Mac App Store (see docs/SPEC.md).
         ENABLE_APP_SANDBOX: NO
-        ENABLE_HARDENED_RUNTIME: NO
+        # Hardened runtime: a safer default. libproc, IOKit and IOReport
+        # work under it without entitlements.
+        ENABLE_HARDENED_RUNTIME: YES
         # The pre-build script runs cargo, which reads and writes outside the
         # project's declared inputs.
         ENABLE_USER_SCRIPT_SANDBOXING: NO

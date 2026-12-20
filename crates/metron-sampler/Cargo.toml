@@ -11,11 +11,18 @@ readme = "README.md"
 keywords = ["macos", "apple-silicon", "cpu", "process", "monitoring"]
 categories = ["os::macos-apis", "hardware-support", "development-tools::profiling"]
 
+[package.metadata.docs.rs]
+default-target = "aarch64-apple-darwin"
+targets = ["aarch64-apple-darwin"]
+
 [dependencies]
-libc.workspace = true
-mach2.workspace = true
 thiserror.workspace = true
 serde.workspace = true
+
+# macOS only; build.rs stops other targets with a clear message.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+mach2.workspace = true
 core-foundation.workspace = true
 io-kit-sys.workspace = true
 macmon.workspace = true

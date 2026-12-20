@@ -4,7 +4,7 @@ A read-only process and core inspector for Apple Silicon Macs, laid out like Pro
 
 *Metron* is Greek for "measure".
 
-> **Status:** v1 features are complete (milestones 1–5): the Rust sampler, `metron top`, `metron record`, and a macOS app with graphs, a per-core grid, a process grid, an inspector, an event log and recording. Signed downloads arrive in milestone 6; until then, build it yourself.
+> **Status:** version 0.1.0. It includes the macOS app (graphs, per-core grid, process grid, inspector, event log, recording), the `metron` command line tool and the `metron-sampler` library. See [CHANGELOG.md](CHANGELOG.md).
 
 ## What it shows
 
@@ -45,12 +45,33 @@ Performance — 10 cores — load 19% · active 20% · 1811 MHz
 
 ## Install
 
-Requires macOS on Apple Silicon and Rust 1.88 or later.
+Requires an Apple Silicon Mac.
+
+### The app (macOS 15 or later)
+
+Download `Metron-<version>.dmg` from [Releases](https://github.com/sger/metron/releases) and drag Metron to Applications.
+
+Metron is open source and made for developers, so the app is ad-hoc signed rather than notarized. On first launch, macOS will refuse to open it. To approve it once:
+
+1. Open Metron, and dismiss the warning.
+2. In System Settings › Privacy & Security, choose **Open Anyway** next to "Metron was blocked".
+
+Or clear the download's quarantine flag in Terminal:
 
 ```sh
-git clone https://github.com/sger/metron.git
-cd metron
-cargo install --path crates/metron-cli
+xattr -dr com.apple.quarantine /Applications/Metron.app
+```
+
+Or build the app yourself (see [Development](#development)).
+
+To check the download, compare `shasum -a 256 Metron-<version>.dmg` with the `.sha256` file next to it on the release page. Updates are published there too; **Metron › Check for Updates…** opens the page.
+
+### The command line tool
+
+Requires Rust 1.88 or later.
+
+```sh
+cargo install metron-cli    # installs `metron`
 ```
 
 ## Usage
@@ -114,7 +135,8 @@ The app can still drop a frame now and then when the grid updates: Instruments s
 3. ~~SwiftUI app shell with a live per-core grid~~
 4. ~~Process grid: sorting, filtering, All/Active toggle~~
 5. ~~Inspector, graphs, event log, recording~~
-6. Signed, notarized DMG; `metron-sampler` and `metron-cli` on crates.io
+6. ~~DMG release; `metron-sampler` and `metron-cli` on crates.io~~
+7. Later: Deep trace, an optional root helper that shows which cores a process's threads ran on
 
 ## Development
 
@@ -130,6 +152,14 @@ The macOS app needs Xcode and XcodeGen:
 scripts/build-xcframework.sh
 cd apple && xcodegen && open Metron.xcodeproj
 ```
+
+### Releasing
+
+1. Bump `version` in `Cargo.toml` and `MARKETING_VERSION` in `apple/project.yml` (the packaging script refuses mismatches), and add a `CHANGELOG.md` entry.
+2. `scripts/package-app.sh` builds the Release app and signs it ad hoc with the hardened runtime. It writes `dist/Metron-<version>.dmg`, its `.sha256` and `dist/release-notes.md`. Releases aren't notarized.
+3. Publish: `cargo publish -p metron-sampler`, then `cargo publish -p metron-cli`. Tag `v<version>` and attach the DMG and checksum to a GitHub release, with `release-notes.md` as its notes.
+
+`swift scripts/make-icon.swift` redraws the app icon into `apple/Metron/Assets.xcassets`.
 
 ## License
 

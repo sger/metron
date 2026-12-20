@@ -11,6 +11,10 @@ readme = "README.md"
 keywords = ["macos", "apple-silicon", "top", "cpu", "cli"]
 categories = ["command-line-utilities", "os::macos-apis", "development-tools::profiling"]
 
+[package.metadata.docs.rs]
+default-target = "aarch64-apple-darwin"
+targets = ["aarch64-apple-darwin"]
+
 [[bin]]
 name = "metron"
 path = "src/main.rs"

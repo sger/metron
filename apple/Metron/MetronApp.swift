@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @main
@@ -12,5 +13,12 @@ struct MetronApp: App {
                 .task { await model.run() }
         }
         .windowResizability(.contentMinSize)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") {
+                    NSWorkspace.shared.open(URL(string: "https://github.com/sger/metron/releases")!)
+                }
+            }
+        }
     }
 }
