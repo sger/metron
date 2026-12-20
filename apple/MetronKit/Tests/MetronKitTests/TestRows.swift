@@ -10,11 +10,13 @@ func row(
     cpu: Double? = 0,
     avg: Double? = nil,
     threads: UInt32? = nil,
-    start: UInt64? = nil
+    start: UInt64? = nil,
+    status: ProcessStatus? = .running,
+    path: String? = nil
 ) -> ProcessRow {
     ProcessRow(
         pid: pid, ppid: parent, name: name, uid: nil, user: user, startTimeMs: start,
-        threads: threads, cpuPct: cpu, cpuAvgPct: avg ?? cpu, cpuTimeNs: nil, footprintBytes: nil,
+        path: path, status: status, threads: threads, cpuPct: cpu, cpuAvgPct: avg ?? cpu, cpuTimeNs: nil, footprintBytes: nil,
         diskRead: nil, diskWritten: nil, diskReadPerS: nil, diskWrittenPerS: nil,
         wakeups: nil, wakeupsPerS: nil, energyNj: nil, powerW: nil, nice: nil,
         demoted: nil, restricted: cpu == nil, failed: []
@@ -43,6 +45,7 @@ func snapshot(
         gpu: nil, temps: nil,
         memory: pressure.map { MemoryInfo(ramTotal: 0, ramUsed: 0, swapTotal: 0, swapUsed: 0, pressurePct: $0) },
         processes: processes, cpuUserPct: cpu, cpuSystemPct: 0, cpuTotalPct: cpu,
-        processCount: UInt32(processes.count), threadCount: 0, restrictedCount: 0
+        processCount: UInt32(processes.count), threadCount: 0, restrictedCount: 0,
+        loadAvg: nil, bootTimeMs: nil
     )
 }

@@ -38,6 +38,10 @@ fn real_sampler_returns_data() {
     assert_eq!(row.uid, Some(metron_sampler::current_uid()));
     assert!(row.threads.unwrap() >= 1);
     assert!(row.footprint_bytes.unwrap() > 0);
+    assert!(row.path.as_deref().is_some_and(|p| p.starts_with('/')));
+    assert!(row.status.is_some());
+    assert!(snap.load_avg.is_some());
+    assert!(snap.boot_time_ms.is_some_and(|b| b < snap.taken_at_ms));
 
     // launchd always exists and must at least be named, restricted or not.
     let launchd = snap
@@ -46,6 +50,7 @@ fn real_sampler_returns_data() {
         .find(|p| p.pid == 1)
         .expect("pid 1 listed");
     assert_eq!(launchd.name, "launchd");
+    assert_eq!(launchd.path.as_deref(), Some("/sbin/launchd"));
 
     // Every cluster in the topology appears once.
     let mut clusters: Vec<u32> = topo.cpus.iter().map(|c| c.cluster_id).collect();

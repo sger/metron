@@ -46,6 +46,16 @@ fn header(out: &mut String, s: &Snapshot, topo: &Topology) {
         s.restricted_count,
         s.interval_ms,
     );
+    let mut system = Vec::new();
+    if let Some([one, five, fifteen]) = s.load_avg {
+        system.push(format!("load {one:.2} {five:.2} {fifteen:.2}"));
+    }
+    if let Some(boot) = s.boot_time_ms {
+        system.push(format!("up {}", uptime(s.taken_at_ms.saturating_sub(boot))));
+    }
+    if !system.is_empty() {
+        let _ = writeln!(out, "{}", system.join("  ·  "));
+    }
     power_lines(out, s);
     let _ = writeln!(out);
 }
@@ -217,6 +227,19 @@ pub fn cpu_time(ns: u64) -> String {
     }
 }
 
+/// Largest two units: `5 d 1 h`, `3 h 12 m`, `4 m`.
+pub fn uptime(ms: u64) -> String {
+    let m = ms / 60_000;
+    let (d, h, m) = (m / 1440, m / 60 % 24, m % 60);
+    if d > 0 {
+        format!("{d} d {h} h")
+    } else if h > 0 {
+        format!("{h} h {m} m")
+    } else {
+        format!("{m} m")
+    }
+}
+
 /// Binary units, labelled the way Activity Monitor labels them (KB/MB/GB).
 pub fn bytes(b: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
@@ -250,6 +273,14 @@ mod tests {
         assert_eq!(cpu_time(1_230_000_000), "0:01.23");
         assert_eq!(cpu_time(61_500_000_000), "1:01.50");
         assert_eq!(cpu_time(3_725_000_000_000), "1:02:05.00");
+    }
+
+    #[test]
+    fn uptime_shows_the_two_largest_units() {
+        assert_eq!(uptime(0), "0 m");
+        assert_eq!(uptime(4 * 60_000 + 59_000), "4 m");
+        assert_eq!(uptime((3 * 60 + 12) * 60_000), "3 h 12 m");
+        assert_eq!(uptime(((5 * 24 + 1) * 60 + 30) * 60_000), "5 d 1 h");
     }
 
     #[test]

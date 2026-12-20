@@ -19,7 +19,7 @@ struct EventLogView: View {
             .padding(.vertical, 4)
             Divider()
             if entries.isEmpty {
-                Text("Nothing yet. Process starts and exits, CPU spikes and app switches appear here.")
+                Text("Nothing yet. Process starts and exits, CPU spikes, alerts and app switches appear here.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -68,6 +68,7 @@ private struct EventRow: View {
         case .thermal: "thermometer.medium"
         case .frontmost: "macwindow"
         case .recording: "record.circle"
+        case .alert: "bell.fill"
         }
     }
 
@@ -79,6 +80,7 @@ private struct EventRow: View {
         case .thermal: .red
         case .frontmost: .blue
         case .recording: .red
+        case .alert: .red
         }
     }
 }

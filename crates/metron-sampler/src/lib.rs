@@ -32,7 +32,7 @@ pub use power::PowerSource;
 pub use sampler::{Sampler, start_power_source};
 pub use snapshot::{
     ClusterSample, CoreSample, FailedField, FieldSource, GpuInfo, MemoryInfo, PowerInfo,
-    ProcessRow, Snapshot, SourceStatus, Temps, TierInfo, build_snapshot,
+    ProcessRow, ProcessStatus, Snapshot, SourceStatus, Temps, TierInfo, build_snapshot,
 };
 pub use topology::{CpuInfo, Tier, Topology, TopologySource};
 

@@ -88,6 +88,17 @@ private let sample: [ProcessRow] = [
         #expect(a.roots == [2, 1, 4, 3])
     }
 
+    @Test func notableStatusesSortFirstEitherWay() {
+        let rows = [
+            row(1), row(2, status: .zombie), row(3, status: .sleeping),
+            row(4, status: .stopped), row(5, status: nil),
+        ]
+        let up = arrange(rows, query: ProcessQuery(layout: .flat, sort: .status, ascending: true))
+        #expect(up.roots == [4, 2, 1, 3, 5])
+        let down = arrange(rows, query: ProcessQuery(layout: .flat, sort: .status, ascending: false))
+        #expect(down.roots == [2, 4, 1, 3, 5])
+    }
+
     @Test func shapeIgnoresNumbersThatDontReorder() {
         let q = ProcessQuery(sort: .pid, ascending: true)
         var later = sample
@@ -114,6 +125,27 @@ private let sample: [ProcessRow] = [
     @Test func powerSwitchesToWatts() {
         #expect(ProcessFormat.power(0.047) == "47 mW")
         #expect(ProcessFormat.power(1.234) == "1.23 W")
+    }
+
+    @Test func gridShowsOnlyStoppedAndZombie() {
+        #expect(ProcessFormat.text(.status, row(1, status: .running)) == "")
+        #expect(ProcessFormat.text(.status, row(1, status: .sleeping)) == "")
+        #expect(ProcessFormat.text(.status, row(1, status: nil)) == "")
+        #expect(ProcessFormat.text(.status, row(1, status: .stopped)) == "Stopped")
+        #expect(ProcessFormat.text(.status, row(1, status: .zombie)) == "Zombie")
+        #expect(ProcessFormat.tooltip(.status, row(1, status: .running)) == nil)
+        #expect(ProcessFormat.tooltip(.status, row(1, status: .zombie)) != nil)
+        #expect(ProcessFormat.status(.idle) == "Starting")
+        #expect(ProcessFormat.status(nil) == "—")
+    }
+
+    @Test func loadAndUptimeMatchTheCli() {
+        let load = LoadAverage(one: 3.214, five: 2.9, fifteen: 2.55)
+        #expect(ProcessFormat.loadAverage(load) == "3.21 2.90 2.55")
+        #expect(ProcessFormat.uptime(ms: 0) == "0 m")
+        #expect(ProcessFormat.uptime(ms: 4 * 60_000 + 59_000) == "4 m")
+        #expect(ProcessFormat.uptime(ms: (3 * 60 + 12) * 60_000) == "3 h 12 m")
+        #expect(ProcessFormat.uptime(ms: ((5 * 24 + 1) * 60 + 30) * 60_000) == "5 d 1 h")
     }
 
     @Test func restrictedRowsShowDashesAndExplainWhy() {

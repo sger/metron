@@ -20,5 +20,18 @@ struct MetronApp: App {
                 }
             }
         }
+
+        Window("Insights", id: "insights") {
+            InsightsView(model: model)
+                .frame(minWidth: 560, minHeight: 300)
+        }
+        .defaultSize(width: 760, height: 460)
+        // Window › Insights.
+        .keyboardShortcut("i", modifiers: [.command, .shift])
+
+        Settings {
+            SettingsView(model: model)
+        }
     }
 }
+

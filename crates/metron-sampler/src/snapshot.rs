@@ -43,6 +43,12 @@ pub struct Snapshot {
     /// Sum over processes whose thread count could be read.
     pub thread_count: u64,
     pub restricted_count: usize,
+    /// 1, 5 and 15 minute load averages, when readable.
+    #[serde(default)]
+    pub load_avg: Option<[f64; 3]>,
+    /// When the machine booted, Unix ms.
+    #[serde(default)]
+    pub boot_time_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -153,6 +159,36 @@ pub struct FailedField {
     pub errno: i32,
 }
 
+/// A process's BSD state (`p_stat`). macOS reports a multi-threaded process
+/// as `Running` whether or not a thread is on a core, so only `Stopped` and
+/// `Zombie` say much on their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessStatus {
+    /// Being created (`SIDL`).
+    Idle,
+    Running,
+    Sleeping,
+    /// Stopped by a signal or a debugger (`SSTOP`).
+    Stopped,
+    /// Exited, waiting for its parent to reap it (`SZOMB`).
+    Zombie,
+}
+
+impl ProcessStatus {
+    /// From the raw `p_stat` value; `None` for values macOS doesn't define.
+    pub fn from_raw(stat: u32) -> Option<Self> {
+        match stat {
+            1 => Some(Self::Idle),
+            2 => Some(Self::Running),
+            3 => Some(Self::Sleeping),
+            4 => Some(Self::Stopped),
+            5 => Some(Self::Zombie),
+            _ => None,
+        }
+    }
+}
+
 /// One process. `None` means the value couldn't be read (see `failed`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProcessRow {
@@ -165,6 +201,11 @@ pub struct ProcessRow {
     /// process across ticks (pids get reused).
     #[serde(default)]
     pub start_time_ms: Option<u64>,
+    /// Executable path; also known for restricted rows.
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub status: Option<ProcessStatus>,
     pub threads: Option<u32>,
     /// Percent of one core (Activity Monitor convention: 2 busy cores = 200 %).
     pub cpu_pct: Option<f64>,
@@ -381,6 +422,8 @@ pub fn build_snapshot(
             .map(u64::from)
             .sum(),
         restricted_count: processes.iter().filter(|p| p.restricted).count(),
+        load_avg: cur.load_avg,
+        boot_time_ms: cur.boot_time_ms,
         tiers,
         cores,
         processes,
@@ -473,6 +516,8 @@ fn process_row(
         uid: bsd.map(|b| b.uid),
         user: p.user.clone(),
         start_time_ms: start_time_us(p).map(|us| us / 1000),
+        path: p.path.clone(),
+        status: bsd.and_then(|b| b.status).and_then(ProcessStatus::from_raw),
         threads: task.map(|t| t.threads),
         cpu_pct,
         cpu_avg_pct: cpu_pct,

@@ -1,6 +1,7 @@
 import AppKit
 import MetronKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The process grid: a view-based `NSOutlineView`, because SwiftUI's `Table`
 /// can't redraw ~650 rows × 13 columns every second without stutter.
@@ -24,6 +25,8 @@ struct ProcessGridView: NSViewRepresentable {
     let onSelect: (Int32?) -> Void
     /// Pin or unpin every process with this name.
     let onTogglePin: (String) -> Void
+    /// Double-click on a row.
+    let onActivate: (Int32) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -72,7 +75,9 @@ struct ProcessGridView: NSViewRepresentable {
             outline.allowsMultipleSelection = false
             outline.allowsColumnReordering = true
             outline.allowsColumnResizing = true
-            outline.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+            // Extra width spreads over every column, so a wide window doesn't
+            // give it all to Name and push the numbers off to the right.
+            outline.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
             outline.indentationPerLevel = 14
             outline.autoresizesOutlineColumn = false
 
@@ -81,6 +86,7 @@ struct ProcessGridView: NSViewRepresentable {
                 c.title = column.title
                 c.width = Self.width(column)
                 c.minWidth = 36
+                c.maxWidth = column == .name ? 420 : 160
                 c.headerCell.alignment = column.isNumeric ? .right : .left
                 c.sortDescriptorPrototype = NSSortDescriptor(
                     key: column.rawValue, ascending: column.defaultAscending
@@ -92,8 +98,11 @@ struct ProcessGridView: NSViewRepresentable {
             outline.menu = rowMenu()
             outline.dataSource = self
             outline.delegate = self
+            outline.target = self
+            outline.doubleAction = #selector(activateRow(_:))
             // Restores widths, order and hidden columns from the last launch.
-            outline.autosaveName = "ProcessGrid"
+            // v2: widths saved by the first-column-only layout are dropped.
+            outline.autosaveName = "ProcessGrid.v2"
             outline.autosaveTableColumns = true
 
             if let parent {
@@ -118,9 +127,15 @@ struct ProcessGridView: NSViewRepresentable {
             case .cpuTime, .diskIO: 84
             case .footprint: 80
             case .energy: 72
-            case .pid, .threads, .cpu, .cpuAvg, .wakeups, .demoted: 64
+            case .pid, .status, .threads, .cpu, .cpuAvg, .wakeups, .demoted: 64
             case .nice: 44
             }
+        }
+
+        @objc private func activateRow(_ sender: NSOutlineView) {
+            let row = sender.clickedRow
+            guard row >= 0, let item = sender.item(atRow: row) as? PidItem else { return }
+            parent?.onActivate(item.pid)
         }
 
         private static func descriptor(_ column: ProcessColumn, _ ascending: Bool) -> NSSortDescriptor {
@@ -315,9 +330,16 @@ struct ProcessGridView: NSViewRepresentable {
                 ProcessFormat.text(column, row),
                 alignment: column.isNumeric ? .right : .left,
                 dimmed: dimmed,
-                tooltip: ProcessFormat.tooltip(column, row),
-                pinned: column == .name && arrangement.pinned.contains(pid)
+                tooltip: column == .name ? nameTooltip(row) : ProcessFormat.tooltip(column, row),
+                pinned: column == .name && arrangement.pinned.contains(pid),
+                icon: column == .name ? ProcessIcons.icon(forPath: row.path) : nil
             )
+        }
+
+        /// The path, then why the row is restricted, if it is.
+        private func nameTooltip(_ row: ProcessRow) -> String? {
+            let parts = [row.path, ProcessFormat.tooltip(.name, row)].compactMap(\.self)
+            return parts.isEmpty ? nil : parts.joined(separator: "\n")
         }
 
         // MARK: Data source
@@ -378,7 +400,7 @@ struct ProcessGridView: NSViewRepresentable {
             collapsed.insert(item.pid)
         }
 
-        // MARK: Row menu (pin and unpin)
+        // MARK: Row menu (pin, inspect, reveal, copy)
 
         private func rowMenu() -> NSMenu {
             let menu = NSMenu()
@@ -386,9 +408,47 @@ struct ProcessGridView: NSViewRepresentable {
             return menu
         }
 
+        private func fillRowMenu(_ menu: NSMenu, _ pid: Int32, _ row: ProcessRow) {
+            func add(_ title: String, _ action: Selector, _ object: Any?, to menu: NSMenu) {
+                let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+                item.target = self
+                item.representedObject = object
+                if object == nil { item.action = nil }
+                menu.addItem(item)
+            }
+            let pinned = arrangement.pinned.contains(pid)
+            add(pinned ? "Unpin “\(row.name)”" : "Pin “\(row.name)”", #selector(togglePin(_:)), row.name, to: menu)
+            add("Show in Inspector", #selector(inspect(_:)), NSNumber(value: pid), to: menu)
+            menu.addItem(.separator())
+            add("Reveal in Finder", #selector(reveal(_:)), row.path, to: menu)
+            let copy = NSMenu()
+            add("Name", #selector(copyText(_:)), row.name, to: copy)
+            add("PID", #selector(copyText(_:)), String(pid), to: copy)
+            add("Path", #selector(copyText(_:)), row.path, to: copy)
+            let copyItem = NSMenuItem(title: "Copy", action: nil, keyEquivalent: "")
+            copyItem.submenu = copy
+            menu.addItem(copyItem)
+        }
+
         @objc private func togglePin(_ sender: NSMenuItem) {
             guard let name = sender.representedObject as? String else { return }
             parent?.onTogglePin(name)
+        }
+
+        @objc private func inspect(_ sender: NSMenuItem) {
+            guard let pid = (sender.representedObject as? NSNumber)?.int32Value else { return }
+            parent?.onActivate(pid)
+        }
+
+        @objc private func reveal(_ sender: NSMenuItem) {
+            guard let path = sender.representedObject as? String else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        }
+
+        @objc private func copyText(_ sender: NSMenuItem) {
+            guard let text = sender.representedObject as? String else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
         }
 
         // MARK: Header menu (show and hide columns)
@@ -413,11 +473,7 @@ struct ProcessGridView: NSViewRepresentable {
                     let pid = (outline.item(atRow: outline.clickedRow) as? PidItem)?.pid,
                     let row = arrangement.rows[pid]
                 else { return }
-                let title = arrangement.pinned.contains(pid) ? "Unpin “\(row.name)”" : "Pin “\(row.name)”"
-                let item = NSMenuItem(title: title, action: #selector(togglePin(_:)), keyEquivalent: "")
-                item.target = self
-                item.representedObject = row.name
-                menu.addItem(item)
+                fillRowMenu(menu, pid, row)
                 return
             }
             for item in menu.items {
@@ -437,8 +493,8 @@ struct ProcessGridView: NSViewRepresentable {
     }
 }
 
-/// One cell: a single label laid out by frame (no Auto Layout), since a
-/// tick can bring a few dozen rows into view.
+/// One cell: a label, plus an icon and a pin in name cells, laid out by
+/// frame (no Auto Layout), since a tick can bring a few dozen rows into view.
 final class ProcessCell: NSTableCellView {
     private static let font = NSFont.monospacedDigitSystemFont(
         ofSize: NSFont.smallSystemFontSize, weight: .regular
@@ -448,6 +504,8 @@ final class ProcessCell: NSTableCellView {
     private let label = NSTextField(labelWithString: "")
     /// Only name cells of pinned rows have one.
     private var pin: NSImageView?
+    /// Only name cells have one.
+    private var iconView: NSImageView?
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
@@ -468,14 +526,31 @@ final class ProcessCell: NSTableCellView {
         super.layout()
         let h = Self.lineHeight
         var x: CGFloat = 2
+        if let iconView {
+            iconView.frame = NSRect(x: x, y: ((bounds.height - 16) / 2).rounded(), width: 16, height: 16)
+            x += 19
+        }
         if let pin, !pin.isHidden {
-            pin.frame = NSRect(x: 1, y: ((bounds.height - 12) / 2).rounded(), width: 12, height: 12)
-            x = 15
+            pin.frame = NSRect(x: x - 1, y: ((bounds.height - 12) / 2).rounded(), width: 12, height: 12)
+            x += 13
         }
         label.frame = NSRect(x: x, y: ((bounds.height - h) / 2).rounded(), width: max(0, bounds.width - x - 2), height: h)
     }
 
-    func show(_ text: String, alignment: NSTextAlignment, dimmed: Bool, tooltip: String?, pinned: Bool) {
+    func show(
+        _ text: String, alignment: NSTextAlignment, dimmed: Bool, tooltip: String?, pinned: Bool,
+        icon: NSImage?
+    ) {
+        if let icon {
+            if iconView == nil {
+                let view = NSImageView()
+                view.imageScaling = .scaleProportionallyUpOrDown
+                addSubview(view)
+                iconView = view
+                needsLayout = true
+            }
+            if iconView?.image !== icon { iconView?.image = icon }
+        }
         if pinned, pin == nil {
             let image = NSImageView(image: NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "Pinned") ?? NSImage())
             image.symbolConfiguration = .init(pointSize: 9, weight: .regular)
@@ -493,5 +568,29 @@ final class ProcessCell: NSTableCellView {
         let color: NSColor = dimmed ? .secondaryLabelColor : .labelColor
         if label.textColor != color { label.textColor = color }
         if toolTip != tooltip { toolTip = tooltip }
+    }
+}
+
+/// Icons for executable paths. A path inside an `.app` bundle gets the
+/// outermost bundle's icon (so an app's helpers look like the app); any
+/// other path gets the generic executable icon. Cached per bundle, so each
+/// app's icon is loaded once.
+@MainActor
+enum ProcessIcons {
+    private static var bundles: [String: NSImage] = [:]
+    private static let generic: NSImage = {
+        let image = NSWorkspace.shared.icon(for: .unixExecutable)
+        image.size = NSSize(width: 16, height: 16)
+        return image
+    }()
+
+    static func icon(forPath path: String?) -> NSImage {
+        guard let path, let range = path.range(of: ".app/") else { return generic }
+        let bundle = String(path[..<range.lowerBound]) + ".app"
+        if let image = bundles[bundle] { return image }
+        let image = NSWorkspace.shared.icon(forFile: bundle)
+        image.size = NSSize(width: 16, height: 16)
+        bundles[bundle] = image
+        return image
     }
 }

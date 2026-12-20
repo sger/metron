@@ -1,8 +1,8 @@
 import MetronKit
 import SwiftUI
 
-/// CPU %, power, temperature, memory pressure, thermal state,
-/// process/thread counts and the recording indicator.
+/// CPU %, load, power, temperature, memory, thermal state, process/thread
+/// counts, uptime and the recording indicator.
 struct StatusBarView: View {
     let snapshot: Snapshot?
     /// Processes matching the grid's scope and filter.
@@ -16,6 +16,11 @@ struct StatusBarView: View {
         HStack(spacing: 16) {
             if let s = snapshot {
                 item("CPU", String(format: "%.0f%%", s.cpuTotalPct))
+                if let load = s.loadAvg {
+                    item("Load", ProcessFormat.loadAverage(load))
+                        .help("Load average over 1, 5 and 15 minutes: runnable threads, "
+                            + "averaged (\(s.cores.count) cores)")
+                }
                 if let power = s.power {
                     item("Chip", String(format: "%.1f W", power.chipW))
                 } else {
@@ -25,14 +30,23 @@ struct StatusBarView: View {
                 if let temp = s.temps?.cpuC {
                     item("CPU temp", String(format: "%.0f °C", temp))
                 }
-                if let pressure = s.memory?.pressurePct {
-                    item("Memory pressure", "\(pressure)%")
+                if let m = s.memory {
+                    item("RAM", String(format: "%.1f / %.1f GB", Double(m.ramUsed) / 1_073_741_824, Double(m.ramTotal) / 1_073_741_824))
+                        .help("Memory in use of the installed total; swap \(Format.gigabytes(m.swapUsed))")
+                    if let pressure = m.pressurePct {
+                        item("Pressure", "\(pressure)%")
+                            .help("Memory pressure, as Activity Monitor reports it")
+                    }
                 }
                 item("Processes", "\(s.processCount)")
                 if let shown, shown != s.processCount {
                     item("Shown", "\(shown)")
                 }
                 item("Threads", "\(s.threadCount)")
+                if let boot = s.bootTimeMs {
+                    item("Uptime", ProcessFormat.uptime(ms: s.takenAtMs &- min(boot, s.takenAtMs)))
+                        .help("Since \(Date(timeIntervalSince1970: Double(boot) / 1000).formatted())")
+                }
             }
             HStack(spacing: 4) {
                 Text("Thermal").foregroundStyle(.secondary)

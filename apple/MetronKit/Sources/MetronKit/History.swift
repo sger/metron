@@ -67,7 +67,9 @@ public struct SystemPoint: Sendable, Equatable {
     public var memoryPressurePct: Double?
     public var chipW: Double?
     /// Summed CPU % of all processes with each pinned name. A name with no
-    /// running process is absent, so its line has a gap.
+    /// running process, or only restricted ones (macOS reports no CPU for
+    /// other users' processes), is absent, so its line has a gap instead
+    /// of a false 0 %.
     public var pinnedCpuPct: [String: Double]
 }
 
@@ -85,7 +87,8 @@ public struct SystemHistory: Sendable {
         var pinnedCpu: [String: Double] = [:]
         if !pinned.isEmpty {
             for row in s.processes where pinned.contains(row.name) {
-                pinnedCpu[row.name, default: 0] += row.cpuPct ?? 0
+                guard let cpu = row.cpuPct else { continue } // restricted
+                pinnedCpu[row.name, default: 0] += cpu
             }
         }
         tierNames = s.tiers.map(\.name)

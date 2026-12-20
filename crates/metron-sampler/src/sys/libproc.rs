@@ -55,8 +55,8 @@ fn c_chars(chars: &[libc::c_char]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// The executable's file name from `proc_pidpath`, if readable.
-fn path_basename(pid: i32) -> Option<String> {
+/// The executable's full path from `proc_pidpath`, if readable.
+pub(super) fn path(pid: i32) -> Option<String> {
     let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: `buf` has PROC_PIDPATHINFO_MAXSIZE writable bytes.
     let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
@@ -64,8 +64,12 @@ fn path_basename(pid: i32) -> Option<String> {
         return None;
     }
     buf.truncate(n as usize);
-    let path = String::from_utf8_lossy(&buf);
-    path.rsplit('/').next().map(str::to_owned)
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// The executable's file name from `proc_pidpath`, if readable.
+fn path_basename(pid: i32) -> Option<String> {
+    path(pid).and_then(|p| p.rsplit('/').next().map(str::to_owned))
 }
 
 /// The kernel truncates names (16 bytes for `comm`, 32 for `name`). When a
@@ -95,6 +99,7 @@ pub(super) fn bsd_info(pid: i32) -> Result<RawBsdInfo, i32> {
         name,
         nice: info.pbi_nice,
         start_time_us: Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec),
+        status: Some(info.pbi_status),
     })
 }
 
@@ -109,6 +114,7 @@ pub(super) fn short_bsd_info(pid: i32) -> Option<RawBsdInfo> {
         name: full_name(pid, c_chars(&info.pbsi_comm), libc::MAXCOMLEN),
         nice: checked_getpriority(libc::PRIO_PROCESS, pid).unwrap_or(0),
         start_time_us: None,
+        status: Some(info.pbsi_status),
     })
 }
 

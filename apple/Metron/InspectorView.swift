@@ -14,7 +14,12 @@ struct InspectorView: View {
         if let row = model.inspected {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Header(row: row, exited: model.inspectedExited, pinned: model.query.pinned.contains(row.name)) {
+                    Header(
+                        row: row,
+                        exited: model.inspectedExited,
+                        pinned: model.query.pinned.contains(row.name),
+                        now: model.snapshot?.takenAtMs
+                    ) {
                         model.togglePin(row.name)
                     }
                     CpuChart(
@@ -43,11 +48,17 @@ private struct Header: View {
     let row: ProcessRow
     let exited: Bool
     let pinned: Bool
+    /// The snapshot's time, for the uptime.
+    let now: UInt64?
     let togglePin: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .center, spacing: 8) {
+                Image(nsImage: ProcessIcons.icon(forPath: row.path))
+                    .resizable()
+                    .frame(width: 32, height: 32)
+                    .accessibilityHidden(true)
                 Text(row.name)
                     .font(.title3.weight(.semibold))
                     .lineLimit(2)
@@ -61,6 +72,11 @@ private struct Header: View {
             HStack(spacing: 6) {
                 Text("PID \(row.pid)")
                 if let user = row.user { Text("· \(user)") }
+                if !exited, let status = row.status {
+                    Text("· \(ProcessFormat.status(status))")
+                        .foregroundStyle(status == .zombie || status == .stopped ? .orange : .secondary)
+                        .help(ProcessFormat.tooltip(.status, row) ?? "")
+                }
                 if exited {
                     Text("Exited")
                         .font(.caption.weight(.semibold))
@@ -73,9 +89,29 @@ private struct Header: View {
             .foregroundStyle(.secondary)
             if let start = row.startTimeMs {
                 let date = Date(timeIntervalSince1970: Double(start) / 1000)
-                Text("Started \(date.formatted(date: .abbreviated, time: .standard))")
+                let running = now.flatMap { $0 >= start && !exited ? $0 - start : nil }
+                Text("Started \(date.formatted(date: .abbreviated, time: .standard))"
+                    + (running.map { " · running \(ProcessFormat.uptime(ms: $0))" } ?? ""))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+            if let path = row.path {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(path)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                    } label: {
+                        Image(systemName: "arrow.forward.circle.fill")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Reveal in Finder")
+                    .accessibilityLabel("Reveal in Finder")
+                }
             }
         }
     }
@@ -114,7 +150,7 @@ private struct CpuChart: View {
         let data = data()
         let maxValue = max(100, process.map(\.cpuPct).max() ?? 0)
         let series = ["This process"] + system.tierNames.map { "\($0) load" }
-        let colors: [Color] = [.primary, .red, .blue, .green, .teal]
+        let colors: [Color] = [TierStyle.total] + system.tierNames.indices.map { TierStyle.color($0) }
 
         VStack(alignment: .leading, spacing: 4) {
             Text("CPU, last 60 s").font(.headline)
@@ -128,7 +164,7 @@ private struct CpuChart: View {
                     .foregroundStyle(by: .value("Series", p.series))
                     .lineStyle(StrokeStyle(lineWidth: p.series == "This process" ? 2 : 1))
             }
-            .chartForegroundStyleScale(domain: series, range: series.indices.map { colors[$0 % colors.count] })
+            .chartForegroundStyleScale(domain: series, range: colors)
             .chartXScale(domain: window)
             .chartYScale(domain: 0...(maxValue / 100).rounded(.up) * 100)
             .chartXAxis {

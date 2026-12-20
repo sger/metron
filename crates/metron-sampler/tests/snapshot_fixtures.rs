@@ -10,7 +10,9 @@
 //! Expected values were computed independently from the fixture's raw ticks.
 
 use metron_sampler::raw::{PowerReading, RawSample, RawTopologyInput};
-use metron_sampler::{FieldSource, ProcessRow, Snapshot, Topology, TopologySource, build_snapshot};
+use metron_sampler::{
+    FieldSource, ProcessRow, ProcessStatus, Snapshot, Topology, TopologySource, build_snapshot,
+};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -204,4 +206,82 @@ fn start_time_is_in_ms_and_missing_when_restricted() {
     for pid in [0, 1, 379] {
         assert_eq!(row(&s, pid).start_time_ms, None, "pid {pid}");
     }
+}
+
+#[test]
+fn fixtures_without_path_status_or_load_still_load() {
+    let s = build(&fixture());
+    assert!(
+        s.processes
+            .iter()
+            .all(|p| p.path.is_none() && p.status.is_none())
+    );
+    assert_eq!(s.load_avg, None);
+    assert_eq!(s.boot_time_ms, None);
+}
+
+fn raw_mut(sample: &mut RawSample, pid: i32) -> &mut metron_sampler::raw::RawProcess {
+    sample.processes.iter_mut().find(|p| p.pid == pid).unwrap()
+}
+
+#[test]
+fn status_comes_from_bsd_info_or_the_short_fallback() {
+    let mut f = fixture();
+    raw_mut(&mut f.cur, YES).bsd.as_mut().unwrap().status = Some(4);
+    // Restricted: only the short info (and its pbsi_status) was readable.
+    raw_mut(&mut f.cur, 379)
+        .bsd_fallback
+        .as_mut()
+        .unwrap()
+        .status = Some(5);
+    raw_mut(&mut f.cur, 1).bsd_fallback.as_mut().unwrap().status = Some(99);
+    let s = build(&f);
+    assert_eq!(row(&s, YES).status, Some(ProcessStatus::Stopped));
+    assert_eq!(row(&s, 379).status, Some(ProcessStatus::Zombie));
+    // A value macOS doesn't define is left out, not guessed.
+    assert_eq!(row(&s, 1).status, None);
+}
+
+#[test]
+fn status_maps_every_p_stat_value() {
+    let all: Vec<_> = (0..=6).map(ProcessStatus::from_raw).collect();
+    assert_eq!(
+        all,
+        [
+            None,
+            Some(ProcessStatus::Idle),
+            Some(ProcessStatus::Running),
+            Some(ProcessStatus::Sleeping),
+            Some(ProcessStatus::Stopped),
+            Some(ProcessStatus::Zombie),
+            None,
+        ]
+    );
+}
+
+#[test]
+fn path_is_kept_for_readable_and_restricted_rows() {
+    let mut f = fixture();
+    raw_mut(&mut f.cur, YES).path = Some("/usr/bin/yes".into());
+    raw_mut(&mut f.cur, 1).path = Some("/sbin/launchd".into());
+    let s = build(&f);
+    assert_eq!(row(&s, YES).path.as_deref(), Some("/usr/bin/yes"));
+    let launchd = row(&s, 1);
+    assert!(launchd.restricted);
+    assert_eq!(launchd.path.as_deref(), Some("/sbin/launchd"));
+}
+
+#[test]
+fn load_average_and_boot_time_come_from_the_current_sample() {
+    let mut f = fixture();
+    f.prev.load_avg = Some([9.0, 9.0, 9.0]);
+    f.cur.load_avg = Some([3.21, 2.9, 2.55]);
+    f.cur.boot_time_ms = Some(1_766_000_000_000);
+    let s = build(&f);
+    assert_eq!(s.load_avg, Some([3.21, 2.9, 2.55]));
+    assert_eq!(s.boot_time_ms, Some(1_766_000_000_000));
+
+    let json = serde_json::to_string(&s).unwrap();
+    let back: Snapshot = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.load_avg, s.load_avg);
 }

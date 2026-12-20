@@ -1,26 +1,30 @@
 import MetronKit
 import SwiftUI
 
-/// The window, laid out like Process Lasso: graphs and core bars on top, the
-/// process grid in the middle, the event log below, the inspector on the
-/// right. Each section reads only the model properties it shows, so a tick
-/// re-evaluates the sections, but not the toolbar or the search field.
+/// The window: a history graph and core tiles on top, the process grid in
+/// the middle, the event log below, the inspector on the right. Each section
+/// reads only the model properties it shows, so a tick re-evaluates the
+/// sections, but not the toolbar or the search field.
 struct ContentView: View {
     @Bindable var model: MetronModel
-    @AppStorage("showInspector") private var showInspector = true
+    @Environment(\.openWindow) private var openWindow
     @AppStorage("showEvents") private var showEvents = false
+    @AppStorage("showGraph") private var showGraph = true
+    /// The inspector opens when a process is selected, unless the user
+    /// closed it while one was; that lasts until they open it again.
+    @State private var showInspector = false
+    @State private var inspectorDismissed = false
+    /// Opened by a selection (not by the user), so it closes with it too.
+    @State private var inspectorAutoOpened = false
 
     var body: some View {
         VStack(spacing: 0) {
             VSplitView {
-                HSplitView {
-                    ChartsSection(model: model)
-                        .frame(minWidth: 260, idealWidth: 380, maxWidth: 560)
-                    CoreSection(model: model)
-                        .frame(minWidth: 300)
+                if showGraph {
+                    OverviewSection(model: model)
+                        .frame(minHeight: 150, idealHeight: 190, maxHeight: 320)
                 }
-                .frame(minHeight: 190, idealHeight: 230, maxHeight: 320)
-                ProcessSection(model: model)
+                ProcessSection(model: model, activate: openInspector)
                     .frame(minHeight: 200, maxHeight: .infinity)
                 if showEvents {
                     EventSection(model: model)
@@ -31,7 +35,7 @@ struct ContentView: View {
             StatusSection(model: model)
         }
         .navigationSubtitle(model.topology?.chip ?? "")
-        .inspector(isPresented: $showInspector) {
+        .inspector(isPresented: inspectorBinding) {
             InspectorView(model: model)
                 .inspectorColumnWidth(min: 260, ideal: 320, max: 480)
         }
@@ -56,19 +60,67 @@ struct ContentView: View {
                 RecordButton(model: model)
             }
             ToolbarItem {
+                Button {
+                    openWindow(id: "insights")
+                } label: {
+                    Label("Insights", systemImage: "chart.bar.doc.horizontal")
+                }
+                .help("CPU time, peaks, spikes, starts and exits per process name (⇧⌘I)")
+            }
+            ToolbarItem {
                 Toggle(isOn: $showEvents) {
                     Label("Events", systemImage: "list.bullet.rectangle")
                 }
                 .help("Show or hide the event log")
             }
             ToolbarItem {
-                Toggle(isOn: $showInspector) {
+                Toggle(isOn: $showGraph) {
+                    Label("Graph", systemImage: "chart.xyaxis.line")
+                }
+                .keyboardShortcut("g", modifiers: [.command, .option])
+                .help("Show or hide the graph and core tiles (⌥⌘G)")
+            }
+            ToolbarItem {
+                Toggle(isOn: inspectorBinding) {
                     Label("Inspector", systemImage: "sidebar.right")
                 }
-                .help("Show or hide the inspector")
+                .keyboardShortcut("i", modifiers: .command)
+                .help("Show or hide the inspector (⌘I)")
             }
         }
         .searchable(text: $model.query.filter, placement: .toolbar, prompt: "Name, user or PID")
+        .onChange(of: model.selectedPid) { _, pid in
+            if pid == nil {
+                if inspectorAutoOpened {
+                    showInspector = false
+                    inspectorAutoOpened = false
+                }
+            } else if !showInspector && !inspectorDismissed {
+                showInspector = true
+                inspectorAutoOpened = true
+            }
+        }
+    }
+
+    /// The inspector's visibility as the user changes it (toolbar, ⌘I or
+    /// dragging it closed). Changes made for a selection bypass this.
+    private var inspectorBinding: Binding<Bool> {
+        Binding(
+            get: { showInspector },
+            set: { shown in
+                showInspector = shown
+                inspectorAutoOpened = false
+                inspectorDismissed = !shown && model.selectedPid != nil
+            }
+        )
+    }
+
+    /// A double-click on a row: select it and show the inspector.
+    private func openInspector(_ pid: Int32) {
+        model.selectedPid = pid
+        showInspector = true
+        inspectorAutoOpened = false
+        inspectorDismissed = false
     }
 }
 
@@ -95,23 +147,24 @@ private struct RecordButton: View {
     }
 }
 
-private struct ChartsSection: View {
-    let model: MetronModel
-
-    var body: some View {
-        ChartsView(history: model.systemHistory)
-            .padding([.leading, .vertical])
-            .padding(.trailing, 8)
-    }
-}
-
-private struct CoreSection: View {
+/// The history graph and, to its right, the cluster, memory and power tiles.
+private struct OverviewSection: View {
     let model: MetronModel
 
     var body: some View {
         Group {
             if let snapshot = model.snapshot {
-                CoreGridView(snapshot: snapshot)
+                HStack(spacing: 10) {
+                    HistoryGraph(
+                        history: model.systemHistory,
+                        pinned: model.query.pinned,
+                        events: model.eventLog,
+                        recordings: model.recordingSpans
+                    )
+                        .frame(minWidth: 360)
+                    TilesRow(snapshot: snapshot, history: model.systemHistory)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
             } else if let error = model.error {
                 ContentUnavailableView(
                     "Sampler failed",
@@ -123,12 +176,15 @@ private struct CoreSection: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding()
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
     }
 }
 
 private struct ProcessSection: View {
     let model: MetronModel
+    /// Double-click on a row.
+    let activate: (Int32) -> Void
 
     var body: some View {
         ProcessGridView(
@@ -144,7 +200,8 @@ private struct ProcessSection: View {
                 model.query.ascending = ascending
             },
             onSelect: { model.selectedPid = $0 },
-            onTogglePin: { model.togglePin($0) }
+            onTogglePin: { model.togglePin($0) },
+            onActivate: activate
         )
     }
 }

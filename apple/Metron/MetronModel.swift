@@ -3,6 +3,7 @@ import Foundation
 import MetronKit
 import Observation
 import os
+import UserNotifications
 
 /// UI state. The view layer only reads it; `run()` pulls one snapshot per
 /// second from the sampler actor (pull, not push: nothing calls back across
@@ -58,6 +59,23 @@ final class MetronModel {
     private(set) var isRecording = false
     /// Why the last Record click failed, until the next one.
     private(set) var recordingError: String?
+    /// Recordings of the last five minutes, shaded on the graph. Changes
+    /// only when one starts or stops.
+    private(set) var recordingSpans: [RecordingSpan] = []
+
+    /// Per-name session totals for the Insights window. Not observed: it
+    /// changes with `snapshot`.
+    @ObservationIgnored private(set) var insights = Insights()
+
+    /// CPU alerts, edited in Settings and saved across launches.
+    var alertRules: [AlertRule] {
+        didSet {
+            guard alertRules != oldValue else { return }
+            AlertDefaults.save(alertRules)
+            if alertRules.contains(where: { $0.enabled && $0.notify }) { Notifier.shared.requestPermission() }
+        }
+    }
+    @ObservationIgnored private var alerts = AlertEvaluator()
 
     @ObservationIgnored private var sampler: SamplerActor?
     @ObservationIgnored private var detector = EventDetector()
@@ -67,6 +85,13 @@ final class MetronModel {
 
     init() {
         query = QueryDefaults.load()
+        alertRules = AlertDefaults.load()
+        if alertRules.contains(where: { $0.enabled && $0.notify }) { Notifier.shared.requestPermission() }
+    }
+
+    /// Start the Insights totals again from the next tick.
+    func resetInsights() {
+        insights.reset()
     }
 
     func run() async {
@@ -142,8 +167,14 @@ final class MetronModel {
                 time: snapshot.date, kind: .recording, name: "Recording stopped",
                 detail: recording.error ?? ""
             ))
+            endRecordingSpan()
         }
         if recording != self.recording { self.recording = recording }
+        for firing in alerts.evaluate(snapshot, rules: alertRules) {
+            events.append(firing.event)
+            if firing.rule.notify { Notifier.shared.post(firing) }
+        }
+        insights.ingest(snapshot, events: events)
         log(events)
         updateInspected()
     }
@@ -242,6 +273,9 @@ final class MetronModel {
                 system: system.path, procs: procs.path, procsMinCpu: 0.5
             )
             recordingFiles = [system, procs]
+            let cutoff = Date.now.addingTimeInterval(-Double(SystemHistory.capacity))
+            recordingSpans.removeAll { ($0.end ?? .now) < cutoff }
+            recordingSpans.append(RecordingSpan(start: .now))
             log([MetronEvent(
                 time: .now, kind: .recording, name: "Recording started", detail: system.lastPathComponent
             )])
@@ -256,6 +290,7 @@ final class MetronModel {
         guard let sampler else { return }
         let summary = await sampler.stopRecording()
         recording = nil
+        endRecordingSpan()
         if let summary {
             log([MetronEvent(
                 time: .now, kind: .recording, name: "Recording saved", detail: Self.describe(summary)
@@ -265,6 +300,12 @@ final class MetronModel {
             NSWorkspace.shared.activateFileViewerSelecting(recordingFiles)
         }
         recordingFiles = []
+    }
+
+    private func endRecordingSpan() {
+        if let last = recordingSpans.indices.last, recordingSpans[last].end == nil {
+            recordingSpans[last].end = .now
+        }
     }
 
     /// `2026-12-20-153012`, in local time.
@@ -286,6 +327,54 @@ final class MetronModel {
 }
 
 /// `ProcessQuery` in UserDefaults (the filter is not saved).
+/// Alert rules as JSON in UserDefaults.
+private enum AlertDefaults {
+    static let key = "alertRules"
+
+    static func load() -> [AlertRule] {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return [] }
+        return (try? JSONDecoder().decode([AlertRule].self, from: data)) ?? []
+    }
+
+    static func save(_ rules: [AlertRule]) {
+        if let data = try? JSONEncoder().encode(rules) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+}
+
+/// Posts alert notifications, and shows them even while Metron is in front.
+final class Notifier: NSObject, UNUserNotificationCenterDelegate, Sendable {
+    static let shared = Notifier()
+
+    private override init() {
+        super.init()
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    /// Asks once; macOS remembers the answer.
+    func requestPermission() {
+        Task {
+            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        }
+    }
+
+    func post(_ firing: AlertFiring) {
+        let content = UNMutableNotificationContent()
+        content.title = "Metron alert: \(firing.rule.nameMatch)"
+        content.body = firing.event.detail
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        Task { try? await UNUserNotificationCenter.current().add(request) }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+}
+
 private enum QueryDefaults {
     static func load() -> ProcessQuery {
         let d = UserDefaults.standard

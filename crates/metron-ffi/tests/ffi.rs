@@ -1,6 +1,8 @@
 //! The FFI records carry every field across, and the exported object works.
 
-use metron_ffi::{MetronError, Sampler, Snapshot, SourceStatus, TopologySource};
+use metron_ffi::{
+    LoadAverage, MetronError, ProcessStatus, Sampler, Snapshot, SourceStatus, TopologySource,
+};
 use metron_sampler as ms;
 use metron_sampler::raw::{PowerReading, RawSample, RawTopologyInput};
 
@@ -60,6 +62,31 @@ fn snapshot_converts_field_for_field() {
     assert!(launchd.restricted);
     assert_eq!(launchd.failed.len(), 4);
     assert_eq!(f.process_count as usize, s.process_count);
+}
+
+#[test]
+fn path_status_load_and_boot_time_cross() {
+    let mut s = fixture_snapshot();
+    s.load_avg = Some([3.21, 2.9, 2.55]);
+    s.boot_time_ms = Some(1_766_000_000_000);
+    s.processes[0].path = Some("/usr/bin/yes".into());
+    s.processes[0].status = Some(ms::ProcessStatus::Stopped);
+    s.processes[1].status = Some(ms::ProcessStatus::Zombie);
+    s.processes[1].path = None;
+    let f: Snapshot = s.into();
+    assert_eq!(
+        f.load_avg,
+        Some(LoadAverage {
+            one: 3.21,
+            five: 2.9,
+            fifteen: 2.55
+        })
+    );
+    assert_eq!(f.boot_time_ms, Some(1_766_000_000_000));
+    assert_eq!(f.processes[0].path.as_deref(), Some("/usr/bin/yes"));
+    assert_eq!(f.processes[0].status, Some(ProcessStatus::Stopped));
+    assert_eq!(f.processes[1].status, Some(ProcessStatus::Zombie));
+    assert_eq!(f.processes[1].path, None);
 }
 
 #[test]

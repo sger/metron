@@ -1,12 +1,12 @@
 import Foundation
 
 // The event log: process starts and exits and CPU spikes, found by comparing
-// consecutive snapshots, plus thermal, frontmost-app and recording events
-// that the app adds. Pure, so `swift test` covers it.
+// consecutive snapshots, plus thermal, frontmost-app, recording and alert
+// events that the app adds. Pure, so `swift test` covers it.
 
 public struct MetronEvent: Sendable, Equatable {
     public enum Kind: String, Sendable, CaseIterable {
-        case started, exited, spike, thermal, frontmost, recording
+        case started, exited, spike, thermal, frontmost, recording, alert
     }
 
     public var time: Date

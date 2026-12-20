@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### App
+
+- New layout: one five-minute graph (CPU, tier load, memory pressure, pinned names) with the current values in its legend, and compact tiles to its right for each cluster, the GPU, memory and power. ⌥⌘G hides the band.
+- The graph marks CPU spikes and alerts (hover a mark for the names) and shades recordings.
+- The grid spreads extra width across all columns, shows each process's app icon, and has a Status column (Stopped and Zombie only). The row menu adds Show in Inspector, Reveal in Finder and Copy Name / PID / Path.
+- The inspector opens when you select a process (⌘I or a double-click reopens it) and shows the executable path, the status and how long the process has run.
+- The status bar adds the load average, RAM in use and uptime.
+- Insights window (⇧⌘I): CPU time, peak CPU, spikes, starts and exits per process name since launch or the last reset.
+- Alerts (Settings): when processes matching a name (`*` wildcards) use more CPU than a threshold for a hold time, log an event, mark the graph and, optionally, post a notification. Alerts only watch; nothing acts on a process.
+
+### `metron` command line
+
+- `metron top` shows the load average and uptime; `--json` adds `load_avg`, `boot_time_ms` and each process's `path` and `status`.
+
+### Libraries
+
+- `metron-sampler`: `Snapshot.load_avg` and `boot_time_ms`, `ProcessRow.path` (cached per process, readable for other users' processes too) and `ProcessRow.status` (`ProcessStatus`). Fixtures recorded before these fields still load. The CSV formats are unchanged.
+
 ## 0.1.0 — 2026-12-20
 
 The first release: a read-only process and core inspector for Apple Silicon Macs. No root needed.

@@ -333,6 +333,26 @@ pub enum FieldSource {
     DarwinBg,
 }
 
+/// A process's BSD state. macOS reports a multi-threaded process as
+/// `Running` whether or not it is on a core; only `Stopped` and `Zombie`
+/// say much on their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum ProcessStatus {
+    Idle,
+    Running,
+    Sleeping,
+    Stopped,
+    Zombie,
+}
+
+/// 1, 5 and 15 minute load averages.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct LoadAverage {
+    pub one: f64,
+    pub five: f64,
+    pub fifteen: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FailedField {
     pub source: FieldSource,
@@ -349,6 +369,9 @@ pub struct ProcessRow {
     /// Wall-clock start time, Unix ms. With `pid`, identifies a process
     /// across ticks.
     pub start_time_ms: Option<u64>,
+    /// Executable path; also known for restricted rows.
+    pub path: Option<String>,
+    pub status: Option<ProcessStatus>,
     pub threads: Option<u32>,
     pub cpu_pct: Option<f64>,
     /// Average CPU % over the last 60 s (or the process's life, if shorter).
@@ -392,6 +415,9 @@ pub struct Snapshot {
     pub process_count: u32,
     pub thread_count: u64,
     pub restricted_count: u32,
+    pub load_avg: Option<LoadAverage>,
+    /// When the machine booted, Unix ms.
+    pub boot_time_ms: Option<u64>,
 }
 
 // ---- Conversions ----------------------------------------------------------
@@ -451,6 +477,18 @@ impl From<ms::FieldSource> for FieldSource {
     }
 }
 
+impl From<ms::ProcessStatus> for ProcessStatus {
+    fn from(s: ms::ProcessStatus) -> Self {
+        match s {
+            ms::ProcessStatus::Idle => Self::Idle,
+            ms::ProcessStatus::Running => Self::Running,
+            ms::ProcessStatus::Sleeping => Self::Sleeping,
+            ms::ProcessStatus::Stopped => Self::Stopped,
+            ms::ProcessStatus::Zombie => Self::Zombie,
+        }
+    }
+}
+
 impl From<ms::ProcessRow> for ProcessRow {
     fn from(p: ms::ProcessRow) -> Self {
         Self {
@@ -460,6 +498,8 @@ impl From<ms::ProcessRow> for ProcessRow {
             uid: p.uid,
             user: p.user,
             start_time_ms: p.start_time_ms,
+            path: p.path,
+            status: p.status.map(Into::into),
             threads: p.threads,
             cpu_pct: p.cpu_pct,
             cpu_avg_pct: p.cpu_avg_pct,
@@ -569,6 +609,10 @@ impl From<ms::Snapshot> for Snapshot {
             process_count: u32_of(s.process_count),
             thread_count: s.thread_count,
             restricted_count: u32_of(s.restricted_count),
+            load_avg: s
+                .load_avg
+                .map(|[one, five, fifteen]| LoadAverage { one, five, fifteen }),
+            boot_time_ms: s.boot_time_ms,
         }
     }
 }

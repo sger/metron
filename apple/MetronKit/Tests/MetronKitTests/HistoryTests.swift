@@ -21,8 +21,9 @@ import Testing
         let procs = [
             row(1, "cargo", cpu: 50), row(2, "cargo", cpu: 30), row(3, "rustc", cpu: 90),
             row(4, "cargo", cpu: nil), // restricted: adds nothing
+            row(5, "rootd", cpu: nil), // only restricted: no value, not 0
         ]
-        h.append(snapshot(second: 10, procs, cpu: 42, tierLoad: [70, 15]), pinned: ["cargo", "absent"])
+        h.append(snapshot(second: 10, procs, cpu: 42, tierLoad: [70, 15]), pinned: ["cargo", "absent", "rootd"])
         h.append(snapshot(second: 11, [], chipW: nil, pressure: nil), pinned: ["cargo"])
 
         #expect(h.tierNames == ["Super", "Performance"])
@@ -33,7 +34,7 @@ import Testing
         #expect(p.tierLoadPct == [70, 15])
         #expect(p.memoryPressurePct == 40)
         #expect(p.chipW == 3)
-        #expect(p.pinnedCpuPct == ["cargo": 80]) // no "absent" key: a gap
+        #expect(p.pinnedCpuPct == ["cargo": 80]) // no "absent" or "rootd" key: a gap
         let q = h.points[1]
         #expect(q.chipW == nil && q.memoryPressurePct == nil)
         #expect(q.pinnedCpuPct.isEmpty)

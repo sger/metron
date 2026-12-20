@@ -57,6 +57,10 @@ pub struct RawBsdInfo {
     /// pid to tell a recycled pid from the same process. `None` when only the
     /// short BSD info was readable.
     pub start_time_us: Option<u64>,
+    /// `pbi_status` / `pbsi_status`: the BSD `p_stat` value (`SIDL` 1,
+    /// `SRUN` 2, `SSLEEP` 3, `SSTOP` 4, `SZOMB` 5).
+    #[serde(default)]
+    pub status: Option<u32>,
 }
 
 /// `PROC_PIDTASKINFO` fields we use.
@@ -100,10 +104,14 @@ pub struct RawProcess {
     pub darwin_bg: Result<bool, i32>,
     /// Resolved from `bsd.uid`; `None` when the uid has no passwd entry.
     pub user: Option<String>,
+    /// Executable path from `proc_pidpath`; readable for other users'
+    /// processes too.
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 /// One full raw sample.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RawSample {
     /// Wall clock, milliseconds since the Unix epoch.
     pub taken_at_ms: u64,
@@ -112,6 +120,12 @@ pub struct RawSample {
     /// Indexed by logical CPU id.
     pub cores: Vec<RawCoreTicks>,
     pub processes: Vec<RawProcess>,
+    /// 1, 5 and 15 minute load averages (`getloadavg`).
+    #[serde(default)]
+    pub load_avg: Option<[f64; 3]>,
+    /// When the machine booted, Unix ms (`kern.boottime`).
+    #[serde(default)]
+    pub boot_time_ms: Option<u64>,
 }
 
 /// One core's frequency and residency over an interval, as macmon reports it.

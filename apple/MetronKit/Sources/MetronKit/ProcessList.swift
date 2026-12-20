@@ -17,13 +17,14 @@ public enum ProcessLayout: String, CaseIterable, Sendable {
 
 /// The process grid's columns, in their default order.
 public enum ProcessColumn: String, CaseIterable, Sendable {
-    case name, pid, user, threads, cpu, cpuAvg, cpuTime, footprint, diskIO, wakeups, energy, nice, demoted
+    case name, pid, user, status, threads, cpu, cpuAvg, cpuTime, footprint, diskIO, wakeups, energy, nice, demoted
 
     public var title: String {
         switch self {
         case .name: "Name"
         case .pid: "PID"
         case .user: "User"
+        case .status: "Status"
         case .threads: "Threads"
         case .cpu: "CPU %"
         case .cpuAvg: "CPU avg"
@@ -40,14 +41,14 @@ public enum ProcessColumn: String, CaseIterable, Sendable {
     /// Text columns sort A–Z first; numbers sort biggest first.
     public var defaultAscending: Bool {
         switch self {
-        case .name, .user, .pid: true
+        case .name, .user, .pid, .status: true
         default: false
         }
     }
 
     public var isNumeric: Bool {
         switch self {
-        case .name, .user, .demoted: false
+        case .name, .user, .status, .demoted: false
         default: true
         }
     }
@@ -282,6 +283,8 @@ struct SortOrder {
         case .name: return .text(r.name)
         case .pid: return num(r.pid)
         case .user: return r.user.map { .text($0) }
+        // Only the states worth seeing get a key, so they sort first.
+        case .status: return ProcessFormat.notableStatus(r.status).map { .text($0) }
         case .threads: return num(r.threads)
         case .cpu: return num(r.cpuPct)
         case .cpuAvg: return num(r.cpuAvgPct)

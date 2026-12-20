@@ -12,6 +12,7 @@ public enum ProcessFormat {
         case .name: r.name
         case .pid: String(r.pid)
         case .user: r.user ?? r.uid.map(String.init) ?? missing
+        case .status: notableStatus(r.status) ?? ""
         case .threads: r.threads.map(String.init) ?? missing
         case .cpu: r.cpuPct.map(percent) ?? missing
         case .cpuAvg: r.cpuAvgPct.map(percent) ?? missing
@@ -40,9 +41,51 @@ public enum ProcessFormat {
             return "Read \(read) · Written \(written)"
         case .energy:
             return r.energyNj.map { String(format: "%.1f J since launch", Double($0) / 1e9) }
+        case .status:
+            switch r.status {
+            case .stopped: return "Stopped by a signal or a debugger"
+            case .zombie: return "Exited; waiting for its parent to collect its exit status"
+            default: return nil
+            }
         default:
             return nil
         }
+    }
+
+    /// Every state by name, for the inspector.
+    public static func status(_ s: ProcessStatus?) -> String {
+        switch s {
+        case .idle: "Starting"
+        case .running: "Running"
+        case .sleeping: "Sleeping"
+        case .stopped: "Stopped"
+        case .zombie: "Zombie"
+        case nil: missing
+        }
+    }
+
+    /// The grid shows only these: macOS calls nearly every process
+    /// "running", so the others say nothing.
+    public static func notableStatus(_ s: ProcessStatus?) -> String? {
+        switch s {
+        case .stopped: "Stopped"
+        case .zombie: "Zombie"
+        default: nil
+        }
+    }
+
+    /// `3.21 2.90 2.55`, as `uptime` prints it.
+    public static func loadAverage(_ l: LoadAverage) -> String {
+        String(format: "%.2f %.2f %.2f", l.one, l.five, l.fifteen)
+    }
+
+    /// The two largest units: `5 d 1 h`, `3 h 12 m`, `4 m`. Same as `metron top`.
+    public static func uptime(ms: UInt64) -> String {
+        let m = ms / 60_000
+        let (d, h, min) = (m / 1440, m / 60 % 24, m % 60)
+        if d > 0 { return "\(d) d \(h) h" }
+        if h > 0 { return "\(h) h \(min) m" }
+        return "\(min) m"
     }
 
     public static func percent(_ v: Double) -> String {

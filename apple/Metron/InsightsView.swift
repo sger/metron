@@ -1,0 +1,79 @@
+import MetronKit
+import SwiftUI
+
+/// Session totals per process name: CPU time, peak, spikes, starts and
+/// exits since launch or the last reset.
+struct InsightsView: View {
+    let model: MetronModel
+    @State private var order = [KeyPathComparator(\InsightRow.cpuSeconds, order: .reverse)]
+    @State private var filter = ""
+
+    var body: some View {
+        // `insights` isn't observed; `snapshot` changes once a tick with it.
+        let _ = model.snapshot?.takenAtMs
+        let insights = model.insights
+        let needle = filter.trimmingCharacters(in: .whitespaces)
+        let rows = insights.rows.values
+            .filter { needle.isEmpty || $0.name.localizedCaseInsensitiveContains(needle) }
+            .sorted(using: order)
+
+        Table(rows, sortOrder: $order) {
+            TableColumn("Name", value: \.name) { r in
+                Text(r.name).lineLimit(1).help(r.name)
+            }
+            .width(min: 140, ideal: 220)
+            TableColumn("CPU time", value: \.cpuSeconds) { r in
+                Text(ProcessFormat.cpuTime(UInt64(r.cpuSeconds * 1e9))).monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .width(min: 70, ideal: 90)
+            TableColumn("Peak CPU %", value: \.peakCpuPct) { r in
+                Text(ProcessFormat.percent(r.peakCpuPct)).monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .help(r.peakTime.map { "at \($0.formatted(date: .omitted, time: .standard))" } ?? "")
+            }
+            .width(min: 70, ideal: 90)
+            TableColumn("Spikes", value: \.spikes) { r in
+                Text(r.spikes == 0 ? "" : "\(r.spikes)").monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .width(min: 50, ideal: 60)
+            TableColumn("Last spike", value: \.lastSpikeOrder) { r in
+                Text(r.lastSpike?.formatted(date: .omitted, time: .standard) ?? "").monospacedDigit()
+            }
+            .width(min: 70, ideal: 90)
+            TableColumn("Starts", value: \.starts) { r in
+                Text(r.starts == 0 ? "" : "\(r.starts)").monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .width(min: 50, ideal: 60)
+            TableColumn("Exits", value: \.exits) { r in
+                Text(r.exits == 0 ? "" : "\(r.exits)").monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .width(min: 50, ideal: 60)
+        }
+        .searchable(text: $filter, placement: .toolbar, prompt: "Name")
+        .navigationSubtitle(insights.since.map { "since \($0.formatted(date: .omitted, time: .shortened))" } ?? "")
+        .toolbar {
+            ToolbarItem {
+                Button("Reset", systemImage: "arrow.counterclockwise") { model.resetInsights() }
+                    .help("Start counting again from now")
+            }
+        }
+        .overlay {
+            if insights.rows.isEmpty {
+                ContentUnavailableView(
+                    "Collecting",
+                    systemImage: "chart.bar.doc.horizontal",
+                    description: Text("Totals per process name appear after the next tick.")
+                )
+            }
+        }
+    }
+}
+
+extension InsightRow {
+    /// For sorting by last spike; rows without one sort as oldest.
+    var lastSpikeOrder: Double { lastSpike?.timeIntervalSince1970 ?? 0 }
+}

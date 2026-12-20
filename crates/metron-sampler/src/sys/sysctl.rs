@@ -83,6 +83,36 @@ pub(super) fn string(name: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// `kern.boottime` as Unix ms.
+pub(super) fn boot_time_ms() -> Option<u64> {
+    let c = c_name("kern.boottime").ok()?;
+    // SAFETY: timeval is plain-old-data; zeroed is valid.
+    let mut tv: libc::timeval = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::timeval>();
+    // SAFETY: `tv` is `len` writable bytes.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c.as_ptr(),
+            (&mut tv as *mut libc::timeval).cast(),
+            &mut len,
+            ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || len != std::mem::size_of::<libc::timeval>() || tv.tv_sec <= 0 {
+        return None;
+    }
+    Some(tv.tv_sec as u64 * 1000 + tv.tv_usec as u64 / 1000)
+}
+
+/// 1, 5 and 15 minute load averages.
+pub(super) fn load_avg() -> Option<[f64; 3]> {
+    let mut avg = [0f64; 3];
+    // SAFETY: `avg` has room for the 3 values requested.
+    let n = unsafe { libc::getloadavg(avg.as_mut_ptr(), 3) };
+    (n == 3).then_some(avg)
+}
+
 /// `hw.nperflevels` and `hw.perflevelN.{name,physicalcpu,logicalcpu,l2cachesize,cpusperl2}`.
 pub(super) fn read_perf_levels() -> Result<Vec<RawPerfLevel>> {
     let n = int("hw.nperflevels")?;
