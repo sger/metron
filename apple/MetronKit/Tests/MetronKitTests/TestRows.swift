@@ -14,12 +14,16 @@ func row(
     status: ProcessStatus? = .running,
     path: String? = nil,
     topTier: Double? = nil,
-    qos: QosClass? = nil
+    qos: QosClass? = nil,
+    app: UInt64? = nil,
+    script: String? = nil,
+    memory: UInt64? = nil,
+    gpu: Double? = nil
 ) -> ProcessRow {
     ProcessRow(
         pid: pid, ppid: parent, name: name, uid: nil, user: user, startTimeMs: start,
-        path: path, status: status, threads: threads, cpuPct: cpu, cpuAvgPct: avg ?? cpu,
-        topTierCpuPct: topTier, cpuTimeNs: nil, topTierTimeNs: nil, qos: qos, footprintBytes: nil,
+        path: path, appId: app, script: script, status: status, threads: threads, cpuPct: cpu, cpuAvgPct: avg ?? cpu,
+        topTierCpuPct: topTier, cpuTimeNs: nil, topTierTimeNs: nil, qos: qos, footprintBytes: memory, gpuPct: gpu,
         diskRead: nil, diskWritten: nil, diskReadPerS: nil, diskWrittenPerS: nil,
         wakeups: nil, wakeupsPerS: nil, energyNj: nil, powerW: nil, nice: nil,
         demoted: nil, restricted: cpu == nil, failed: []

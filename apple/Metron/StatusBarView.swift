@@ -11,6 +11,8 @@ struct StatusBarView: View {
     let own: ProcessRow?
     /// Processes matching the grid's scope and filter.
     let shown: Int?
+    /// What the search found, added up.
+    var matched: ProcessTotals?
     let thermal: ProcessInfo.ThermalState
     let recording: RecordingStatus?
     let recordingError: String?
@@ -83,7 +85,10 @@ struct StatusBarView: View {
                 }
             }
             item("Processes", "\(s.processCount)")
-            if let shown, shown != s.processCount {
+            if let matched {
+                item("Found", Self.summary(matched))
+                    .help("The processes the search found, added up. Memory they share counts more than once.")
+            } else if let shown, shown != s.processCount {
                 item("Shown", "\(shown)")
             }
             item("Threads", "\(s.threadCount)")
@@ -98,6 +103,15 @@ struct StatusBarView: View {
                 .foregroundStyle(thermal == .serious || thermal == .critical ? .red : .primary)
         }
         .help("macOS thermal state (ProcessInfo.thermalState)")
+    }
+
+    /// "12 · 45.3% CPU · 1.2 GB".
+    private static func summary(_ t: ProcessTotals) -> String {
+        [
+            String(t.count),
+            t.cpuPct.map { "\(ProcessFormat.percent($0))% CPU" },
+            t.footprintBytes.map(ProcessFormat.bytes),
+        ].compactMap(\.self).joined(separator: " · ")
     }
 
     private func item(_ label: String, _ value: String) -> some View {

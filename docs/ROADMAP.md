@@ -6,7 +6,7 @@ This roadmap takes Metron from a Mac app to macOS and Windows. Mac and Windows m
 
 **What never changes**
 
-- **Read-only.** Metron never changes a process's priority, QoS, affinity or anything else.
+- **Read-only, with one exception.** Metron never changes a process's priority, QoS or affinity. Only the app can quit a process, and only when you choose it and confirm. The command line tool and the background recorder can't change anything.
 - **No sudo, kernel extension or driver.** Everything is read from user space.
 - **No telemetry and no outbound network.** The only network feature is an optional endpoint that other computers can't reach.
 - **Tier names come from the operating system.** Metron never hardcodes "P" or "E".

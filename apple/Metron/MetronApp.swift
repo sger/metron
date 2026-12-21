@@ -33,7 +33,10 @@ struct MetronApp: App {
             }
             CommandGroup(after: .toolbar) {
                 Toggle("Highlight New and Exited Processes", isOn: $model.highlightChanges)
+                Toggle("Hold Order", isOn: $model.holdsOrder)
             }
+            CommandGroup(after: .textEditing) { FindButton() }
+            CommandMenu("Process") { QuitButtons(model: model) }
         }
 
         Window("Insights", id: "insights") {
@@ -71,6 +74,35 @@ struct MetronApp: App {
             // would be left to click.
             if !isOn, NSApp.activationPolicy() == .accessory, !AppDelegate.hasWindows { NSApp.terminate(nil) }
         }
+    }
+}
+
+/// Edit › Find.
+private struct FindButton: View {
+    @FocusedValue(\.searchField) private var searchField
+
+    var body: some View {
+        Button("Find") { searchField?.wrappedValue = true }
+            .keyboardShortcut("f")
+            .disabled(searchField == nil)
+    }
+}
+
+/// For the selected process or app. Both ask first.
+private struct QuitButtons: View {
+    let model: MetronModel
+
+    var body: some View {
+        Group {
+            Button("Quit Process…") { quit(force: false) }
+                .keyboardShortcut("q", modifiers: [.command, .option])
+            Button("Force Quit Process…") { quit(force: true) }
+        }
+        .disabled(model.selectedPid == nil || model.inspectedExited)
+    }
+
+    private func quit(force: Bool) {
+        if let pid = model.selectedPid { model.quit(pid, force: force) }
     }
 }
 

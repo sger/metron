@@ -14,6 +14,8 @@ actor SamplerActor {
         var resetInsights = false
         /// The Insights window is open.
         var insights = false
+        /// GPU and network per process, only read while something shows them.
+        var extras = Extras.none
     }
 
     struct Tick: Sendable {
@@ -31,6 +33,7 @@ actor SamplerActor {
     private let sampler: Sampler
     /// The rules Rust has now.
     private var alertRules: [AlertRule] = []
+    private var extras = Extras.none
 
     init(power: Bool = true) throws {
         sampler = try Sampler(power: power)
@@ -43,6 +46,10 @@ actor SamplerActor {
         if request.alertRules != alertRules {
             alertRules = request.alertRules
             sampler.setAlertRules(rules: alertRules)
+        }
+        if request.extras != extras {
+            extras = request.extras
+            sampler.setExtras(extras: extras)
         }
         if request.resetInsights { sampler.resetInsights() }
         let (tick, duration) = try Perf.timed("tick") { try sampler.tick() }

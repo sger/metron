@@ -12,26 +12,33 @@ struct InspectorView: View {
 
     var body: some View {
         if let row = model.inspected {
+            let app = model.arrangement.groups[row.pid]
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Header(
                         row: row,
                         exited: model.inspectedExited,
                         pinned: model.query.pinned.contains(row.name),
-                        now: model.snapshot?.takenAtMs
-                    ) {
-                        model.togglePin(row.name)
-                    }
+                        processes: app?.count,
+                        now: model.snapshot?.takenAtMs,
+                        togglePin: { model.togglePin(row.name) },
+                        quit: { model.quit(row.pid, force: $0) }
+                    )
                     CpuChart(
                         process: model.processHistory.points(for: ProcessKey(row)),
                         system: model.systemHistory,
+                        name: row.pid < 0 ? "This app" : "This process",
                         restricted: row.cpuPct == nil,
                         // Redraw once per tick, when the snapshot changes.
                         tick: model.snapshot?.takenAtMs ?? 0
                     )
                     Details(row: row, topTier: model.topology?.splitTierName)
                     if !model.inspectedQos.isEmpty { QosSection(times: model.inspectedQos) }
-                    ParentChain(row: row, rows: model.arrangement.rows) { model.selectedPid = $0 }
+                    if row.pid < 0 {
+                        AppProcesses(app: row, arrangement: model.arrangement) { model.selectedPid = $0 }
+                    } else {
+                        ParentChain(row: row, rows: model.arrangement.rows) { model.selectedPid = $0 }
+                    }
                 }
                 .padding()
             }
@@ -49,9 +56,12 @@ private struct Header: View {
     let row: ProcessRow
     let exited: Bool
     let pinned: Bool
+    /// How many processes it has, if this is an app.
+    let processes: Int?
     /// The snapshot's time, for the uptime.
     let now: UInt64?
     let togglePin: () -> Void
+    let quit: (_ force: Bool) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -64,14 +74,26 @@ private struct Header: View {
                     .font(.title3.weight(.semibold))
                     .lineLimit(2)
                     .textSelection(.enabled)
-                Spacer()
+                Spacer(minLength: 0)
                 Button(action: togglePin) {
-                    Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+                    Image(systemName: pinned ? "pin.slash" : "pin")
                 }
+                .accessibilityLabel(pinned ? "Unpin" : "Pin")
                 .help(pinned ? "Stop keeping “\(row.name)” at the top" : "Keep every “\(row.name)” at the top and on the CPU graph")
+                Menu {
+                    Button("Quit…") { quit(false) }
+                    Button("Force Quit…") { quit(true) }
+                } label: {
+                    Image(systemName: "xmark.octagon")
+                }
+                .fixedSize()
+                .disabled(exited || row.restricted)
+                .help("Quit or force quit. Metron asks first.")
+                .accessibilityLabel("Quit")
             }
             HStack(spacing: 6) {
-                Text("PID \(String(row.pid))") // a bare number gets a thousands separator
+                // A bare number gets a thousands separator.
+                Text(row.pid < 0 ? "\(processes ?? 0) processes" : "PID \(String(row.pid))")
                 if let user = row.user { Text("· \(user)") }
                 if !exited, let status = row.status {
                     Text("· \(ProcessFormat.status(status))")
@@ -121,6 +143,8 @@ private struct Header: View {
 private struct CpuChart: View {
     let process: [ProcessPoint]
     let system: SystemHistory
+    /// What the process's line is called.
+    let name: String
     let restricted: Bool
     let tick: UInt64
 
@@ -135,7 +159,7 @@ private struct CpuChart: View {
         let tiers = system.tierNames
         var data: [Point] = []
         for p in process {
-            data.append(Point(id: data.count, time: p.time, series: "This process", value: p.cpuPct))
+            data.append(Point(id: data.count, time: p.time, series: name, value: p.cpuPct))
         }
         for p in system.points.suffix(ProcessHistory.capacity) {
             for (i, load) in p.tierLoadPct.enumerated() where i < tiers.count {
@@ -150,7 +174,7 @@ private struct CpuChart: View {
         let window = end.addingTimeInterval(-Double(ProcessHistory.capacity))...end
         let data = data()
         let maxValue = max(100, process.map(\.cpuPct).max() ?? 0)
-        let series = ["This process"] + system.tierNames.map { "\($0) load" }
+        let series = [name] + system.tierNames.map { "\($0) load" }
         let colors: [Color] = [TierStyle.total] + system.tierNames.indices.map { TierStyle.color($0) }
 
         VStack(alignment: .leading, spacing: 4) {
@@ -163,7 +187,7 @@ private struct CpuChart: View {
             Chart(data) { p in
                 LineMark(x: .value("Time", p.time), y: .value("%", p.value), series: .value("Series", p.series))
                     .foregroundStyle(by: .value("Series", p.series))
-                    .lineStyle(StrokeStyle(lineWidth: p.series == "This process" ? 2 : 1))
+                    .lineStyle(StrokeStyle(lineWidth: p.series == name ? 2 : 1))
             }
             .chartForegroundStyleScale(domain: series, range: colors)
             .chartXScale(domain: window)
@@ -174,7 +198,7 @@ private struct CpuChart: View {
             .chartLegend(position: .bottom, alignment: .leading)
             .frame(height: 150)
             .transaction { $0.animation = nil }
-            Text("Process CPU is % of one core (200% = two busy cores). Tier load is % of all the tier's cores.")
+            Text("\(name)'s CPU is % of one core (200% = two busy cores). Tier load is % of all the tier's cores.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -201,13 +225,15 @@ private struct Details: View {
                 item("Disk written", rate(row.diskWrittenPerS, total: row.diskWritten))
                 item("Wakeups", wakeups)
                 item("Energy", energy)
-                item("QoS", text(.qos))
-                item("Nice", text(.nice))
-                item("Demoted", row.demoted.map { $0 ? "Yes (Darwin background)" : "No" } ?? ProcessFormat.missing)
+                if row.pid > 0 {
+                    item("QoS", text(.qos))
+                    item("Nice", text(.nice))
+                    item("Demoted", row.demoted.map { $0 ? "Yes (Darwin background)" : "No" } ?? ProcessFormat.missing)
+                }
                 if let ppid = row.ppid { item("Parent PID", String(ppid)) }
             }
             .font(.callout)
-            if let why = ProcessFormat.tooltip(.name, row) {
+            if row.pid > 0, let why = ProcessFormat.tooltip(.name, row) {
                 Text(why)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -275,6 +301,37 @@ private struct QosSection: View {
                         ProgressView(value: share).frame(width: 80)
                         Text(share < 0.01 ? "<1%" : Format.percent(share * 100)).monospacedDigit()
                         Text(ProcessFormat.cpuTime(time.cpuNs)).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .font(.callout)
+        }
+    }
+}
+
+/// An app's busiest processes. Clicking one selects it.
+private struct AppProcesses: View {
+    let app: ProcessRow
+    let arrangement: ProcessArrangement
+    let select: (Int32) -> Void
+
+    private static let limit = 10
+
+    var body: some View {
+        let all = arrangement.rows.values
+            .filter { $0.pid > 0 && $0.appId == app.appId && !arrangement.exited.contains($0.pid) }
+            .sorted { ($0.cpuAvgPct ?? -1, $1.pid) > ($1.cpuAvgPct ?? -1, $0.pid) }
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Busiest processes, last 60 s").font(.headline)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 3) {
+                ForEach(all.prefix(Self.limit), id: \.pid) { row in
+                    GridRow {
+                        Button(row.name) { select(row.pid) }
+                            .buttonStyle(.link)
+                            .lineLimit(1)
+                        Text(ProcessFormat.text(.cpuAvg, row) + (row.cpuAvgPct == nil ? "" : "%"))
+                            .monospacedDigit()
+                            .gridColumnAlignment(.trailing)
                     }
                 }
             }

@@ -44,8 +44,33 @@ final class MetronModel {
         didSet {
             guard query != oldValue else { return }
             QueryDefaults.save(query)
-            rearrange()
+            // A held order survives a search, but not another sort or layout.
+            var searched = oldValue
+            (searched.filter, searched.scope) = (query.filter, query.scope)
+            rearrange(reorders: query != searched)
         }
+    }
+
+    /// Rows keep their places while their figures go on (Space in the list).
+    var holdsOrder = false {
+        didSet { if holdsOrder != oldValue { rearrange() } }
+    }
+
+    /// Rows of the tree the user closed; they show totals.
+    @ObservationIgnored var collapsed: Set<Int32> = [] {
+        didSet { if collapsed != oldValue, query.layout == .tree { rearrange() } }
+    }
+
+    /// The columns on screen decide what has to be read.
+    @ObservationIgnored var shownColumns: Set<ProcessColumn> = []
+    private var extras: Extras {
+        guard liveWindows.contains(.main) else { return .none }
+        let filter = ProcessFilter(query.filter)
+        let used = shownColumns.union([query.sort])
+        return Extras(
+            processGpu: used.contains(.gpu) || filter.needsGpu,
+            processNetwork: used.contains(.network) || filter.needsNetwork
+        )
     }
 
     /// The selected process, shown in the inspector.
@@ -234,8 +259,8 @@ final class MetronModel {
             do {
                 let isLive = !liveWindows.isEmpty
                 let request = SamplerActor.Request(
-                    inspecting: isLive ? selectedPid : nil, alertRules: alertRules,
-                    resetInsights: insightsResetPending, insights: insightsOpen
+                    inspecting: isLive ? selectedPid.flatMap { $0 > 0 ? $0 : nil } : nil, alertRules: alertRules,
+                    resetInsights: insightsResetPending, insights: insightsOpen, extras: extras
                 )
                 insightsResetPending = false
                 let tick = try await sampler.tick(request)
@@ -389,11 +414,15 @@ final class MetronModel {
         }
     }
 
-    private func rearrange(keepsOrder: Bool = false) {
+    private func rearrange(keepsOrder: Bool = false, reorders: Bool = false) {
         let rows = snapshot?.processes ?? []
         let (result, duration) = Perf.timed("arrange") {
-            let new = arrange(rows, exited: highlightChanges ? linger.exited : [], query: query)
-            return keepsOrder ? new.keepingOrder(of: arrangement) : new
+            let new = arrange(
+                rows, exited: highlightChanges ? linger.exited : [], apps: snapshot?.apps ?? [],
+                query: query, collapsed: collapsed
+            )
+            if keepsOrder { return new.keepingOrder(of: arrangement) }
+            return holdsOrder && !reorders ? new.holdingOrder(of: arrangement) : new
         }
         if !keepsOrder { orderedAt = snapshot?.date ?? .distantPast }
         PerfStats.shared.record("arrange", duration)
@@ -408,6 +437,32 @@ final class MetronModel {
             query.pinned.remove(name)
         } else {
             query.pinned.insert(name)
+        }
+    }
+
+    // MARK: Quitting
+
+    /// Asks first; see `ProcessActions`.
+    func quit(_ pid: Int32, force: Bool) {
+        let name = arrangement.rows[pid]?.name ?? inspected?.name ?? "PID \(pid)"
+        switch ProcessActions.target(pid, in: arrangement) {
+        case .failure(let refusal):
+            ProcessActions.explain(refusal, name: name)
+        case .success(let target):
+            ProcessActions.ask(target, force: force) { [weak self] outcome in
+                self?.log([MetronEvent(
+                    time: .now, kind: .quit, pid: target.pid, name: target.name,
+                    detail: Self.describe(outcome, force: force)
+                )])
+                if case .failure(let refusal) = outcome { ProcessActions.explain(refusal, name: target.name) }
+            }
+        }
+    }
+
+    private static func describe(_ outcome: Result<Void, ProcessActions.Refusal>, force: Bool) -> String {
+        switch outcome {
+        case .success: force ? "you forced it to quit" : "you asked it to quit"
+        case .failure(let refusal): "not quit: \(refusal.reason)"
         }
     }
 

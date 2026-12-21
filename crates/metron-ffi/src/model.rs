@@ -23,6 +23,8 @@ pub enum EventKind {
     Thermal,
     Frontmost,
     Recording,
+    /// The user quit a process from the app.
+    Quit,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -98,6 +100,7 @@ impl From<mm::EventKind> for EventKind {
             mm::EventKind::Thermal => Self::Thermal,
             mm::EventKind::Frontmost => Self::Frontmost,
             mm::EventKind::Recording => Self::Recording,
+            mm::EventKind::Quit => Self::Quit,
         }
     }
 }

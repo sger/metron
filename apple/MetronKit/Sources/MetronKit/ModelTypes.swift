@@ -17,6 +17,11 @@ extension MetronEvent {
     }
 }
 
+extension Extras {
+    /// Neither is read.
+    public static let none = Extras(processGpu: false, processNetwork: false)
+}
+
 extension AlertRule: Identifiable {
     /// A new rule with an id of its own.
     public init(

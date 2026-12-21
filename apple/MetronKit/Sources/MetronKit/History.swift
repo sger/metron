@@ -115,7 +115,8 @@ public struct ProcessPoint: Sendable, Equatable {
     public var cpuPct: Double
 }
 
-/// The last 60 s of CPU % for every process that reports it. Processes that
+/// The last 60 s of CPU % for every process that reports it, and for every
+/// app (under the key of its row). Processes that
 /// exit are dropped, and a reused PID starts with an empty history.
 public struct ProcessHistory: Sendable {
     public static let capacity = 60
@@ -130,21 +131,41 @@ public struct ProcessHistory: Sendable {
         let time = s.date
         var next: [ProcessKey: RingBuffer<ProcessPoint>] = [:]
         next.reserveCapacity(s.processes.count)
-        for row in s.processes {
-            // Restricted rows have no CPU figure to plot.
-            guard let cpu = row.cpuPct else { continue }
-            let key = ProcessKey(row)
+        func add(_ cpu: Double, to key: ProcessKey) {
             // Move the buffer out so appending doesn't copy it.
             var buffer = series.removeValue(forKey: key)
                 ?? RingBuffer(capacity: ProcessHistory.capacity)
             buffer.append(ProcessPoint(time: time, cpuPct: cpu))
             next[key] = buffer
         }
+        var apps: [UInt64: Double] = [:]
+        for row in s.processes {
+            // Restricted rows have no CPU figure to plot.
+            guard let cpu = row.cpuPct else { continue }
+            add(cpu, to: ProcessKey(row))
+            if let app = row.appId { apps[app, default: 0] += cpu }
+        }
+        for (app, cpu) in apps { add(cpu, to: ProcessKey(pid: AppInfo.rowId(app), startTimeMs: nil)) }
         series = next
     }
 
     /// Oldest first; empty for an unknown or restricted process.
     public func points(for key: ProcessKey) -> [ProcessPoint] {
         series[key].map(Array.init) ?? []
+    }
+
+    /// Several processes added up, as far back as the longest-running one.
+    public func points(for keys: [ProcessKey]) -> [ProcessPoint] {
+        if keys.count == 1 { return points(for: keys[0]) }
+        // Every series ends with the newest tick and has no gaps, so the
+        // same distance from the end is the same moment.
+        let all = keys.compactMap { series[$0] }
+        guard var sum = all.max(by: { $0.count < $1.count }).map(Array.init) else { return [] }
+        for i in sum.indices { sum[i].cpuPct = 0 }
+        for one in all {
+            let offset = sum.count - one.count
+            for i in one.indices { sum[offset + i].cpuPct += one[i].cpuPct }
+        }
+        return sum
     }
 }

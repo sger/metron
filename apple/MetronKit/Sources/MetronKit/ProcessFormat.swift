@@ -18,9 +18,12 @@ public enum ProcessFormat {
         case .cpuAvg: r.cpuAvgPct.map(percent) ?? missing
         case .history: ""
         case .topTier: r.topTierCpuPct.map(percent) ?? missing
+        case .gpu: r.gpuPct.map(percent) ?? missing
         case .cpuTime: r.cpuTimeNs.map(cpuTime) ?? missing
         case .footprint: r.footprintBytes.map(bytes) ?? missing
+        case .neural: r.neuralBytes.map { $0 == 0 ? "" : bytes($0) } ?? missing
         case .diskIO: diskPerSecond(r).map(bytesPerSecond) ?? missing
+        case .network: networkPerSecond(r).map(bytesPerSecond) ?? missing
         case .wakeups: r.wakeupsPerS.map { String(Int($0.rounded())) } ?? missing
         case .energy: r.powerW.map(power) ?? missing
         case .qos: r.qos?.name ?? missing
@@ -42,6 +45,11 @@ public enum ProcessFormat {
             let read = r.diskReadPerS.map(bytesPerSecond) ?? missing
             let written = r.diskWrittenPerS.map(bytesPerSecond) ?? missing
             return "Read \(read) · Written \(written)"
+        case .network:
+            guard networkPerSecond(r) != nil else { return nil }
+            let received = r.netInPerS.map(bytesPerSecond) ?? missing
+            let sent = r.netOutPerS.map(bytesPerSecond) ?? missing
+            return "Received \(received) · Sent \(sent)"
         case .energy:
             return r.energyNj.map { String(format: "%.1f J since launch", Double($0) / 1e9) }
         case .status:

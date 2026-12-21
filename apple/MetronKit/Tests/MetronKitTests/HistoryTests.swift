@@ -78,6 +78,20 @@ import Testing
         #expect(h.points(for: ProcessKey(pid: 7, startTimeMs: 2500)).map(\.cpuPct) == [1])
     }
 
+    /// The line of a closed row: a process that started later adds to the
+    /// newest points only, and one without figures adds nothing.
+    @Test func severalHistoriesAddUp() {
+        var h = ProcessHistory()
+        let (old, young) = (row(1, cpu: 10, start: 0), row(2, cpu: 5, start: 2000))
+        for s in 1...2 as ClosedRange<UInt64> { h.append(snapshot(second: s, [old])) }
+        h.append(snapshot(second: 3, [old, young]))
+        let keys = [young, old, row(3, cpu: nil)].map(ProcessKey.init)
+        #expect(h.points(for: keys).map(\.cpuPct) == [10, 10, 15])
+        #expect(h.points(for: keys).map(\.time.timeIntervalSince1970) == [1, 2, 3])
+        #expect(h.points(for: [keys[0]]).map(\.cpuPct) == [5])
+        #expect(h.points(for: [keys[2], keys[2]]).isEmpty && h.points(for: [ProcessKey]()).isEmpty)
+    }
+
     @Test func processHistoryHoldsSixtySeconds() {
         var h = ProcessHistory()
         for s in 0..<UInt64(100) {

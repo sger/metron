@@ -24,13 +24,13 @@ private let sample: [ProcessRow] = [
 
     @Test func filterMatchesNameUserOrPidPrefix() {
         let r = row(4321, "Safari", user: "alice")
-        #expect(matches(r, filter: ""))
-        #expect(matches(r, filter: "  "))
-        #expect(matches(r, filter: "safa"))
-        #expect(matches(r, filter: "ALI"))
-        #expect(matches(r, filter: "43"))
-        #expect(!matches(r, filter: "21")) // a PID matches by prefix only
-        #expect(!matches(r, filter: "chrome"))
+        #expect(ProcessFilter("").matches(r))
+        #expect(ProcessFilter("  ").matches(r))
+        #expect(ProcessFilter("safa").matches(r))
+        #expect(ProcessFilter("ALI").matches(r))
+        #expect(ProcessFilter("43").matches(r))
+        #expect(!ProcessFilter("21").matches(r)) // a PID matches by prefix only
+        #expect(!ProcessFilter("chrome").matches(r))
     }
 
     @Test func treeFollowsParentsAndCutsCycles() {

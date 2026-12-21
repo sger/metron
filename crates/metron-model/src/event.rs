@@ -31,6 +31,8 @@ pub enum EventKind {
     Frontmost,
     /// A recording started, stopped or failed.
     Recording,
+    /// The user quit a process from the app, after a confirmation.
+    Quit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

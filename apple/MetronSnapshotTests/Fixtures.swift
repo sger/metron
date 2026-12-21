@@ -46,7 +46,20 @@ enum Fixture {
         var nice: Int32 = 0
         /// Seconds before the first tick.
         var age: UInt64 = 86_400
+        /// The app it belongs to, an id of `apps`.
+        var app: UInt64?
+        var script: String?
+        var gpu: Double = 0
+        /// KB/s received; a tenth of it is sent.
+        var network: Double = 0
     }
+
+    /// Quill started the shell and everything in it.
+    static let apps = [
+        AppInfo(id: 50, name: "Orbit", path: "/Applications/Orbit.app"),
+        AppInfo(id: 60, name: "Quill", path: "/Applications/Quill.app"),
+    ]
+    static let orbit = apps[0].rowId, quill = apps[1].rowId
 
     private static func app(_ name: String, _ helper: String? = nil) -> String {
         "/Applications/\(name).app/Contents/MacOS/\(helper ?? name)"
@@ -57,25 +70,25 @@ enum Fixture {
         Proc(pid: 160, parent: 1, name: "WindowServer", user: "_windowserver", path: "/System/Library/WindowServer"),
         Proc(pid: 212, parent: 1, name: "indexerd", user: "root", path: "/usr/libexec/indexerd"),
         Proc(pid: 940, parent: 1, name: "syncd", cpu: 1.2, path: "/usr/libexec/syncd", threads: 4,
-             megabytes: 22, superShare: 0, qos: .background, nice: 5),
+             megabytes: 22, superShare: 0, qos: .background, nice: 5, network: 310),
         Proc(pid: 2101, parent: 1, name: "Orbit", cpu: 14, path: app("Orbit"), threads: 42,
-             megabytes: 612, superShare: 0.7, qos: .userInteractive),
+             megabytes: 612, superShare: 0.7, qos: .userInteractive, app: 50, network: 42),
         Proc(pid: 2138, parent: 2101, name: "Orbit Helper (GPU)", cpu: 9, path: app("Orbit", "Orbit Helper"),
-             threads: 18, megabytes: 240, superShare: 0.8, qos: .userInteractive),
+             threads: 18, megabytes: 240, superShare: 0.8, qos: .userInteractive, app: 50, gpu: 17),
         Proc(pid: renderer, parent: 2101, name: "Orbit Helper (Renderer)", cpu: 46, path: app("Orbit", "Orbit Helper"),
-             threads: 24, megabytes: 918, superShare: 0.9, qos: .userInitiated),
+             threads: 24, megabytes: 918, superShare: 0.9, qos: .userInitiated, app: 50),
         Proc(pid: 2155, parent: 2101, name: "Orbit Helper (Renderer)", cpu: 0, path: app("Orbit", "Orbit Helper"),
-             threads: 16, megabytes: 130, qos: .utility),
+             threads: 16, megabytes: 130, qos: .utility, app: 50),
         Proc(pid: 3010, parent: 1, name: "Quill", cpu: 6, path: app("Quill"), threads: 31,
-             megabytes: 488, superShare: 0.6, qos: .userInteractive),
-        Proc(pid: 3200, parent: 3010, name: "shell", cpu: 0, path: "/bin/shell", threads: 1, megabytes: 6),
+             megabytes: 488, superShare: 0.6, qos: .userInteractive, app: 60, gpu: 2.5),
+        Proc(pid: 3200, parent: 3010, name: "shell", cpu: 0, path: "/bin/shell", threads: 1, megabytes: 6, app: 60),
         Proc(pid: 3305, parent: 3200, name: "build", cpu: 3, path: "/usr/local/bin/build", threads: 12,
-             megabytes: 74, qos: .default, age: 200),
+             megabytes: 74, qos: .default, age: 200, app: 60, script: "build.py"),
         Proc(pid: compiler, parent: 3305, name: "compiler", cpu: 310, path: "/usr/local/bin/compiler",
-             threads: 16, megabytes: 1_420, superShare: 0.62, qos: .default, age: 180),
+             threads: 16, megabytes: 1_420, superShare: 0.62, qos: .default, age: 180, app: 60),
         Proc(pid: 3490, parent: 3200, name: "paused-job", cpu: 0, path: "/usr/local/bin/paused-job",
-             threads: 1, megabytes: 12, status: .stopped),
-        Proc(pid: 3502, parent: 3305, name: "leftover", cpu: 0, threads: 0, megabytes: 0, status: .zombie),
+             threads: 1, megabytes: 12, status: .stopped, app: 60),
+        Proc(pid: 3502, parent: 3305, name: "leftover", cpu: 0, threads: 0, megabytes: 0, status: .zombie, app: 60),
     ]
 
     /// Smooth, repeatable movement around an average.
@@ -96,11 +109,14 @@ enum Fixture {
         let idle = p.cpu == 0
         return ProcessRow(
             pid: p.pid, ppid: p.parent, name: p.name, uid: own ? 501 : 0, user: p.user,
-            startTimeMs: own ? start : nil, path: p.path, status: own ? p.status : nil,
+            startTimeMs: own ? start : nil, path: p.path, appId: p.app, script: p.script, status: own ? p.status : nil,
             threads: own ? p.threads : nil, cpuPct: cpu, cpuAvgPct: average,
             topTierCpuPct: cpu.map { $0 * p.superShare }, cpuTimeNs: cpuNs,
             topTierTimeNs: cpuNs.map { UInt64(Double($0) * p.superShare) }, qos: own ? p.qos : nil,
-            footprintBytes: own ? p.megabytes << 20 : nil,
+            footprintBytes: own ? p.megabytes << 20 : nil, neuralBytes: own ? (p.gpu > 10 ? 38 << 20 : 0) : nil,
+            // GPU use shows for everyone's processes, network only for your own.
+            gpuPct: p.pid == windowServer ? 4.2 : wave(p.gpu, second, Int(p.pid)),
+            netInPerS: own ? wave(p.network * 1024, second, 1) : nil, netOutPerS: own ? p.network * 102 : nil,
             diskRead: own ? p.megabytes << 21 : nil, diskWritten: own ? p.megabytes << 19 : nil,
             diskReadPerS: own ? (idle ? 0 : Double(p.megabytes) * 1500) : nil,
             diskWrittenPerS: own ? (idle ? 0 : Double(p.megabytes) * 400) : nil,
@@ -118,7 +134,7 @@ enum Fixture {
         guard second >= 40, second % 40 < 5 else { return nil }
         return row(Proc(
             pid: 4000 + Int32(run), parent: 3305, name: "linter", cpu: 70,
-            path: "/usr/local/bin/linter", threads: 2, megabytes: 34, age: 0
+            path: "/usr/local/bin/linter", threads: 2, megabytes: 34, age: 0, app: 60
         ), second: second)
     }
 
@@ -187,7 +203,7 @@ enum Fixture {
                 ramTotal: 48 << 30, ramUsed: 31 << 30, swapTotal: 4 << 30, swapUsed: 1 << 30,
                 pressurePct: UInt8(wave(38, second, 6))
             ) : nil,
-            processes: rows, cpuUserPct: total * 0.8, cpuSystemPct: total * 0.2, cpuTotalPct: total,
+            apps: apps, processes: rows, cpuUserPct: total * 0.8, cpuSystemPct: total * 0.2, cpuTotalPct: total,
             processCount: UInt32(rows.count), threadCount: 214,
             restrictedCount: UInt32(rows.count(where: \.restricted)),
             loadAvg: LoadAverage(one: 4.21, five: 3.87, fifteen: 3.02),
@@ -199,18 +215,19 @@ enum Fixture {
     /// process has just started and another has just exited.
     @MainActor static func model(
         inspecting pid: Int32? = nil, pinned: Set<String> = ["Orbit Helper (Renderer)"],
-        layout: ProcessLayout = .tree, power: Power = .measured, exits: Set<Int32> = []
+        layout: ProcessLayout = .tree, power: Power = .measured, exits: Set<Int32> = [], closed: Set<Int32> = []
     ) -> MetronModel {
         let model = MetronModel(thermal: .nominal)
         model.highlightChanges = true
         model.alertRules = []
         model.query = ProcessQuery(scope: .all, layout: layout, filter: "", sort: .cpuAvg, ascending: false, pinned: pinned)
         model.apply(topology: topology)
+        model.collapsed = closed
 
         let old = Proc(pid: 3400, parent: 3305, name: "packager", cpu: 88, path: "/usr/local/bin/packager",
-                       threads: 6, megabytes: 210, age: 60)
+                       threads: 6, megabytes: 210, age: 60, app: 60)
         var new = row(Proc(pid: 3611, parent: 3305, name: "linker", cpu: 96, path: "/usr/local/bin/linker",
-                           threads: 4, megabytes: 540, superShare: 0.95), second: ticks - 1)
+                           threads: 4, megabytes: 540, superShare: 0.95, app: 60), second: ticks - 1)
         new.startTimeMs = nowMs - 400
         new.cpuTimeNs = 380_000_000
         new.topTierTimeNs = 361_000_000

@@ -43,6 +43,11 @@ private final class RetinaWindow: NSWindow {
             .frame(width: width, height: height)
             .background(Color(nsColor: .windowBackgroundColor))
     )
+    return picture(of: host, size: size, look: look)
+}
+
+/// The same for a view that isn't SwiftUI's.
+@MainActor func picture(of host: NSView, size: NSSize, look: Look) -> NSImage {
     host.frame = NSRect(origin: .zero, size: size)
     let window = RetinaWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
@@ -58,7 +63,7 @@ private final class RetinaWindow: NSWindow {
     }
 
     let rep = NSBitmapImageRep(
-        bitmapDataPlanes: nil, pixelsWide: Int(width * 2), pixelsHigh: Int(height * 2),
+        bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
     )!.retagging(with: .sRGB)!
@@ -85,6 +90,18 @@ private final class RetinaWindow: NSWindow {
 ) {
     assertSnapshot(
         of: render(view, width: width, height: height, look: look),
+        as: .image(precision: 1, perceptualPrecision: 0.98),
+        named: look.rawValue,
+        fileID: fileID, file: file, testName: name, line: line, column: column
+    )
+}
+
+@MainActor func expectPicture(
+    of view: NSView, _ name: String, _ look: Look,
+    fileID: StaticString = #fileID, file: StaticString = #filePath, line: UInt = #line, column: UInt = #column
+) {
+    assertSnapshot(
+        of: picture(of: view, size: view.frame.size, look: look),
         as: .image(precision: 1, perceptualPrecision: 0.98),
         named: look.rawValue,
         fileID: fileID, file: file, testName: name, line: line, column: column

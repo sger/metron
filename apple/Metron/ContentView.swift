@@ -16,6 +16,7 @@ struct ContentView: View {
     @State private var inspectorDismissed = false
     /// Opened by a selection (not by the user), so it closes with it too.
     @State private var inspectorAutoOpened = false
+    @FocusState private var searching: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -51,10 +52,17 @@ struct ContentView: View {
             ToolbarItem {
                 Picker("Layout", selection: $model.query.layout) {
                     Label("Tree", systemImage: "list.bullet.indent").tag(ProcessLayout.tree)
+                    Label("Apps", systemImage: "square.grid.2x2").tag(ProcessLayout.apps)
                     Label("Flat", systemImage: "list.bullet").tag(ProcessLayout.flat)
                 }
                 .pickerStyle(.segmented)
-                .help("Show processes as a parent/child tree or a flat list")
+                .help("Show processes as a parent/child tree, one row per app, or a flat list")
+            }
+            ToolbarItem {
+                Toggle(isOn: $model.holdsOrder) {
+                    Label("Hold Order", systemImage: model.holdsOrder ? "lock.fill" : "lock.open")
+                }
+                .help("Keep rows where they are while their figures go on (Space)")
             }
             ToolbarItem {
                 RecordButton(model: model)
@@ -96,7 +104,9 @@ struct ContentView: View {
                 .help("Show or hide the inspector (⌘I)")
             }
         }
-        .searchable(text: $model.query.filter, placement: .toolbar, prompt: "Name, user or PID")
+        .searchable(text: $model.query.filter, placement: .toolbar, prompt: "Name, app or cpu:>50")
+        .searchFocused($searching)
+        .focusedSceneValue(\.searchField, $searching)
         .onChange(of: model.selectedPid) { _, pid in
             if pid == nil {
                 if inspectorAutoOpened {
@@ -209,14 +219,13 @@ private struct ProcessSection: View {
             arrangement: model.arrangement,
             version: model.arrangementVersion,
             layout: model.query.layout,
-            filtering: !model.query.filter.trimmingCharacters(in: .whitespaces).isEmpty,
             sort: model.query.sort,
             ascending: model.query.ascending,
             selectedPid: model.selectedPid,
             topTier: model.topology?.splitTierName,
             highlights: model.highlightChanges,
             fresh: model.freshPids,
-            history: { model.processHistory.points(for: ProcessKey($0)) },
+            history: { model.processHistory.points(for: $0.map(ProcessKey.init)) },
             canSplitByTier: model.topology.map { $0.splitTierName != nil } ?? true,
             onSort: { column, ascending in
                 model.query.sort = column
@@ -224,7 +233,12 @@ private struct ProcessSection: View {
             },
             onSelect: { model.selectedPid = $0 },
             onTogglePin: { model.togglePin($0) },
-            onActivate: activate
+            onActivate: activate,
+            collapsed: model.collapsed,
+            onCollapse: { model.collapsed = $0 },
+            onColumns: { model.shownColumns = $0 },
+            onHold: { model.holdsOrder.toggle() },
+            onQuit: { model.quit($0, force: $1) }
         )
     }
 }
@@ -250,10 +264,16 @@ private struct StatusSection: View {
             showTiers: !showGraph,
             own: model.arrangement.rows[ProcessInfo.processInfo.processIdentifier],
             shown: model.snapshot == nil ? nil : model.arrangement.matchedCount,
+            matched: model.arrangement.matched,
             thermal: model.thermalState,
             recording: model.recording,
             recordingError: model.recordingError,
             error: model.error
         )
     }
+}
+
+extension FocusedValues {
+    /// Whether the main window's search field has the cursor.
+    @Entry var searchField: FocusState<Bool>.Binding?
 }

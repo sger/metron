@@ -28,7 +28,7 @@ struct EventLogView: View {
                     EventRow(event: entry.event)
                         .contentShape(.rect)
                         .onTapGesture {
-                            if let pid = entry.event.pid, entry.event.kind != .exited { select(pid) }
+                            if let pid = entry.event.pid, entry.event.kind != .exited, entry.event.kind != .quit { select(pid) }
                         }
                 }
                 .listStyle(.plain)
@@ -69,6 +69,7 @@ private struct EventRow: View {
         case .frontmost: "macwindow"
         case .recording: "record.circle"
         case .alert: "bell.fill"
+        case .quit: "xmark.octagon"
         }
     }
 
@@ -81,6 +82,7 @@ private struct EventRow: View {
         case .frontmost: .blue
         case .recording: .red
         case .alert: .red
+        case .quit: .secondary
         }
     }
 }

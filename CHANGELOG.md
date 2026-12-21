@@ -17,6 +17,11 @@ What happened while you weren't looking: Metron can now record in the background
 - New processes are highlighted green and exited ones red for a moment (View menu), and a column draws each process's last 60 seconds of CPU.
 - The status bar shows Metron's own CPU and memory use, and the About panel says what Metron never does.
 - Network and disk traffic, drive health, battery, and GPU and network use per process, in `metron top --json`, `metron serve`, CSV recordings and the background history. Also which app a process belongs to, the script an interpreter runs, and Neural Engine memory. The battery figures haven't been tested on a real battery yet.
+- The process list can group processes by app, with totals per app. A closed row of the tree adds up everything below it, marked Σ. Processes of an interpreter show their script, for example `python3 · train.py`.
+- New columns: GPU %, network and Neural Engine memory. Right-click the header to choose a set: Essential, CPU, Memory & Disk or Everything.
+- Search by app, script, path and user, and by figures such as `cpu:>50` or `mem:>1g`. The status bar adds up what was found. ⌘F works.
+- Hold Order (Space): the rows stay where they are while their numbers keep changing.
+- Quit and Force Quit for your own processes, always with a confirmation. It is the only thing Metron changes, and only the app can do it.
 - Homebrew: `brew install --cask sger/metron/metron` for the app and `brew install sger/metron/metron-cli` for the command line tool.
 - [Why Metron's CPU % differs from Activity Monitor's](docs/cpu-percent.md).
 
@@ -26,7 +31,7 @@ What happened while you weren't looking: Metron can now record in the background
 - The process list costs much less on a busy Mac: with the same data, a tick takes 51 % fewer instructions when showing active processes and 87 % fewer when showing all of them. Rows are put in order every two seconds; their numbers still change every second.
 - "Active" now means at least 0.1 % of a core over the last 60 seconds, or 1 % right now. Idle helpers that wake up for a moment no longer flick in and out of the list.
 - Alerts list processes with equal CPU by name, and an alert's hold time restarts when the clock is set back.
-
+- A new installation starts with fewer columns. Columns you already chose stay.
 - Each process is read with fewer system calls, which pays for the new figures.
 
 ### Fixed

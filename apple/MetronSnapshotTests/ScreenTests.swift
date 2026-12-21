@@ -70,10 +70,11 @@ import Testing
     private func grid(_ model: MetronModel) -> some View {
         ProcessGridView(
             arrangement: model.arrangement, version: model.arrangementVersion, layout: model.query.layout,
-            filtering: false, sort: model.query.sort, ascending: model.query.ascending,
+            sort: model.query.sort, ascending: model.query.ascending,
             selectedPid: model.selectedPid, topTier: "Super", highlights: true, fresh: model.freshPids,
-            history: { model.processHistory.points(for: ProcessKey($0)) }, canSplitByTier: true,
-            onSort: { _, _ in }, onSelect: { _ in }, onTogglePin: { _ in }, onActivate: { _ in }
+            history: { model.processHistory.points(for: $0.map(ProcessKey.init)) }, canSplitByTier: true,
+            onSort: { _, _ in }, onSelect: { _ in }, onTogglePin: { _ in }, onActivate: { _ in },
+            collapsed: model.collapsed
         )
     }
 
@@ -84,6 +85,18 @@ import Testing
     /// New, exited, pinned, restricted, stopped and zombie rows.
     @Test(arguments: Look.allCases) func gridFlat(_ look: Look) {
         expectPicture(grid(Fixture.model(layout: .flat)), "grid-flat", look, width: 1520, height: 340)
+    }
+
+    /// Totals per app; the selected process's app is open.
+    @Test(arguments: Look.allCases) func gridApps(_ look: Look) {
+        let model = Fixture.model(inspecting: Fixture.renderer, pinned: [], layout: .apps)
+        expectPicture(grid(model), "grid-apps", look, width: 1000, height: 220)
+    }
+
+    /// A closed parent shows the totals of what is below it.
+    @Test func gridClosed() {
+        let model = Fixture.model(pinned: [], closed: [3305])
+        expectPicture(grid(model), "grid-closed", .light, width: 1000, height: 340)
     }
 
     /// Name shrank with the window, and the narrow column was saved.
@@ -134,6 +147,11 @@ import Testing
         expectPicture(InspectorView(model: model), "inspector-exited", look, width: 320, height: 860)
     }
 
+    @Test func inspectorOfAnApp() {
+        let model = Fixture.model(inspecting: Fixture.quill, pinned: [], layout: .apps)
+        expectPicture(InspectorView(model: model), "inspector-app", .light, width: 320, height: 860)
+    }
+
     @Test func inspectorRestricted() {
         let model = Fixture.model(inspecting: Fixture.windowServer, pinned: [])
         expectPicture(InspectorView(model: model), "inspector-restricted", .light, width: 320, height: 860)
@@ -163,6 +181,26 @@ import Testing
 
     @Test func statusBarWithoutPower() {
         expectPicture(statusBar(power: .unavailable), "status-bar-power-unavailable", .light, width: 1280, height: 28)
+    }
+
+    @Test func statusBarWhileSearching() {
+        let model = Fixture.model()
+        model.query.filter = "app:quill cpu:>1"
+        let bar = StatusBarView(
+            snapshot: model.snapshot, showTiers: false, own: nil, shown: model.arrangement.matchedCount,
+            matched: model.arrangement.matched, thermal: .nominal, recording: nil, recordingError: nil, error: nil
+        )
+        expectPicture(bar, "status-bar-search", .light, width: 1280, height: 28)
+    }
+
+    // MARK: Quit
+
+    @Test(arguments: [(false, "quit"), (true, "force-quit")]) func quitting(_ force: Bool, _ name: String) {
+        let target = ProcessActions.Target(pid: 2101, startTimeMs: 1, name: "Orbit", isApp: true, others: 3)
+        let alert = ProcessActions.confirmation(target, force: force)
+        alert.icon = NSImage(size: NSSize(width: 64, height: 64)) // there is no app here
+        alert.layout()
+        expectPicture(of: alert.window.contentView!, "confirm-" + name, .light)
     }
 
     // MARK: Events, Insights, Settings

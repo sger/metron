@@ -14,8 +14,6 @@ struct ProcessGridView: NSViewRepresentable {
     let arrangement: ProcessArrangement
     let version: Int
     let layout: ProcessLayout
-    /// While filtering, every match is revealed, even under collapsed rows.
-    let filtering: Bool
     let sort: ProcessColumn
     let ascending: Bool
     /// The model's selection; set from outside (the inspector's parent
@@ -28,7 +26,7 @@ struct ProcessGridView: NSViewRepresentable {
     /// Pids to tint as new.
     let fresh: Set<Int32>
     /// A process's CPU over the last 60 s, for the sparkline column.
-    let history: (ProcessRow) -> [ProcessPoint]
+    let history: ([ProcessRow]) -> [ProcessPoint]
     /// False on Macs without exactly two tiers, where the column is hidden.
     let canSplitByTier: Bool
     let onSort: (ProcessColumn, Bool) -> Void
@@ -37,6 +35,16 @@ struct ProcessGridView: NSViewRepresentable {
     let onTogglePin: (String) -> Void
     /// Double-click on a row.
     let onActivate: (Int32) -> Void
+    /// Rows of the tree that are closed when the list appears. After that
+    /// the list says which ones are.
+    var collapsed: Set<Int32> = []
+    var onCollapse: (Set<Int32>) -> Void = { _ in }
+    /// The columns that are visible now.
+    var onColumns: (Set<ProcessColumn>) -> Void = { _ in }
+    /// Space: hold the order, or let go of it.
+    var onHold: () -> Void = {}
+    /// Quit or force quit, after asking.
+    var onQuit: (Int32, _ force: Bool) -> Void = { _, _ in }
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -69,7 +77,19 @@ struct ProcessGridView: NSViewRepresentable {
         private var shownVersion = -1
         private var shownLayout: ProcessLayout?
         private var items: [Int32: PidItem] = [:]
-        private var collapsed: Set<Int32> = []
+        /// Rows of the tree the user closed.
+        private var collapsed: Set<Int32> = [] {
+            didSet {
+                guard collapsed != oldValue else { return }
+                // After the outline view has finished closing the row.
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    parent?.onCollapse(collapsed)
+                }
+            }
+        }
+        /// Apps the user opened; they start closed.
+        private var opened: Set<Int32> = []
         private var selectedPid: Int32?
         private var shownTopTier: String?
         private var widths = ColumnWidths(
@@ -86,7 +106,9 @@ struct ProcessGridView: NSViewRepresentable {
         // MARK: Setup
 
         func makeScrollView() -> NSScrollView {
-            let outline = NSOutlineView()
+            collapsed = parent?.collapsed ?? []
+            let outline = GridOutlineView()
+            outline.onSpace = { [weak self] in self?.parent?.onHold() }
             outline.style = .fullWidth
             outline.usesAlternatingRowBackgroundColors = true
             outline.rowHeight = 18
@@ -120,12 +142,9 @@ struct ProcessGridView: NSViewRepresentable {
             outline.delegate = self
             outline.target = self
             outline.doubleAction = #selector(activateRow(_:))
-            // Restores order and hidden columns from the last launch; its
-            // widths are replaced by `fitColumns`.
-            // v3: the tier and QoS columns; an older layout doesn't place them.
-            outline.autosaveName = "ProcessGrid.v3"
-            outline.autosaveTableColumns = true
+            restoreColumns(outline)
             showTopTier(outline)
+            reportColumns()
 
             if let parent {
                 isUpdating = true
@@ -144,6 +163,53 @@ struct ProcessGridView: NSViewRepresentable {
                 self, selector: #selector(fitColumns), name: NSView.frameDidChangeNotification, object: scroll.contentView
             )
             return scroll
+        }
+
+        /// v3: the tier and QoS columns; an older layout doesn't place them.
+        private static let autosaveName = "ProcessGrid.v3"
+        private static let knownKey = "ProcessGrid.knownColumns"
+        /// Columns that joined after v3's layouts were first saved.
+        private static let laterColumns: [ProcessColumn] = [.gpu, .neural, .network]
+
+        /// Order and hidden columns from the last launch (widths are replaced
+        /// by `fitColumns`), or the essential ones the first time. A saved
+        /// layout stays as it is: columns it doesn't know start hidden.
+        private func restoreColumns(_ outline: NSOutlineView) {
+            let defaults = UserDefaults.standard
+            let isSaved = defaults.object(forKey: "NSTableView Columns v3 \(Self.autosaveName)") != nil
+            let known = Set((defaults.stringArray(forKey: Self.knownKey) ?? []).compactMap(ProcessColumn.init))
+            let new = Self.laterColumns.filter { !known.contains($0) }
+            if !isSaved { show(.essential, in: outline) }
+            outline.autosaveName = Self.autosaveName
+            outline.autosaveTableColumns = true
+            if isSaved {
+                for column in new { tableColumn(column, in: outline)?.isHidden = true }
+            }
+            defaults.set(ProcessColumn.allCases.map(\.rawValue), forKey: Self.knownKey)
+        }
+
+        private func tableColumn(_ column: ProcessColumn, in outline: NSOutlineView) -> NSTableColumn? {
+            outline.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(column.rawValue))
+        }
+
+        private func show(_ preset: ColumnPreset, in outline: NSOutlineView) {
+            for column in ProcessColumn.allCases {
+                let isShown = preset.columns.contains(column)
+                    && (column != .topTier || parent?.canSplitByTier != false)
+                tableColumn(column, in: outline)?.isHidden = !isShown
+            }
+        }
+
+        private func visibleColumns(_ outline: NSOutlineView) -> Set<ProcessColumn> {
+            Set(outline.tableColumns.lazy.filter { !$0.isHidden }
+                .compactMap { ProcessColumn(rawValue: $0.identifier.rawValue) })
+        }
+
+        private func reportColumns() {
+            Task { @MainActor [weak self] in
+                guard let self, let outline else { return }
+                parent?.onColumns(visibleColumns(outline))
+            }
         }
 
         private static let widthsKey = "ProcessGrid.widths"
@@ -189,14 +255,14 @@ struct ProcessGridView: NSViewRepresentable {
             switch column {
             case .name: 240
             case .user: 110
-            case .cpuTime, .diskIO: 84
-            case .footprint: 80
+            case .cpuTime, .diskIO, .network: 84
+            case .footprint, .neural: 80
             case .energy: 72
             case .qos: 78
             case .topTier: 72
             case .history: 90
             case .cpuAvg: 78 // the title and the sort arrow
-            case .pid, .status, .threads, .cpu, .wakeups, .demoted: 64
+            case .pid, .status, .threads, .cpu, .gpu, .wakeups, .demoted: 64
             case .nice: 44
             }
         }
@@ -270,7 +336,7 @@ struct ProcessGridView: NSViewRepresentable {
                         apply(changes, to: outline)
                     }
                 }
-                expand(outline, revealAll: parent.filtering)
+                expand(outline)
                 restoreSelection(outline)
                 // Moved rows keep their cells, so every visible cell gets
                 // this tick's numbers.
@@ -315,7 +381,9 @@ struct ProcessGridView: NSViewRepresentable {
             }
             outline.endUpdates()
             items = items.filter { arrangement.rows[$0.key] != nil }
-            collapsed.formIntersection(arrangement.rows.keys)
+            let live = collapsed.intersection(arrangement.rows.keys)
+            if live != collapsed { collapsed = live }
+            opened.formIntersection(arrangement.rows.keys)
         }
 
         /// Shown items that aren't expanded, leaves included. Their children
@@ -334,13 +402,26 @@ struct ProcessGridView: NSViewRepresentable {
             return result
         }
 
-        /// Expands every parent the user hasn't collapsed (all of them while
-        /// filtering). New items arrive collapsed.
-        private func expand(_ outline: NSOutlineView, revealAll: Bool) {
+        /// Parents are open unless the user closed them, apps closed unless
+        /// the user opened them. While filtering everything is open, except
+        /// an app that matches as a whole.
+        private func isOpen(_ pid: Int32) -> Bool {
+            if let group = arrangement.groups[pid] {
+                return opened.contains(pid) || (arrangement.isFiltered && !group.isWhole)
+            }
+            return arrangement.isFiltered || !collapsed.contains(pid)
+        }
+
+        /// Opens and closes rows as `isOpen` says. New items arrive closed.
+        private func expand(_ outline: NSOutlineView) {
             func visit(_ pid: Int32) {
                 let children = arrangement.children(of: pid)
-                guard !children.isEmpty, revealAll || !collapsed.contains(pid) else { return }
+                guard !children.isEmpty else { return }
                 let item = item(pid)
+                guard isOpen(pid) else {
+                    if outline.isItemExpanded(item) { outline.collapseItem(item) }
+                    return
+                }
                 if !outline.isItemExpanded(item) { outline.expandItem(item) }
                 children.forEach(visit)
             }
@@ -373,7 +454,7 @@ struct ProcessGridView: NSViewRepresentable {
                 cur = parentOf[c]
             }
             for a in ancestors.reversed() {
-                collapsed.remove(a)
+                if a < 0 { opened.insert(a) } else { collapsed.remove(a) }
                 outline.expandItem(item(a))
             }
             let row = outline.row(forItem: item(pid))
@@ -424,21 +505,38 @@ struct ProcessGridView: NSViewRepresentable {
         }
 
         private func configure(_ cell: ProcessCell, _ column: ProcessColumn, _ pid: Int32) {
-            guard let row = arrangement.rows[pid] else { return }
+            guard let row = arrangement.shown(pid) else { return }
             let exited = arrangement.exited.contains(pid)
             let dimmed = row.restricted || exited || arrangement.context.contains(pid)
             cell.show(
-                exited && column == .status ? "Exited" : ProcessFormat.text(column, row),
+                exited && column == .status ? "Exited" : text(column, row),
                 alignment: column.isNumeric ? .right : .left,
                 dimmed: dimmed,
-                tooltip: column == .name ? nameTooltip(row) : ProcessFormat.tooltip(column, row),
+                tooltip: tooltip(column, row),
                 pinned: column == .name && arrangement.pinned.contains(pid),
                 icon: column == .name ? ProcessIcons.icon(forPath: row.path) : nil
             )
         }
 
+        private func text(_ column: ProcessColumn, _ row: ProcessRow) -> String {
+            switch column {
+            case .name: arrangement.title(of: row.pid)
+            // An app has no pid, and no single value for these.
+            case .pid where row.pid < 0, .qos where row.pid < 0, .nice where row.pid < 0, .demoted where row.pid < 0: ""
+            default: ProcessFormat.text(column, row)
+            }
+        }
+
+        private func tooltip(_ column: ProcessColumn, _ row: ProcessRow) -> String? {
+            switch column {
+            case .name: nameTooltip(row)
+            case .footprint, .cpu: arrangement.totalsNote(for: row.pid)
+            default: ProcessFormat.tooltip(column, row)
+            }
+        }
+
         private func configure(_ cell: SparklineCell, _ pid: Int32) {
-            cell.show(arrangement.rows[pid].flatMap { parent?.history($0) } ?? [])
+            cell.show(parent?.history(arrangement.processes(in: pid)) ?? [])
         }
 
         /// Green for a process that just started, red for one that just exited.
@@ -448,9 +546,10 @@ struct ProcessGridView: NSViewRepresentable {
             return parent.fresh.contains(pid) ? .systemGreen : nil
         }
 
-        /// The path, then why the row is restricted, if it is.
+        /// The path, what is added up, and why the row is restricted, if it is.
         private func nameTooltip(_ row: ProcessRow) -> String? {
-            let parts = [row.path, ProcessFormat.tooltip(.name, row)].compactMap(\.self)
+            let restricted = row.pid < 0 ? nil : ProcessFormat.tooltip(.name, row)
+            let parts = [row.path, arrangement.totalsNote(for: row.pid), restricted].compactMap(\.self)
             return parts.isEmpty ? nil : parts.joined(separator: "\n")
         }
 
@@ -518,15 +617,15 @@ struct ProcessGridView: NSViewRepresentable {
 
         func outlineViewItemDidExpand(_ notification: Notification) {
             guard !isUpdating, let item = notification.userInfo?["NSObject"] as? PidItem else { return }
-            collapsed.remove(item.pid)
+            if item.pid < 0 { opened.insert(item.pid) } else { collapsed.remove(item.pid) }
         }
 
         func outlineViewItemDidCollapse(_ notification: Notification) {
             guard !isUpdating, let item = notification.userInfo?["NSObject"] as? PidItem else { return }
-            collapsed.insert(item.pid)
+            if item.pid < 0 { opened.remove(item.pid) } else { collapsed.insert(item.pid) }
         }
 
-        // MARK: Row menu (pin, inspect, reveal, copy)
+        // MARK: Row menu (pin, inspect, reveal, copy, quit)
 
         private func rowMenu() -> NSMenu {
             let menu = NSMenu()
@@ -549,11 +648,36 @@ struct ProcessGridView: NSViewRepresentable {
             add("Reveal in Finder", #selector(reveal(_:)), row.path, to: menu)
             let copy = NSMenu()
             add("Name", #selector(copyText(_:)), row.name, to: copy)
-            add("PID", #selector(copyText(_:)), String(pid), to: copy)
+            if pid > 0 { add("PID", #selector(copyText(_:)), String(pid), to: copy) }
             add("Path", #selector(copyText(_:)), row.path, to: copy)
             let copyItem = NSMenuItem(title: "Copy", action: nil, keyEquivalent: "")
             copyItem.submenu = copy
             menu.addItem(copyItem)
+            menu.addItem(.separator())
+            let target = ProcessActions.target(pid, in: arrangement)
+            for force in [false, true] {
+                let item = NSMenuItem(
+                    title: force ? "Force Quit…" : "Quit…",
+                    action: force ? #selector(forceQuit(_:)) : #selector(quit(_:)), keyEquivalent: ""
+                )
+                item.target = self
+                item.representedObject = NSNumber(value: pid)
+                if case .failure(let refusal) = target {
+                    item.action = nil
+                    item.toolTip = refusal.reason
+                }
+                menu.addItem(item)
+            }
+        }
+
+        @objc private func quit(_ sender: NSMenuItem) {
+            guard let pid = (sender.representedObject as? NSNumber)?.int32Value else { return }
+            parent?.onQuit(pid, false)
+        }
+
+        @objc private func forceQuit(_ sender: NSMenuItem) {
+            guard let pid = (sender.representedObject as? NSNumber)?.int32Value else { return }
+            parent?.onQuit(pid, true)
         }
 
         @objc private func togglePin(_ sender: NSMenuItem) {
@@ -582,6 +706,13 @@ struct ProcessGridView: NSViewRepresentable {
         private func headerMenu() -> NSMenu {
             let menu = NSMenu()
             menu.delegate = self
+            for preset in ColumnPreset.allCases {
+                let item = NSMenuItem(title: preset.title, action: #selector(showPreset(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = preset
+                menu.addItem(item)
+            }
+            menu.addItem(.separator())
             for column in ProcessColumn.allCases where column != .name {
                 let item = NSMenuItem(title: column.title, action: #selector(toggleColumn(_:)), keyEquivalent: "")
                 item.target = self
@@ -602,7 +733,11 @@ struct ProcessGridView: NSViewRepresentable {
                 fillRowMenu(menu, pid, row)
                 return
             }
+            let visible = outline.map(visibleColumns)
             for item in menu.items {
+                if let preset = item.representedObject as? ColumnPreset {
+                    item.state = preset.columns == visible ? .on : .off
+                }
                 guard let raw = item.representedObject as? String else { continue }
                 let hidden = outline?.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(raw))?.isHidden ?? true
                 item.state = hidden ? .off : .on
@@ -617,6 +752,28 @@ struct ProcessGridView: NSViewRepresentable {
             else { return }
             column.isHidden.toggle()
             fitColumns()
+            reportColumns()
+        }
+
+        @objc private func showPreset(_ sender: NSMenuItem) {
+            guard let outline, let preset = sender.representedObject as? ColumnPreset else { return }
+            show(preset, in: outline)
+            fitColumns()
+            reportColumns()
+        }
+    }
+}
+
+/// Space holds the order; without this it would only beep.
+private final class GridOutlineView: NSOutlineView {
+    var onSpace: () -> Void = {}
+
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.charactersIgnoringModifiers == " ", modifiers.isEmpty, !event.isARepeat {
+            onSpace()
+        } else {
+            super.keyDown(with: event)
         }
     }
 }
@@ -809,8 +966,15 @@ enum ProcessIcons {
     }()
 
     static func icon(forPath path: String?) -> NSImage {
-        guard let path, let range = path.range(of: ".app/") else { return generic }
-        let bundle = String(path[..<range.lowerBound]) + ".app"
+        guard let path else { return generic }
+        let bundle: String
+        if let range = path.range(of: ".app/") {
+            bundle = String(path[..<range.lowerBound]) + ".app"
+        } else if path.hasSuffix(".app") {
+            bundle = path
+        } else {
+            return generic
+        }
         if let image = bundles[bundle] { return image }
         let image = NSWorkspace.shared.icon(forFile: bundle)
         image.size = NSSize(width: 16, height: 16)
