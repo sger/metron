@@ -6,10 +6,18 @@ import os
 
 /// UI state. The view layer only reads it; `run()` pulls snapshots from the
 /// sampler actor (pull, not push: nothing calls back across the FFI), once a
-/// second for a window and every two for the menu-bar item alone.
+/// second for a window and every three while nobody can see one.
 @MainActor @Observable
 final class MetronModel {
-    private(set) var snapshot: Snapshot?
+    /// The newest one. Views are told about it only while somebody can see
+    /// them: redrawing what is hidden costs as much as on screen.
+    var snapshot: Snapshot? {
+        _ = drawnTicks
+        return latest
+    }
+    @ObservationIgnored private var latest: Snapshot?
+    /// Goes up when the views should draw the newest figures.
+    private var drawnTicks = 0
     private(set) var topology: Topology?
     private(set) var error: String?
 
@@ -91,8 +99,8 @@ final class MetronModel {
 
     /// The same for every window: the one on sources tries both.
     private var wantedExtras: Extras {
-        if liveWindows.contains(.sources) { return Extras(processGpu: true, processNetwork: true) }
-        return liveWindows.contains(.main) ? extras : .none
+        if visibleWindows.contains(.sources) { return Extras(processGpu: true, processNetwork: true) }
+        return visibleWindows.contains(.main) ? extras : .none
     }
 
     /// The tile whose details are open.
@@ -137,14 +145,20 @@ final class MetronModel {
     private(set) var inspectedQos: [QosTime] = []
 
     /// Five minutes of system figures for the graphs.
-    private(set) var systemHistory = SystemHistory()
+    var systemHistory: SystemHistory {
+        _ = drawnTicks
+        return history
+    }
+    @ObservationIgnored private var history = SystemHistory()
     /// The last 60 s of every process's CPU %. Not observed: it changes
     /// with `snapshot`, which views already observe.
     @ObservationIgnored private(set) var processHistory = ProcessHistory()
 
-    /// Not observed (2,000 entries); `eventCount` changes when it does.
+    /// Not observed (2,000 entries); `eventCount` changes when it does and
+    /// somebody can see it.
     @ObservationIgnored private(set) var eventLog = EventLog()
     private(set) var eventCount = 0
+    @ObservationIgnored private var loggedEvents = 0
 
     private(set) var thermalState: ProcessInfo.ThermalState
     /// The open recording, updated every tick.
@@ -182,6 +196,14 @@ final class MetronModel {
     @ObservationIgnored var menuBar = false {
         didSet { if menuBar != oldValue { updateSampling() } }
     }
+    /// Its panel is open.
+    @ObservationIgnored var panel = false {
+        didSet {
+            guard panel != oldValue else { return }
+            if panel { schedule.hurry() }
+            updateSampling()
+        }
+    }
     /// The last spikes and alerts, for its panel.
     private(set) var activity = MenuBarActivity()
     /// What its icon's colour says.
@@ -194,14 +216,38 @@ final class MetronModel {
 
     /// Windows that show live figures.
     enum LiveWindow { case main, insights, sources }
-    @ObservationIgnored private var liveWindows: Set<LiveWindow> = []
+    @ObservationIgnored private var openWindows: Set<LiveWindow> = []
+    /// Those of which at least a part is on screen.
+    @ObservationIgnored private var seenWindows: Set<LiveWindow> = []
+    private var visibleWindows: Set<LiveWindow> { openWindows.intersection(seenWindows) }
     @ObservationIgnored private var sampling: Task<Void, Never>?
+    @ObservationIgnored private var schedule = TickSchedule(start: .now)
+    /// Waits for the next sample; cancelled when that is due sooner or later.
+    @ObservationIgnored private var nap: Task<Void, Never>?
+
+    /// Whom a tick is for.
+    enum Audience {
+        /// A window that can be seen: everything.
+        case window
+        /// Only windows nobody can see: histories, events and alerts go on,
+        /// but nothing is arranged or drawn.
+        case hiddenWindow
+        /// The menu-bar item or a recording: no histories of processes.
+        case none
+    }
+
+    private var audience: Audience {
+        !visibleWindows.isEmpty ? .window : !openWindows.isEmpty ? .hiddenWindow : .none
+    }
 
     @ObservationIgnored private var sampler: SamplerActor?
     @ObservationIgnored private var recordingFiles: [URL] = []
 
     private var pace: SamplingPace? {
-        SamplingPace(liveWindows: !liveWindows.isEmpty, menuBar: menuBar, recording: isRecording)
+        SamplingPace(
+            visible: !visibleWindows.isEmpty, hidden: !openWindows.isEmpty, panel: panel, menuBar: menuBar,
+            recording: isRecording
+        )
     }
 
     private static let eventLogger = Logger(subsystem: Perf.subsystem, category: "events")
@@ -241,7 +287,7 @@ final class MetronModel {
     }
 
     func opened(_ window: LiveWindow) {
-        if liveWindows.isEmpty {
+        if openWindows.isEmpty {
             // Without a window the grid and the per-process histories stood
             // still. Start them again instead of showing the time between
             // as a burst of new and exited processes.
@@ -249,12 +295,27 @@ final class MetronModel {
             processHistory = ProcessHistory()
             rearrange()
         }
-        liveWindows.insert(window)
+        openWindows.insert(window)
+        updateSampling()
+    }
+
+    /// The window is on screen again, or nobody can see it any more.
+    func seen(_ window: LiveWindow, _ isSeen: Bool) {
+        if isSeen {
+            if visibleWindows.isEmpty {
+                // Started and ended while nobody looked, not just now.
+                linger = RowLinger()
+            }
+            seenWindows.insert(window)
+            schedule.hurry()
+        } else {
+            seenWindows.remove(window)
+        }
         updateSampling()
     }
 
     func closed(_ window: LiveWindow) {
-        liveWindows.remove(window)
+        openWindows.remove(window)
         updateSampling()
     }
 
@@ -271,6 +332,8 @@ final class MetronModel {
                 // window starts it again.
                 if !Task.isCancelled { (sampling, self.sampler) = (nil, nil) }
             }
+        } else {
+            nap?.cancel() // the next sample may be due at another time now
         }
     }
 
@@ -291,23 +354,25 @@ final class MetronModel {
         let frontmost = Task { await watchFrontmostApp() }
         defer { frontmost.cancel() }
 
-        // Tick on a fixed grid so the interval doesn't drift by the time each
-        // sample takes.
         let clock = ContinuousClock()
-        var next = clock.now
+        schedule = TickSchedule(start: clock.now)
         while !Task.isCancelled, let pace {
-            next += .seconds(pace.seconds)
-            do {
-                try await Task.sleep(until: next, clock: clock)
-            } catch {
-                return // cancelled
+            let due = schedule.due(every: pace.seconds)
+            if due > clock.now {
+                let nap = Task { _ = try? await Task.sleep(until: due, clock: clock) }
+                self.nap = nap
+                await withTaskCancellationHandler { await nap.value } onCancel: { nap.cancel() }
+                continue // the pace may have changed meanwhile
             }
+            schedule.ticked(at: clock.now, every: pace.seconds)
             do {
-                let isLive = !liveWindows.isEmpty
+                let isLive = audience == .window
                 let request = SamplerActor.Request(
                     inspecting: isLive ? selectedPid.flatMap { $0 > 0 ? $0 : nil } : nil, alertRules: alertRules,
-                    resetInsights: insightsResetPending, insights: insightsOpen,
-                    extras: wantedExtras
+                    resetInsights: insightsResetPending, insights: insightsOpen && visibleWindows.contains(.insights),
+                    extras: wantedExtras,
+                    // Half the cost of a sample, and the menu-bar item doesn't show it.
+                    power: !openWindows.isEmpty || panel
                 )
                 insightsResetPending = false
                 let tick = try await sampler.tick(request)
@@ -315,8 +380,10 @@ final class MetronModel {
                 if Task.isCancelled { return }
                 apply(
                     tick, inspecting: request.inspecting, thermal: ProcessInfo.processInfo.thermalState,
-                    live: !liveWindows.isEmpty
+                    for: audience
                 )
+                // Power was off until now, and somebody waits for it.
+                if tick.snapshot.powerStatus == .notRead, isLive || panel { schedule.hurry() }
             } catch {
                 self.error = String(describing: error)
             }
@@ -333,29 +400,35 @@ final class MetronModel {
     /// Everything one tick changes. `run()` calls it with live samples and
     /// the snapshot tests with made-up ones, so it reads no clock and no
     /// system state itself. `inspecting` is the process that
-    /// `tick.qosTimes` belongs to. Without a window (`live` false) only the
-    /// figures, events and alerts are kept: no grid, no process histories.
+    /// `tick.qosTimes` belongs to.
     func apply(
-        _ tick: SamplerActor.Tick, inspecting: Int32?, thermal: ProcessInfo.ThermalState, live: Bool = true
+        _ tick: SamplerActor.Tick, inspecting: Int32?, thermal: ProcessInfo.ThermalState, for audience: Audience = .window
     ) {
         let snapshot = tick.snapshot
         PerfStats.shared.record("tick", tick.duration)
-        if self.snapshot == nil {
+        if latest == nil {
             // Once per launch, in every build: shows a release build
             // is sampling (and whether IOReport works) without Debug logging.
-            let power = snapshot.powerUnavailableReason.map { "unavailable (\($0))" } ?? "available"
+            let power = switch snapshot.powerStatus {
+            case .available: "available"
+            case .unavailable(let reason): "unavailable (\(reason))"
+            case .notRead: "not read"
+            }
             Perf.log.notice(
                 "first snapshot: \(snapshot.processes.count) processes, \(snapshot.restrictedCount) restricted, power \(power, privacy: .public)"
             )
         }
-        self.snapshot = snapshot
+        // The first one also gives the closed panel its size.
+        let isDrawn = audience == .window || panel || latest == nil
+        latest = snapshot
         if error != nil { error = nil }
         forgetResumed()
         if hasBattery != (snapshot.battery != nil) { hasBattery = snapshot.battery != nil }
         let cpu = Int(snapshot.cpuTotalPct.rounded())
         if cpu != menuBarCpu { menuBarCpu = cpu }
-        guard live else {
-            record(tick, thermal: thermal, live: false)
+        defer { if isDrawn { drawnTicks &+= 1 } }
+        guard audience == .window else {
+            record(tick, thermal: thermal, for: audience)
             return
         }
         linger.ingest(snapshot)
@@ -363,8 +436,9 @@ final class MetronModel {
         if inspecting == selectedPid, !tick.qosTimes.isEmpty { inspectedQos = tick.qosTimes }
         rearrange(keepsOrder: snapshot.date.timeIntervalSince(orderedAt) < Self.orderEvery)
         let (_, historyDuration) = Perf.timed("history") {
-            record(tick, thermal: thermal, live: true)
+            record(tick, thermal: thermal, for: audience)
         }
+        if eventCount != loggedEvents { eventCount = loggedEvents }
         PerfStats.shared.record("history", historyDuration)
         PerfStats.shared.tickDone(
             processes: snapshot.processes.count,
@@ -373,10 +447,10 @@ final class MetronModel {
     }
 
     /// Histories, events, thermal state, recording and the inspected row.
-    private func record(_ tick: SamplerActor.Tick, thermal: ProcessInfo.ThermalState, live: Bool) {
+    private func record(_ tick: SamplerActor.Tick, thermal: ProcessInfo.ThermalState, for audience: Audience) {
         let (snapshot, recording) = (tick.snapshot, tick.recording)
-        systemHistory.append(snapshot, pinned: query.pinned)
-        if live { processHistory.append(snapshot) }
+        history.append(snapshot, pinned: query.pinned)
+        if audience != .none { processHistory.append(snapshot) }
 
         var events = tick.events
         if thermal != thermalState {
@@ -393,7 +467,10 @@ final class MetronModel {
             ))
             endRecordingSpan()
         }
-        if recording != self.recording { self.recording = recording }
+        // Its rows count up every tick, which only the status bar shows.
+        if recording != self.recording, audience == .window || recording?.active != self.recording?.active {
+            self.recording = recording
+        }
         for alert in tick.alerts {
             events.append(alert.event)
             if alert.notify { Notifier.shared.post(alert.event) }
@@ -401,7 +478,7 @@ final class MetronModel {
         if let insights = tick.insights { show(insights) }
         log(events)
         if activity.note(events) || attention != nil { updateAttention(at: snapshot.date) }
-        if live { updateInspected() }
+        if audience == .window { updateInspected() }
     }
 
     /// The panel opened or closed: whatever happened has been seen.
@@ -426,7 +503,9 @@ final class MetronModel {
     private func log(_ events: [MetronEvent]) {
         guard !events.isEmpty else { return }
         eventLog.append(events)
-        eventCount += events.count
+        loggedEvents += events.count
+        // What the user did without a tick; `apply` tells about the others.
+        if !visibleWindows.isEmpty { eventCount = loggedEvents }
         #if DEBUG
         for e in events {
             let pid = e.pid.map(String.init) ?? "-"

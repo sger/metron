@@ -348,4 +348,6 @@ pub struct RawPowerSample {
 pub enum PowerReading {
     Available(RawPowerSample),
     Unavailable(String),
+    /// Nobody asked for it.
+    NotRead,
 }

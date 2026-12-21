@@ -36,7 +36,7 @@ fn build(f: &Fixture) -> Snapshot {
 fn power(f: &mut Fixture) -> &mut RawPowerSample {
     match &mut f.power {
         PowerReading::Available(p) => p,
-        PowerReading::Unavailable(_) => panic!("fixture has power"),
+        _ => panic!("fixture has power"),
     }
 }
 

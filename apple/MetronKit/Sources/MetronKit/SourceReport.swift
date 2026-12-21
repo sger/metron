@@ -85,6 +85,8 @@ public struct SourceReport: Equatable, Sendable {
     /// IOReport answers for everything below, or for nothing.
     private static func needsIOReport(_ name: String, _ s: Snapshot, _ line: () -> (State, String)) -> Line {
         if let reason = s.powerUnavailableReason { return Line(name: name, state: .fails, detail: reason) }
+        // It was off while only the menu-bar item was there.
+        if s.powerStatus == .notRead { return Line(name: name, state: .waiting, detail: "") }
         let (state, detail) = line()
         return Line(name: name, state: state, detail: detail)
     }
@@ -139,7 +141,7 @@ public struct SourceReport: Equatable, Sendable {
 
     private static func perProcess(_ name: String, _ reading: UsageReading?, works: String) -> Line {
         switch reading?.status {
-        case nil: Line(name: name, state: .waiting, detail: "")
+        case nil, .notRead: Line(name: name, state: .waiting, detail: "")
         case .available: Line(name: name, state: .works, detail: works)
         case .unavailable(let reason): Line(name: name, state: .fails, detail: reason)
         }

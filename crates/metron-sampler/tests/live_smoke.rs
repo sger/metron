@@ -69,6 +69,7 @@ fn real_sampler_returns_data() {
             eprintln!("note: power unavailable: {reason}");
             assert!(snap.power.is_none());
         }
+        SourceStatus::NotRead => panic!("read unless turned off"),
     }
 }
 
@@ -78,6 +79,53 @@ fn sampler_without_power_still_samples() {
     let snap = sampler.tick().expect("tick succeeds");
     assert!(snap.power.is_none());
     assert!(!snap.cores.is_empty());
+}
+
+/// Power that is turned off costs no reading, and what the first one after
+/// that would cover started long before the snapshot did.
+#[test]
+fn power_is_read_only_while_it_is_on() {
+    use metron_sampler::raw::{PowerReading, RawPowerSample};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+    struct Counting(Arc<AtomicU32>, RawPowerSample);
+    impl metron_sampler::PowerSource for Counting {
+        fn read(&mut self) -> PowerReading {
+            self.0.fetch_add(1, Relaxed);
+            PowerReading::Available(self.1.clone())
+        }
+    }
+    let reads = Arc::new(AtomicU32::new(0));
+    let sample: RawPowerSample = serde_json::from_str(
+        r#"{"tiers":[],"cpu_w":1.0,"gpu_w":0.0,"ane_w":0.0,"ram_w":0.0,"chip_w":2.0,"system_w":null,
+            "gpu_freq_mhz":0,"gpu_active_ratio":0.0,"cpu_temp_c":40.0,"gpu_temp_c":null,
+            "ram_total":1,"ram_used":1,"swap_total":0,"swap_used":0,"mem_pressure_pct":null}"#,
+    )
+    .unwrap();
+    let source = Counting(reads.clone(), sample);
+    let mut sampler = Sampler::with_power_source(Box::new(source)).unwrap();
+    let mut tick = |on: bool| {
+        sampler.set_power(on);
+        let s = sampler.tick().unwrap();
+        assert_eq!(s.power.is_some(), s.power_status == SourceStatus::Available);
+        assert_eq!(s.power.is_some(), s.memory.is_some());
+        (s.power_status, reads.load(Relaxed))
+    };
+    assert_eq!(tick(true), (SourceStatus::Available, 1));
+    assert_eq!(tick(false), (SourceStatus::NotRead, 1));
+    assert_eq!(tick(false), (SourceStatus::NotRead, 1));
+    assert_eq!(tick(true), (SourceStatus::NotRead, 2), "thrown away");
+    assert_eq!(tick(true), (SourceStatus::Available, 3));
+}
+
+/// A source that never worked keeps saying why.
+#[test]
+fn missing_power_is_not_the_same_as_unread() {
+    let mut sampler = Sampler::without_power().unwrap();
+    sampler.set_power(false);
+    let s = sampler.tick().unwrap();
+    assert!(matches!(s.power_status, SourceStatus::Unavailable { .. }));
 }
 
 /// The undocumented sources may break with any macOS update. Then they say so.
@@ -95,6 +143,7 @@ fn network_drives_and_usage_per_process() {
             SourceStatus::Unavailable { reason } => {
                 eprintln!("note: {what} per process unavailable: {reason}");
             }
+            SourceStatus::NotRead => panic!("{what} was asked for"),
         }
     }
     let gpu = snap.processes.iter().filter_map(|p| p.gpu_pct);

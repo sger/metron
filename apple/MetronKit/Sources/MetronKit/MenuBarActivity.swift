@@ -46,32 +46,3 @@ public struct MenuBarActivity: Equatable, Sendable {
         lastAlert = nil
     }
 }
-
-/// How often to sample, and for whom.
-public enum SamplingPace: Equatable, Sendable {
-    /// A window shows live figures: everything, once a second.
-    case live
-    /// Only the menu-bar item, or a CSV recording without a window.
-    case background(seconds: Double)
-
-    /// `recording`: a CSV recording runs. It keeps its rate of one row a
-    /// second whatever is open. Nil: nobody is looking, so don't sample.
-    public init?(liveWindows: Bool, menuBar: Bool, recording: Bool) {
-        if liveWindows {
-            self = .live
-        } else if recording {
-            self = .background(seconds: 1)
-        } else if menuBar {
-            self = .background(seconds: 3)
-        } else {
-            return nil
-        }
-    }
-
-    public var seconds: Double {
-        switch self {
-        case .live: 1
-        case .background(let seconds): seconds
-        }
-    }
-}

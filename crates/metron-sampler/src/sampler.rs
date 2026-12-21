@@ -16,6 +16,9 @@ pub struct Sampler {
     collector: sys::Collector,
     prev: RawSample,
     power: Result<Box<dyn PowerSource>, String>,
+    reads_power: bool,
+    /// Power is on again and nothing has been read since.
+    power_is_stale: bool,
     history: CpuHistory,
     power_age: PowerAge,
     gpu: Meter,
@@ -60,6 +63,8 @@ impl Sampler {
             collector,
             prev,
             power,
+            reads_power: true,
+            power_is_stale: false,
             history: CpuHistory::default(),
             power_age: PowerAge::default(),
             gpu: Meter::default(),
@@ -82,13 +87,29 @@ impl Sampler {
         });
     }
 
+    /// Whether to read frequency, residency, power, temperatures, fans and
+    /// memory; on at first. They are half the cost of a tick. The first tick
+    /// after turning them on still has none: its reading would cover all the
+    /// time since they were turned off.
+    pub fn set_power(&mut self, on: bool) {
+        self.power_is_stale |= on && !self.reads_power;
+        self.reads_power = on;
+    }
+
     /// Take a new sample and build a snapshot against the previous one.
     pub fn tick(&mut self) -> Result<Snapshot> {
         let cur = self.collector.collect()?;
         // Read power immediately after the counters so both cover the same interval.
         let reading = match &mut self.power {
-            Ok(source) => source.read(),
             Err(reason) => PowerReading::Unavailable(reason.clone()),
+            Ok(_) if !self.reads_power => PowerReading::NotRead,
+            Ok(source) => match source.read() {
+                PowerReading::Available(_) if self.power_is_stale => {
+                    self.power_is_stale = false;
+                    PowerReading::NotRead
+                }
+                reading => reading,
+            },
         };
         let mut snapshot = build_snapshot(&self.topology, &self.prev, &cur, &reading)?;
         self.history.apply(&cur, &mut snapshot);

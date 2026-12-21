@@ -239,9 +239,28 @@ final class TimelineModel {
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(range.refreshSeconds))
             if Task.isCancelled { return }
-            if range.follows { await goToNow() } else if isEmpty { await load() }
-            if overviewIsOld { await loadOverview() }
+            if isHidden {
+                isBehind = true
+                continue
+            }
+            await catchUp()
         }
+    }
+
+    /// Its window is covered, minimised or on another Space: nothing is read
+    /// until it can be seen again.
+    @ObservationIgnored var isHidden = false {
+        didSet {
+            guard !isHidden, isBehind else { return }
+            isBehind = false
+            Task { await catchUp() }
+        }
+    }
+    @ObservationIgnored private var isBehind = false
+
+    private func catchUp() async {
+        if range.follows { await goToNow() } else if isEmpty { await load() }
+        if overviewIsOld { await loadOverview() }
     }
 
     /// What was clicked in another window.

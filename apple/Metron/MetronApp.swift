@@ -65,6 +65,7 @@ struct MetronApp: App {
         Window("Timeline", id: "timeline") {
             TimelineScreen(model: timeline, recorder: recorder)
                 .frame(minWidth: 760, minHeight: 480)
+                .background(WindowWatcher(question: .isSeen) { timeline.isHidden = !$1 })
                 .onAppear { AppDelegate.showInDock() }
         }
         .defaultSize(width: 1040, height: 680)
@@ -170,12 +171,14 @@ private struct ProcessButtons: View {
 }
 
 extension View {
-    /// Keeps the figures coming while this window is open.
+    /// Keeps the figures coming while this window is open, and every second
+    /// while it can be seen.
     fileprivate func samples(_ model: MetronModel, for window: MetronModel.LiveWindow) -> some View {
         onAppear {
             AppDelegate.showInDock()
             model.opened(window)
         }
         .onDisappear { model.closed(window) }
+        .background(WindowWatcher(question: .isSeen) { model.seen(window, $1) })
     }
 }

@@ -83,7 +83,7 @@ public struct SystemPoint: Sendable, Equatable {
 }
 
 /// The last five minutes of system figures, one point per tick. Ticks come
-/// every second, or every two while only the menu-bar item is there.
+/// every second, or every three while nobody can see a window.
 public struct SystemHistory: Sendable {
     /// Seconds, and points at one a second.
     public static let capacity = 300
@@ -174,7 +174,16 @@ public struct ProcessHistory: Sendable {
 
     /// Oldest first; empty for an unknown or restricted process.
     public func points(for key: ProcessKey) -> [ProcessPoint] {
-        series[key].map(Array.init) ?? []
+        series[key].map { recent(Array($0)) } ?? []
+    }
+
+    /// While the window was hidden, points came further apart, so there can
+    /// be some that are older than a minute.
+    private func recent(_ points: [ProcessPoint]) -> [ProcessPoint] {
+        guard let end = points.last?.time else { return points }
+        let start = end.addingTimeInterval(-Double(Self.capacity))
+        guard let first = points.first, first.time < start else { return points }
+        return Array(points.drop { $0.time < start })
     }
 
     /// Several processes added up, as far back as the longest-running one.
@@ -189,6 +198,6 @@ public struct ProcessHistory: Sendable {
             let offset = sum.count - one.count
             for i in one.indices { sum[offset + i].cpuPct += one[i].cpuPct }
         }
-        return sum
+        return recent(sum)
     }
 }

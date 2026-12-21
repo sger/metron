@@ -92,6 +92,21 @@ import Testing
         #expect(h.points(for: [keys[2], keys[2]]).isEmpty && h.points(for: [ProcessKey]()).isEmpty)
     }
 
+    /// Points come every three seconds while the window is hidden.
+    @Test func sixtySecondsAreCountedByTheClock() {
+        var h = ProcessHistory()
+        for s in stride(from: UInt64(0), through: 120, by: 3) {
+            h.append(snapshot(second: s, [row(1, cpu: 1, start: 0), row(2, cpu: 2, start: 0)]))
+        }
+        let keys = [1, 2].map { ProcessKey(pid: $0, startTimeMs: 0) }
+        for points in [h.points(for: keys[0]), h.points(for: keys)] {
+            #expect(points.first?.time == Date(timeIntervalSince1970: 60))
+            #expect(points.last?.time == Date(timeIntervalSince1970: 120))
+            #expect(points.count == 21)
+        }
+        #expect(h.points(for: keys).allSatisfy { $0.cpuPct == 3 })
+    }
+
     @Test func processHistoryHoldsSixtySeconds() {
         var h = ProcessHistory()
         for s in 0..<UInt64(100) {

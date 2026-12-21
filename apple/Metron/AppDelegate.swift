@@ -9,11 +9,18 @@ import Observation
     private(set) var opensMainWindow = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        opensMainWindow = !Self.startedAtLogin
+        opensMainWindow = !Self.startedAtLogin && !Self.isMenuBarOnly
         NotificationCenter.default.addObserver(
             self, selector: #selector(windowCloses), name: NSWindow.willCloseNotification, object: nil
         )
+        if Self.isMenuBarOnly {
+            // SwiftUI opens the main one whatever its scene says.
+            Task { for window in NSApp.windows where Self.isUsersWindow(window) { window.close() } }
+        }
     }
+
+    /// Started with `-menuBarOnly` (scripts/live-cost.sh): no window stays open.
+    private static let isMenuBarOnly = ProcessInfo.processInfo.arguments.contains("-menuBarOnly")
 
     private static var startedAtLogin: Bool {
         let event = NSAppleEventManager.shared().currentAppleEvent
@@ -30,8 +37,12 @@ import Observation
     /// Windows the user would call one: not panels, nor the menu-bar item.
     static var hasWindows: Bool {
         NSApp.windows.contains {
-            $0.styleMask.contains(.titled) && !($0 is NSPanel) && ($0.isVisible || $0.isMiniaturized)
+            isUsersWindow($0) && ($0.isVisible || $0.isMiniaturized)
         }
+    }
+
+    private static func isUsersWindow(_ window: NSWindow) -> Bool {
+        window.styleMask.contains(.titled) && !(window is NSPanel)
     }
 
     /// Every window calls this when it appears: AppKit reports nothing for one

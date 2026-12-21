@@ -102,6 +102,8 @@ struct StatusBarView: View {
             }
             if let power = s.power {
                 item("Chip", String(format: "%.1f W", power.chipW))
+            } else if s.powerStatus == .notRead {
+                item("Chip", "–") // comes with the next sample
             } else {
                 Label("Power unavailable", systemImage: "bolt.slash")
                     .help(s.powerUnavailableReason ?? "")

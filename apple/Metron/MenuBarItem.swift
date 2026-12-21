@@ -70,9 +70,10 @@ struct MenuBarPanel: View {
             recorder: recorder.status, problem: recorder.problem,
             open: open
         )
-        .background(PanelWatcher { window, isVisible in
+        .background(WindowWatcher(question: .isOpen) { window, isVisible in
             panel = window
             isOpen = isVisible
+            model.panel = isVisible
             model.markActivitySeen()
             if isVisible { Task { await recorder.refresh() } }
         })
@@ -155,8 +156,14 @@ struct MenuBarPanelContent: View {
             ForEach(Array(s.tiers.enumerated()), id: \.offset) { i, tier in
                 load(tier.name, tier.loadPct, TierStyle.color(i), at: tier.freqMhz)
             }
-            if let power = s.power { figure("Chip power", Format.watts(power.chipW)) }
-            if let c = s.temps?.cpuC { figure("CPU temperature", "\(Int(c.rounded())) °C") }
+            // Read only while the panel is open, so they come a moment later.
+            let isPending = s.powerStatus == .notRead
+            if let watts = s.power.map({ Format.watts($0.chipW) }) ?? (isPending ? "–" : nil) {
+                figure("Chip power", watts)
+            }
+            if let heat = s.temps?.cpuC.map({ "\(Int($0.rounded())) °C" }) ?? (isPending ? "–" : nil) {
+                figure("CPU temperature", heat)
+            }
         }
     }
 
@@ -234,46 +241,5 @@ struct MenuBarPanelContent: View {
         return recorder?.state == .recording
             ? ("Recording in the background", "record.circle", .red)
             : ("Not recording in the background", "circle.dashed", .secondary)
-    }
-}
-
-/// Reports when the panel opens and closes. The panel's views stay alive in
-/// between, so `onAppear` doesn't tell.
-private struct PanelWatcher: NSViewRepresentable {
-    let changed: @MainActor (NSWindow, _ isVisible: Bool) -> Void
-
-    func makeNSView(context: Context) -> WatchingView {
-        WatchingView(changed: changed)
-    }
-
-    func updateNSView(_ view: WatchingView, context: Context) {
-        view.changed = changed
-    }
-
-    final class WatchingView: NSView {
-        var changed: @MainActor (NSWindow, Bool) -> Void
-        private var wasVisible = false
-
-        init(changed: @escaping @MainActor (NSWindow, Bool) -> Void) {
-            self.changed = changed
-            super.init(frame: .zero)
-        }
-
-        @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-
-        override func viewDidMoveToWindow() {
-            NotificationCenter.default.removeObserver(self)
-            guard let window else { return }
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(check), name: NSWindow.didChangeOcclusionStateNotification, object: window
-            )
-            check()
-        }
-
-        @objc private func check() {
-            guard let window, window.isVisible != wasVisible else { return }
-            wasVisible = window.isVisible
-            changed(window, wasVisible)
-        }
     }
 }

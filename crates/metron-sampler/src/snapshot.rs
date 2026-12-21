@@ -136,7 +136,11 @@ pub struct CoreSample {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum SourceStatus {
     Available,
-    Unavailable { reason: String },
+    Unavailable {
+        reason: String,
+    },
+    /// Turned off with [`Sampler::set_power`](crate::Sampler::set_power).
+    NotRead,
 }
 
 /// Power over the interval, watts.
@@ -393,7 +397,7 @@ pub struct ProcessRow {
 /// rates. Processes in `prev` but not `cur` have exited and are dropped.
 ///
 /// `power` is the frequency/residency/power reading for the same interval;
-/// `PowerReading::Unavailable` leaves those fields `None` and changes nothing else.
+/// without one those fields are `None` and nothing else changes.
 pub fn build_snapshot(
     topology: &Topology,
     prev: &RawSample,
@@ -505,7 +509,7 @@ pub fn build_snapshot(
     let cpu_total_pct = mean(&|c| c.total_pct, &mut cores.iter());
     let sample = match power {
         PowerReading::Available(s) => Some(s),
-        PowerReading::Unavailable(_) => None,
+        PowerReading::Unavailable(_) | PowerReading::NotRead => None,
     };
 
     let prev_by_pid: HashMap<i32, &RawProcess> =
@@ -539,6 +543,7 @@ pub fn build_snapshot(
             PowerReading::Unavailable(reason) => SourceStatus::Unavailable {
                 reason: reason.clone(),
             },
+            PowerReading::NotRead => SourceStatus::NotRead,
         },
         power_note: core_map.note.clone(),
         power: sample.map(|s| PowerInfo {

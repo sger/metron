@@ -78,14 +78,15 @@ struct State {
     monitor: Monitor,
     /// What the app asked for; a process recording always gets everything.
     extras: Extras,
+    /// The same for power; every recording gets it.
+    power: bool,
 }
 
 impl State {
     fn apply_extras(&mut self) {
-        let recorded = self
-            .recording
-            .as_ref()
-            .is_some_and(|r| r.session.is_some() && r.procs_path.is_some());
+        let open = self.recording.as_ref().filter(|r| r.session.is_some());
+        let recorded = open.is_some_and(|r| r.procs_path.is_some());
+        self.sampler.set_power(self.power || open.is_some());
         let every = |on: bool| (on || recorded).then_some(Duration::ZERO);
         self.sampler.set_extras(ms::Extras {
             process_gpu: every(self.extras.process_gpu),
@@ -235,6 +236,7 @@ impl Sampler {
                 qos_times: HashMap::new(),
                 monitor: Monitor::default(),
                 extras: Extras::default(),
+                power: true,
             }),
         }))
     }
@@ -278,6 +280,15 @@ impl Sampler {
     pub fn set_extras(&self, extras: Extras) {
         let mut state = self.lock();
         state.extras = extras;
+        state.apply_extras();
+    }
+
+    /// Whether to read frequency, residency, power, temperatures, fans and
+    /// memory from the next tick on; on at first. After turning them on, the
+    /// first tick still says `NotRead`.
+    pub fn set_power(&self, on: bool) {
+        let mut state = self.lock();
+        state.power = on;
         state.apply_extras();
     }
 
@@ -423,7 +434,11 @@ pub struct Topology {
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum SourceStatus {
     Available,
-    Unavailable { reason: String },
+    Unavailable {
+        reason: String,
+    },
+    /// Turned off, see [`Sampler::set_power`].
+    NotRead,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -887,6 +902,7 @@ impl From<ms::SourceStatus> for SourceStatus {
         match s {
             ms::SourceStatus::Available => Self::Available,
             ms::SourceStatus::Unavailable { reason } => Self::Unavailable { reason },
+            ms::SourceStatus::NotRead => Self::NotRead,
         }
     }
 }

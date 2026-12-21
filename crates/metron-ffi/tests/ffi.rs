@@ -199,6 +199,27 @@ fn gpu_and_network_per_process_are_off_at_first() {
     assert!(s.process_gpu.is_none());
 }
 
+/// The menu-bar item alone doesn't show power, but a recording has it.
+#[test]
+fn power_can_be_turned_off_except_while_recording() {
+    let sampler = Sampler::new(true).expect("sampler starts");
+    let status = || sampler.tick().expect("tick").snapshot.power_status;
+    if status() != SourceStatus::Available {
+        eprintln!("note: no power on this machine");
+        return;
+    }
+    sampler.set_power(false);
+    assert_eq!(status(), SourceStatus::NotRead);
+    let file = std::env::temp_dir().join(format!("metron-power-{}.csv", std::process::id()));
+    let path = file.to_string_lossy().into_owned();
+    sampler.start_recording(path, None, 0.0).expect("starts");
+    assert_eq!(status(), SourceStatus::NotRead, "covers the time before");
+    assert_eq!(status(), SourceStatus::Available);
+    sampler.stop_recording();
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(status(), SourceStatus::NotRead);
+}
+
 #[test]
 fn qos_times_are_read_per_process() {
     let sampler = Sampler::new(false).expect("sampler starts");
