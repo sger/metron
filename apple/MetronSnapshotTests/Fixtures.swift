@@ -216,7 +216,9 @@ enum Fixture {
         new.topTierTimeNs = 361_000_000
         // macOS has no split for a process it hides, nor for one that exited.
         let readable = procs.contains { $0.pid == pid && $0.cpu != nil }
-        for second in 0..<ticks {
+        // One more than fits the graph: the grid is put in order every other
+        // tick, and the last one must be such a tick.
+        for second in -1..<ticks {
             let last = second == ticks - 1
             // Selected before the last tick, which then brings its QoS split.
             if second == ticks - 2 { model.selectedPid = pid }

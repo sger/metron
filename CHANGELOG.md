@@ -22,11 +22,15 @@ What happened while you weren't looking: Metron can now record in the background
 ### Changed
 
 - Reading a snapshot in the app is about nine times faster.
+- The process list costs much less on a busy Mac: with the same data, a tick takes 51 % fewer instructions when showing active processes and 87 % fewer when showing all of them. Rows are put in order every two seconds; their numbers still change every second.
+- "Active" now means at least 0.1 % of a core over the last 60 seconds, or 1 % right now. Idle helpers that wake up for a moment no longer flick in and out of the list.
 - Alerts list processes with equal CPU by name, and an alert's hold time restarts when the clock is set back.
 
 ### Fixed
 
 - The window no longer cuts off its left and right edges when it is narrower than the graph and tiles together, for example at first launch or with the inspector open. The tiles and the status bar scroll sideways instead.
+- The Name column no longer shrinks until it is unreadable when the window gets smaller. Columns keep the widths you choose, a wide window stretches them all alike, and a narrow one scrolls sideways.
+- Sorting all processes by CPU no longer rebuilds the whole list every second.
 - PIDs no longer have a thousands separator in the inspector.
 - No "0 more processes exited" line in the event log.
 

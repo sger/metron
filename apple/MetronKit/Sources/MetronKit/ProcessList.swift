@@ -135,8 +135,9 @@ public struct ProcessArrangement: Sendable {
     public var pinned: Set<Int32> = []
     /// The rows of processes that have already exited.
     public var exited: Set<Int32> = []
-    /// Exited rows that match the scope and filter.
-    var exitedCount = 0
+    /// Running processes that match the scope and filter (context ancestors
+    /// excluded).
+    public internal(set) var matchedCount = 0
 
     public init() {}
 
@@ -147,19 +148,29 @@ public struct ProcessArrangement: Sendable {
         shape.children[pid] ?? []
     }
 
-    /// Running processes that match the scope and filter (context ancestors
-    /// excluded).
-    public var matchedCount: Int {
-        var count = shape.roots.count
-        for list in shape.children.values { count += list.count }
-        return count - shape.context.count - exitedCount
+    /// This tick's figures in the order and tree of `old`. Processes that
+    /// started since then wait for the next new order; those that are gone
+    /// keep their last row, marked as exited.
+    public func keepingOrder(of old: ProcessArrangement) -> ProcessArrangement {
+        var result = self
+        result.shape = old.shape
+        let shown = old.shape.roots + old.shape.children.values.joined()
+        for pid in shown where result.rows[pid] == nil {
+            result.rows[pid] = old.rows[pid]
+            result.exited.insert(pid)
+        }
+        return result
     }
 }
 
-/// Used CPU this tick, or at least 0.1 % on average over the last 60 s.
-/// Restricted rows have no CPU figures, so they never count as active.
+/// Used at least 0.1 % of a core on average over the last 60 s, or 1 % this
+/// tick. Restricted rows have no CPU figures, so they never count as active.
+///
+/// Many idle helpers wake for a moment every few seconds. Counting any CPU at
+/// all made 40 of them a second flick in and out of the list, which was half
+/// of the app's own CPU use.
 public func isActive(_ row: ProcessRow) -> Bool {
-    (row.cpuPct ?? 0) > 0 || (row.cpuAvgPct ?? 0) >= 0.1
+    (row.cpuPct ?? 0) >= 1 || (row.cpuAvgPct ?? 0) >= 0.1
 }
 
 /// Case-insensitive match on name or user; digits also match a PID prefix.
@@ -193,7 +204,7 @@ public func arrange(
             || ((query.scope == .all || isActive($0)) && matches($0, filter: query.filter))
     }.map(\.pid)
 
-    result.exitedCount = result.exited.intersection(included).count
+    result.matchedCount = included.count - result.exited.intersection(included).count
 
     let order = SortOrder(rows: result.rows, column: query.sort, ascending: query.ascending)
     /// Pinned pids first, each group in sort order.
@@ -330,6 +341,9 @@ struct SortOrder {
     private static func key(_ r: ProcessRow, _ column: ProcessColumn) -> Key? {
         func num<T: BinaryInteger>(_ v: T?) -> Key? { v.map { .number(Double($0)) } }
         func num(_ v: Double?) -> Key? { v.map { .number($0) } }
+        // As shown, with one decimal: rows that all say 0.0 keep their place
+        // instead of trading it over a few thousandths.
+        func percent(_ v: Double?) -> Key? { v.map { .number(($0 * 10).rounded() / 10) } }
         switch column {
         case .name: return .text(r.name)
         case .pid: return num(r.pid)
@@ -337,10 +351,10 @@ struct SortOrder {
         // Only the states worth seeing get a key, so they sort first.
         case .status: return ProcessFormat.notableStatus(r.status).map { .text($0) }
         case .threads: return num(r.threads)
-        case .cpu: return num(r.cpuPct)
-        case .cpuAvg: return num(r.cpuAvgPct)
+        case .cpu: return percent(r.cpuPct)
+        case .cpuAvg: return percent(r.cpuAvgPct)
         case .history: return nil
-        case .topTier: return num(r.topTierCpuPct)
+        case .topTier: return percent(r.topTierCpuPct)
         case .cpuTime: return num(r.cpuTimeNs)
         case .footprint: return num(r.footprintBytes)
         case .diskIO: return num(diskPerSecond(r))

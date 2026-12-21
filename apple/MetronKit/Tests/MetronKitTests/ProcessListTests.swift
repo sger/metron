@@ -15,7 +15,8 @@ private let sample: [ProcessRow] = [
 
 @Suite struct ProcessListTests {
     @Test func activeMeansCpuNowOrRecently() {
-        #expect(isActive(row(1, cpu: 0.01)))
+        #expect(isActive(row(1, cpu: 1, avg: 0.02)))
+        #expect(!isActive(row(1, cpu: 0.9, avg: 0.02))) // an idle helper woke up
         #expect(isActive(row(1, cpu: 0, avg: 0.1)))
         #expect(!isActive(row(1, cpu: 0, avg: 0.09)))
         #expect(!isActive(row(1, cpu: nil))) // restricted: no evidence
@@ -65,6 +66,24 @@ private let sample: [ProcessRow] = [
         #expect(a.children(of: 200) == [201])
         #expect(a.context == [0, 1, 200])
         #expect(a.matchedCount == 1)
+    }
+
+    /// 0.04 and 0.01 both show as 0.0, so neither goes first.
+    @Test func cpuSortsByWhatIsShown() {
+        let rows = [row(1, cpu: 0.01), row(2, cpu: 0.04), row(3, cpu: 0), row(4, cpu: 0.06)]
+        #expect(arrange(rows, query: ProcessQuery(layout: .flat)).roots == [4, 1, 2, 3])
+    }
+
+    @Test func keepingTheOrderStillUpdatesTheFigures() {
+        let query = ProcessQuery(layout: .flat)
+        let old = arrange([row(1, cpu: 9), row(2, cpu: 5), row(3, "gone", cpu: 1)], query: query)
+        let new = arrange([row(1, cpu: 2), row(2, cpu: 8), row(4, cpu: 50)], query: query)
+        #expect(new.roots == [4, 2, 1])
+        let kept = new.keepingOrder(of: old)
+        #expect(kept.shape == old.shape) // 4 waits, 1 and 2 don't trade places
+        #expect(kept.rows[1]?.cpuPct == 2 && kept.rows[2]?.cpuPct == 8)
+        #expect(kept.rows[3]?.name == "gone" && kept.exited == [3])
+        #expect(kept.rows[4] != nil && kept.matchedCount == 3) // it runs, it just isn't shown yet
     }
 
     @Test func flatListHasNoContext() {

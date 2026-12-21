@@ -71,7 +71,7 @@ import Testing
         ProcessGridView(
             arrangement: model.arrangement, version: model.arrangementVersion, layout: model.query.layout,
             filtering: false, sort: model.query.sort, ascending: model.query.ascending,
-            selectedPid: model.selectedPid, topTier: "Super", fresh: model.freshPids,
+            selectedPid: model.selectedPid, topTier: "Super", highlights: true, fresh: model.freshPids,
             history: { model.processHistory.points(for: ProcessKey($0)) }, canSplitByTier: true,
             onSort: { _, _ in }, onSelect: { _ in }, onTogglePin: { _ in }, onActivate: { _ in }
         )
@@ -84,6 +84,42 @@ import Testing
     /// New, exited, pinned, restricted, stopped and zombie rows.
     @Test(arguments: Look.allCases) func gridFlat(_ look: Look) {
         expectPicture(grid(Fixture.model(layout: .flat)), "grid-flat", look, width: 1520, height: 340)
+    }
+
+    /// Name shrank with the window, and the narrow column was saved.
+    @Test func nameStaysReadableAfterReopening() throws {
+        forgetSavedState()
+        defer { forgetSavedState() }
+        let model = Fixture.model(layout: .flat)
+        /// Opens the grid at each width in turn; Name's width at the end.
+        func open(_ widths: [CGFloat], then change: (NSTableColumn) -> Void = { _ in }) throws -> CGFloat {
+            let host = NSHostingView(rootView: grid(model))
+            let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil; window.close() }
+            for width in widths {
+                window.setContentSize(NSSize(width: width, height: 340))
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+            }
+            func outline(in view: NSView) -> NSOutlineView? {
+                view as? NSOutlineView ?? view.subviews.lazy.compactMap(outline).first
+            }
+            let name = try #require(outline(in: host)?.outlineTableColumn)
+            let width = name.width
+            change(name)
+            return width
+        }
+
+        let first = try open([1520])
+        #expect(first >= 240)
+        #expect(try open([1520, 700, 1520, 500]) == 240)
+        // What 0.1.0 and earlier builds of 0.2.0 left behind.
+        #expect(try open([1520]) { $0.minWidth = 36; $0.width = 72 } == first)
+        let saved = UserDefaults.standard.dictionaryRepresentation().filter { $0.key.contains("ProcessGrid.v3") }
+        #expect(!saved.isEmpty)
+        #expect(try open([1520]) == first)
     }
 
     // MARK: Inspector

@@ -234,6 +234,7 @@ cd apple && xcodegen && open Metron.xcodeproj
 
 `scripts/snapshot-tests.sh` draws each of the app's screens off screen from made-up data, in light and dark, and compares it with the saved picture in `apple/MetronSnapshotTests/__Snapshots__`. When a screen differs, `build/snapshot-failures` holds the saved picture, the new one and the difference.
 
+- **What the window costs:** `scripts/ui-cost.sh` counts the instructions one tick takes, with busy made-up data that is the same every time. Compare it with the commit before yours. It shows a window for a few seconds.
 - **After an intended change:** `scripts/snapshot-tests.sh --record`, then look at the changed pictures before you commit them.
 - **After a macOS update:** fonts and controls change, so the tests are skipped until you record again. Do that from a clean checkout.
 - **`TimelineTests.swift`** checks what the Timeline does rather than how it looks: moving, stepping, clicking and dragging. The clicks go to a window outside the screen, so your pointer stays yours.

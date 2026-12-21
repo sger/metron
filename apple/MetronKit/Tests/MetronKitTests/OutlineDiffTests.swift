@@ -140,6 +140,20 @@ private func check(
         #expect(changes == [.move(parent: nil, from: 2, to: 0)])
     }
 
+    /// Rows that keep their order must not be moved: hundreds of needless
+    /// moves once made the grid reload itself every second.
+    @Test func aRowThatSinksIsOneMove() throws {
+        let changes = try check(shape([1, 2, 3, 4, 5]), shape([2, 3, 4, 5, 1]))
+        #expect(changes == [.move(parent: nil, from: 0, to: 4)])
+    }
+
+    @Test func onlyRowsOutOfOrderMove() throws {
+        let old = Array(Int32(1)...700)
+        var new = old
+        for (from, to) in [(3, 600), (650, 0), (40, 41), (300, 20)] { new.insert(new.remove(at: from), at: to) }
+        #expect(try check(shape(old), shape(new)).count == 4)
+    }
+
     @Test func exitAndLaunch() throws {
         let changes = try check(shape([1], [1: [10, 11, 12]]), shape([1], [1: [10, 12, 13]]))
         #expect(changes == [
@@ -179,12 +193,32 @@ private func check(
         ])
     }
 
+    @Test func aNewSiblingTakesOverTheRowOfOneThatIsGone() throws {
+        // 12 and 13 end, 14 starts, all under 10.
+        let old = shape([1], [1: [10, 11], 10: [12, 13]])
+        let new = shape([1], [1: [10, 11], 10: [14]])
+        #expect(handovers(from: old, to: new) == [12: 14])
+        #expect(try check(old.handingOver([12: 14]), new) == [.remove(parent: 10, index: 1)])
+        #expect(handovers(from: old, to: new, except: [12]) == [13: 14]) // 12 is selected
+    }
+
+    @Test func rowsWithChildrenOrOtherParentsArentHandedOver() {
+        #expect(handovers(from: shape([1], [1: [10], 10: [11]]), to: shape([1], [1: [12]])).isEmpty)
+        #expect(handovers(from: shape([1], [1: [10]]), to: shape([1], [1: [12], 12: [13]])).isEmpty)
+        #expect(handovers(from: shape([1, 2], [1: [10]]), to: shape([1, 2], [2: [12]])).isEmpty)
+        // 10 is still there, only under another parent.
+        #expect(handovers(from: shape([1, 2], [1: [10]]), to: shape([1, 2], [1: [12], 2: [10]])).isEmpty)
+    }
+
     @Test func randomShapesAlwaysReplayCleanly() throws {
         var rng = SplitMix(seed: 42)
         for _ in 0..<500 {
             let a = randomShape(&rng)
             let b = randomShape(&rng)
             _ = try check(a, b)
+            let pids = handovers(from: a, to: b)
+            #expect(Set(pids.values).count == pids.count)
+            _ = try check(a.handingOver(pids), b)
             // Collapse a random third of a's parents.
             let opaque = Set(a.children.keys.filter { _ in rng.next() % 3 == 0 })
             _ = try check(a, b, opaque: opaque)

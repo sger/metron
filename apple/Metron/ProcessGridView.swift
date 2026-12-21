@@ -23,6 +23,8 @@ struct ProcessGridView: NSViewRepresentable {
     let selectedPid: Int32?
     /// The fastest tier's name, once known.
     let topTier: String?
+    /// Tint new and exited processes.
+    let highlights: Bool
     /// Pids to tint as new.
     let fresh: Set<Int32>
     /// A process's CPU over the last 60 s, for the sparkline column.
@@ -51,9 +53,10 @@ struct ProcessGridView: NSViewRepresentable {
     }
 
     /// Identity for one row. The outline view tracks expansion and selection
-    /// by object, so a pid keeps the same item for as long as it lives.
+    /// by object, so a pid keeps the same item for as long as it lives. After
+    /// that another process may take the item over (`handovers`).
     final class PidItem: NSObject {
-        let pid: Int32
+        fileprivate(set) var pid: Int32
         init(_ pid: Int32) { self.pid = pid }
     }
 
@@ -69,6 +72,13 @@ struct ProcessGridView: NSViewRepresentable {
         private var collapsed: Set<Int32> = []
         private var selectedPid: Int32?
         private var shownTopTier: String?
+        private var widths = ColumnWidths(
+            defaults: Dictionary(uniqueKeysWithValues: ProcessColumn.allCases.map {
+                ($0, Double(Coordinator.width($0)))
+            }),
+            chosen: Coordinator.savedWidths
+        )
+        private var stretch = 1.0
         /// Set while the grid changes itself, so its own expand, select and
         /// sort notifications aren't taken for the user's.
         private var isUpdating = false
@@ -84,9 +94,7 @@ struct ProcessGridView: NSViewRepresentable {
             outline.allowsMultipleSelection = false
             outline.allowsColumnReordering = true
             outline.allowsColumnResizing = true
-            // Extra width spreads over every column, so a wide window doesn't
-            // give it all to Name and push the numbers off to the right.
-            outline.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+            outline.columnAutoresizingStyle = .noColumnAutoresizing // see `fitColumns`
             outline.indentationPerLevel = 14
             outline.autoresizesOutlineColumn = false
 
@@ -94,9 +102,9 @@ struct ProcessGridView: NSViewRepresentable {
                 let c = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(column.rawValue))
                 c.title = column.title(topTier: parent?.topTier)
                 c.headerToolTip = column.help(topTier: parent?.topTier)
+                c.minWidth = ColumnWidths.minimum[column] ?? ColumnWidths.defaultMinimum
+                c.maxWidth = 1000
                 c.width = Self.width(column)
-                c.minWidth = 36
-                c.maxWidth = column == .name ? 420 : 160
                 c.headerCell.alignment = column.isNumeric ? .right : .left
                 if column.isSortable {
                     c.sortDescriptorPrototype = NSSortDescriptor(
@@ -112,7 +120,8 @@ struct ProcessGridView: NSViewRepresentable {
             outline.delegate = self
             outline.target = self
             outline.doubleAction = #selector(activateRow(_:))
-            // Restores widths, order and hidden columns from the last launch.
+            // Restores order and hidden columns from the last launch; its
+            // widths are replaced by `fitColumns`.
             // v3: the tier and QoS columns; an older layout doesn't place them.
             outline.autosaveName = "ProcessGrid.v3"
             outline.autosaveTableColumns = true
@@ -130,7 +139,50 @@ struct ProcessGridView: NSViewRepresentable {
             scroll.hasHorizontalScroller = true
             scroll.autohidesScrollers = true
             self.outline = outline
+            scroll.contentView.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(fitColumns), name: NSView.frameDidChangeNotification, object: scroll.contentView
+            )
             return scroll
+        }
+
+        private static let widthsKey = "ProcessGrid.widths"
+        private static var savedWidths: [ProcessColumn: Double] {
+            let saved = UserDefaults.standard.dictionary(forKey: widthsKey) as? [String: Double] ?? [:]
+            return Dictionary(uniqueKeysWithValues: saved.compactMap { name, width in
+                ProcessColumn(rawValue: name).map { ($0, width) }
+            })
+        }
+
+        /// Sets every column's width for the room there is, but never while
+        /// the user drags one.
+        @objc private func fitColumns() {
+            guard
+                let outline, let clip = outline.enclosingScrollView?.contentView,
+                (outline.headerView?.resizedColumn ?? -1) < 0
+            else { return }
+            let shown = outline.tableColumns.filter { !$0.isHidden }
+                .compactMap { ProcessColumn(rawValue: $0.identifier.rawValue) }
+            stretch = widths.stretch(
+                shown, spacing: outline.intercellSpacing.width, available: clip.bounds.width
+            )
+            for c in outline.tableColumns {
+                guard let column = ProcessColumn(rawValue: c.identifier.rawValue) else { continue }
+                let width = widths.width(column, stretch: stretch)
+                if c.width != width { c.width = width }
+            }
+        }
+
+        /// Keeps the width of a column the user is dragging.
+        func outlineViewColumnDidResize(_ notification: Notification) {
+            guard
+                let outline, let index = outline.headerView?.resizedColumn, index >= 0,
+                let c = notification.userInfo?["NSTableColumn"] as? NSTableColumn,
+                c === outline.tableColumns[index], let column = ProcessColumn(rawValue: c.identifier.rawValue)
+            else { return }
+            widths.choose(c.width, for: column, stretch: stretch)
+            let chosen = Dictionary(uniqueKeysWithValues: widths.chosen.map { ($0.key.rawValue, $0.value) })
+            UserDefaults.standard.set(chosen, forKey: Self.widthsKey)
         }
 
         private static func width(_ column: ProcessColumn) -> CGFloat {
@@ -158,6 +210,7 @@ struct ProcessGridView: NSViewRepresentable {
             column.title = ProcessColumn.topTier.title(topTier: shownTopTier)
             column.headerToolTip = ProcessColumn.topTier.help(topTier: shownTopTier)
             if parent?.canSplitByTier == false { column.isHidden = true }
+            fitColumns()
         }
 
         @objc private func activateRow(_ sender: NSOutlineView) {
@@ -207,8 +260,9 @@ struct ProcessGridView: NSViewRepresentable {
                 if first || layoutChanged {
                     outline.reloadData()
                 } else if old.shape != arrangement.shape {
+                    let shown = handOver(from: old.shape)
                     let changes = outlineChanges(
-                        from: old.shape, to: arrangement.shape, opaque: unexpanded(old.shape, in: outline)
+                        from: shown, to: arrangement.shape, opaque: unexpanded(shown, in: outline)
                     )
                     if changes.count > Self.maxChanges {
                         outline.reloadData()
@@ -223,6 +277,20 @@ struct ProcessGridView: NSViewRepresentable {
                 refreshVisibleCells(outline)
             }
             PerfStats.shared.record("outline", duration)
+        }
+
+        /// Gives rows of processes that are gone to new ones, and returns what
+        /// the outline view then shows.
+        private func handOver(from old: ProcessArrangement.Shape) -> ProcessArrangement.Shape {
+            // The selection stays with its process, so its row isn't given away.
+            let pids = handovers(from: old, to: arrangement.shape, except: selectedPid.map { [$0] } ?? [])
+            for (gone, new) in pids {
+                let item = item(gone)
+                items[gone] = nil
+                item.pid = new
+                items[new] = item
+            }
+            return old.handingOver(pids)
         }
 
         /// Replays the edits so rows move instead of being rebuilt. Moves are
@@ -375,8 +443,9 @@ struct ProcessGridView: NSViewRepresentable {
 
         /// Green for a process that just started, red for one that just exited.
         private func tint(_ pid: Int32) -> NSColor? {
+            guard let parent, parent.highlights else { return nil }
             if arrangement.exited.contains(pid) { return .systemRed }
-            return parent?.fresh.contains(pid) == true ? .systemGreen : nil
+            return parent.fresh.contains(pid) ? .systemGreen : nil
         }
 
         /// The path, then why the row is restricted, if it is.
@@ -547,6 +616,7 @@ struct ProcessGridView: NSViewRepresentable {
                 let column = outline?.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(raw))
             else { return }
             column.isHidden.toggle()
+            fitColumns()
         }
     }
 }

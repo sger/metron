@@ -25,6 +25,16 @@ struct MenuBarLabel: View {
     /// The menu bar draws template images in its own colour, so a coloured
     /// one must not be a template.
     static func icon(_ attention: MenuBarActivity.Attention?) -> NSImage {
+        if let icon = icons[attention] { return icon }
+        let icon = makeIcon(attention)
+        icons[attention] = icon
+        return icon
+    }
+
+    /// A new image, even of the same symbol, makes macOS redraw the item.
+    private static var icons: [MenuBarActivity.Attention?: NSImage] = [:]
+
+    private static func makeIcon(_ attention: MenuBarActivity.Attention?) -> NSImage {
         let color: NSColor? = switch attention {
         case .alert: .systemRed
         case .spike: .systemOrange
@@ -46,18 +56,26 @@ struct MenuBarPanel: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @State private var panel: NSWindow?
+    /// The panel's views stay alive while it is closed. Reading the model only
+    /// while it is open keeps them from being laid out again every tick.
+    @State private var isOpen = false
+    /// What a closed panel shows, so that it opens at its full size.
+    @State private var held: Snapshot?
 
     var body: some View {
+        let snapshot = isOpen ? model.snapshot : held ?? model.snapshot
         MenuBarPanelContent(
-            snapshot: model.snapshot, error: model.error, recent: model.activity.recent,
+            snapshot: snapshot, error: model.error, recent: model.activity.recent,
             recorder: recorder.status, problem: recorder.problem,
             open: open
         )
         .background(PanelWatcher { window, isVisible in
             panel = window
+            isOpen = isVisible
             model.markActivitySeen()
             if isVisible { Task { await recorder.refresh() } }
         })
+        .onChange(of: snapshot?.takenAtMs) { held = snapshot }
     }
 
     private func open(_ target: MenuBarPanelContent.Target) {

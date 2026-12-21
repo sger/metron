@@ -46,7 +46,7 @@ struct ContentView: View {
                     Text("Active").tag(ProcessScope.active)
                 }
                 .pickerStyle(.segmented)
-                .help("All processes, or only those that used CPU in the last 60 s")
+                .help("All processes, or only those that used at least 0.1% of a core in the last 60 s")
             }
             ToolbarItem {
                 Picker("Layout", selection: $model.query.layout) {
@@ -214,6 +214,7 @@ private struct ProcessSection: View {
             ascending: model.query.ascending,
             selectedPid: model.selectedPid,
             topTier: model.topology?.splitTierName,
+            highlights: model.highlightChanges,
             fresh: model.freshPids,
             history: { model.processHistory.points(for: ProcessKey($0)) },
             canSplitByTier: model.topology.map { $0.splitTierName != nil } ?? true,

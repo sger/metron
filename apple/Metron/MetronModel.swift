@@ -31,6 +31,12 @@ final class MetronModel {
     private(set) var arrangement = ProcessArrangement()
     /// Bumped on every re-arrange, so the grid skips redundant updates.
     private(set) var arrangementVersion = 0
+    /// When the rows were last put in order.
+    @ObservationIgnored private var orderedAt = Date.distantPast
+    /// The figures change every second, the order only every other: moving
+    /// rows makes AppKit lay out the whole list again, and rows that keep
+    /// their place are easier to read. Anything the user changes shows at once.
+    private static let orderEvery: TimeInterval = 1.5
 
     /// Scope, layout, filter, sort and pinned names of the process grid.
     /// Everything but the filter persists across launches.
@@ -281,7 +287,7 @@ final class MetronModel {
         linger.ingest(snapshot)
         // An exited process keeps its last split, like its last row.
         if inspecting == selectedPid, !tick.qosTimes.isEmpty { inspectedQos = tick.qosTimes }
-        rearrange()
+        rearrange(keepsOrder: snapshot.date.timeIntervalSince(orderedAt) < Self.orderEvery)
         let (_, historyDuration) = Perf.timed("history") {
             record(tick, thermal: thermal, live: true)
         }
@@ -383,11 +389,13 @@ final class MetronModel {
         }
     }
 
-    private func rearrange() {
+    private func rearrange(keepsOrder: Bool = false) {
         let rows = snapshot?.processes ?? []
         let (result, duration) = Perf.timed("arrange") {
-            arrange(rows, exited: highlightChanges ? linger.exited : [], query: query)
+            let new = arrange(rows, exited: highlightChanges ? linger.exited : [], query: query)
+            return keepsOrder ? new.keepingOrder(of: arrangement) : new
         }
+        if !keepsOrder { orderedAt = snapshot?.date ?? .distantPast }
         PerfStats.shared.record("arrange", duration)
         arrangement = result
         arrangementVersion &+= 1
