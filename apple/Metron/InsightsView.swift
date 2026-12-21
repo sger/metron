@@ -15,13 +15,14 @@ struct InsightsView: View {
         let needle = filter.trimmingCharacters(in: .whitespaces)
         let rows = insights.rows.values
             .filter { needle.isEmpty || $0.name.localizedCaseInsensitiveContains(needle) }
-            .sorted(using: order)
+            // Ties by name: a dictionary has no order of its own.
+            .sorted(using: order + [KeyPathComparator(\.name)])
 
         Table(rows, sortOrder: $order) {
             TableColumn("Name", value: \.name) { r in
                 Text(r.name).lineLimit(1).help(r.name)
             }
-            .width(min: 140, ideal: 220)
+            .width(min: 140, ideal: 180)
             TableColumn("CPU time", value: \.cpuSeconds) { r in
                 Text(ProcessFormat.cpuTime(UInt64(r.cpuSeconds * 1e9))).monospacedDigit()
                     .frame(maxWidth: .infinity, alignment: .trailing)

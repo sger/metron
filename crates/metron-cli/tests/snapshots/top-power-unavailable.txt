@@ -1,0 +1,32 @@
+Metron · Apple M5 Pro · Super ×5 · Performance ×10 · topology: device tree
+CPU  15.8%  (user 2.4%, sys 13.4%)  ·  3 processes  ·  2 threads  ·  1 restricted  ·  interval 1013 ms
+load 4.64 4.88 5.05  ·  up 24 m
+Power   unavailable (IOReport refused)
+
+Super — 5 cores — load 20%
+  cpu10  c2  [██████░░░░░░░░░░░░░░░░░░░░░░░░]  20.6%
+  cpu11  c2  [██████░░░░░░░░░░░░░░░░░░░░░░░░]  20.6%
+  cpu12  c2  [██████░░░░░░░░░░░░░░░░░░░░░░░░]  20.6%
+  cpu13  c2  [██████░░░░░░░░░░░░░░░░░░░░░░░░]  20.8%
+  cpu14  c2  [██████░░░░░░░░░░░░░░░░░░░░░░░░]  19.8%
+
+Performance — 10 cores — load 14%
+  cluster 0 — load 27%
+  cpu0   c0  [█████████░░░░░░░░░░░░░░░░░░░░░]  30.0%
+  cpu1   c0  [████████░░░░░░░░░░░░░░░░░░░░░░]  26.7%
+  cpu2   c0  [██████████░░░░░░░░░░░░░░░░░░░░]  33.3%
+  cpu3   c0  [███████░░░░░░░░░░░░░░░░░░░░░░░]  22.5%
+  cpu4   c0  [███████░░░░░░░░░░░░░░░░░░░░░░░]  22.5%
+  cluster 1 — load 0%
+  cpu5   c1  [░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   0.0%
+  cpu6   c1  [░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   0.0%
+  cpu7   c1  [░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   0.0%
+  cpu8   c1  [░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   0.0%
+  cpu9   c1  [░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   0.0%
+
+   PID NAME                     USER              THR   CPU%   AVG% SUPER% QOS        CPU TIME  FOOTPRNT  WAKE/s   POWER  R
+ 91330 yes                      dev                 1   99.9   99.9   99.9 unspec      0:03.77    1.1 MB       0  3600mW  
+ 91331 yes                      dev                 1   99.6   99.6    0.0 backgr      0:03.75    1.1 MB       0   366mW  
+     1 launchd                  root                —      —      —      — —                 —         —       —       —  *
+
+* restricted: some fields unreadable without root (shown as —)

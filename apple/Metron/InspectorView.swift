@@ -71,7 +71,7 @@ private struct Header: View {
                 .help(pinned ? "Stop keeping “\(row.name)” at the top" : "Keep every “\(row.name)” at the top and on the CPU graph")
             }
             HStack(spacing: 6) {
-                Text("PID \(row.pid)")
+                Text("PID \(String(row.pid))") // a bare number gets a thousands separator
                 if let user = row.user { Text("· \(user)") }
                 if !exited, let status = row.status {
                     Text("· \(ProcessFormat.status(status))")
@@ -304,7 +304,7 @@ private struct ParentChain: View {
                         Image(systemName: "arrow.turn.left.up")
                             .foregroundStyle(.tertiary)
                         Text(ancestor.name)
-                        Text("\(ancestor.pid)").foregroundStyle(.secondary).monospacedDigit()
+                        Text(String(ancestor.pid)).foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
                 .buttonStyle(.link)

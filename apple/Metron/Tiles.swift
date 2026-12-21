@@ -73,7 +73,9 @@ private struct ClusterTile: View {
             TileHeader(
                 color: color,
                 title: numbered ? "\(tier.name) \(cluster.clusterId)" : tier.name,
-                detail: "\(Format.percent(cluster.loadPct)) · \(Format.clock(cluster.freqMhz, active: nil))",
+                // Without IOReport the clock is unknown, which isn't "idle".
+                detail: Format.percent(cluster.loadPct)
+                    + (cluster.activePct == nil ? "" : " · \(Format.clock(cluster.freqMhz, active: nil))"),
                 note: cluster.capacityPct.map { "\(Format.percent($0)) of capacity" }
             )
             HStack(alignment: .bottom, spacing: Self.gap) {
@@ -87,7 +89,7 @@ private struct ClusterTile: View {
         .tile()
         .help("\(tier.name), cluster \(cluster.clusterId): load \(Format.percent(cluster.loadPct))"
             + (cluster.activePct.map { ", active \(Format.percent($0))" } ?? "")
-            + ", \(Format.mhz(cluster.freqMhz))"
+            + (cluster.activePct == nil ? "" : ", \(Format.mhz(cluster.freqMhz))")
             + (tier.maxFreqMhz.map { " of \($0) MHz" } ?? "")
             + (cluster.capacityPct.map {
                 "\nCapacity used: \(Format.percent($0)). That is load × frequency ÷ top frequency, "
@@ -119,8 +121,8 @@ private struct CoreBar: View {
                 .lineLimit(1)
         }
         .frame(width: width)
-        .help("cpu\(core.logicalId): \(Format.percent(core.totalPct)) · \(Format.mhz(core.freqMhz))"
-            + (core.activePct.map { " · active \(Format.percent($0))" } ?? ""))
+        .help("cpu\(core.logicalId): \(Format.percent(core.totalPct))"
+            + (core.activePct.map { " · \(Format.mhz(core.freqMhz)) · active \(Format.percent($0))" } ?? ""))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("cpu \(core.logicalId)")
         .accessibilityValue("\(Int(core.totalPct.rounded())) percent, \(Format.mhz(core.freqMhz))")

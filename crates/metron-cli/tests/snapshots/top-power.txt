@@ -1,0 +1,31 @@
+Metron · Apple M5 Pro · Super ×5 · Performance ×10 · topology: device tree
+CPU  16.5%  (user 8.4%, sys 8.2%)  ·  2 processes  ·  1 threads  ·  1 restricted  ·  interval 1012 ms
+Power   CPU 12.09 W · GPU 0.06 W · ANE 0.00 W · DRAM 0.38 W · chip 14.78 W · system 22.3 W
+        GPU 338 MHz 9%  ·  temp CPU 52°C GPU 47°C  ·  RAM 19.6 GB / 24.0 GB · swap 1.1 GB · pressure 48%
+
+Super — 5 cores — load 34% · active 35% · 4579 MHz
+  cpu10  c2  [██████████░░░░░░░░░░░░░░░░░░░░]  33.3%   4579 MHz
+  cpu11  c2  [██████████░░░░░░░░░░░░░░░░░░░░]  33.7%   4578 MHz
+  cpu12  c2  [██████████░░░░░░░░░░░░░░░░░░░░]  34.7%   4579 MHz
+  cpu13  c2  [██████████░░░░░░░░░░░░░░░░░░░░]  33.7%   4580 MHz
+  cpu14  c2  [███████████░░░░░░░░░░░░░░░░░░░]  35.3%   4579 MHz
+
+Performance — 10 cores — load 8% · active 7% · 2016 MHz
+  cluster 0 — load 3% · active 0% · —
+  cpu0   c0  [█░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   3.0%          —
+  cpu1   c0  [█░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   2.0%          —
+  cpu2   c0  [█░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   4.0%          —
+  cpu3   c0  [█░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   3.0%          —
+  cpu4   c0  [░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   1.0%          —
+  cluster 1 — load 13% · active 15% · 2016 MHz
+  cpu5   c1  [██████░░░░░░░░░░░░░░░░░░░░░░░░]  19.8%   1921 MHz
+  cpu6   c1  [████░░░░░░░░░░░░░░░░░░░░░░░░░░]  14.0%   1934 MHz
+  cpu7   c1  [████░░░░░░░░░░░░░░░░░░░░░░░░░░]  12.9%   1967 MHz
+  cpu8   c1  [███░░░░░░░░░░░░░░░░░░░░░░░░░░░]   9.9%   1968 MHz
+  cpu9   c1  [██░░░░░░░░░░░░░░░░░░░░░░░░░░░░]   8.0%   2514 MHz
+
+   PID NAME                     USER              THR   CPU%   AVG% SUPER% QOS        CPU TIME  FOOTPRNT  WAKE/s   POWER  R
+ 89974 yes                      dev                 1   99.2   99.2      — —           0:02.08    1.1 MB       0  6080mW  
+     1 launchd                  root                —      —      —      — —                 —         —       —       —  *
+
+* restricted: some fields unreadable without root (shown as —)

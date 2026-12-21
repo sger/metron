@@ -71,7 +71,7 @@ final class MetronModel {
     @ObservationIgnored private(set) var eventLog = EventLog()
     private(set) var eventCount = 0
 
-    private(set) var thermalState = ProcessInfo.processInfo.thermalState
+    private(set) var thermalState: ProcessInfo.ThermalState
     /// The open recording, updated every tick.
     private(set) var recording: RecordingStatus? {
         didSet { if isRecording != (recording != nil) { isRecording = recording != nil } }
@@ -104,7 +104,8 @@ final class MetronModel {
 
     private static let eventLogger = Logger(subsystem: Perf.subsystem, category: "events")
 
-    init() {
+    init(thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState) {
+        thermalState = thermal
         query = QueryDefaults.load()
         highlightChanges = UserDefaults.standard.object(forKey: "highlightChanges") as? Bool ?? true
         alertRules = AlertDefaults.load()
@@ -127,7 +128,7 @@ final class MetronModel {
             return
         }
         self.sampler = sampler
-        topology = await sampler.topology()
+        apply(topology: await sampler.topology())
         let frontmost = Task { await watchFrontmostApp() }
         defer { frontmost.cancel() }
 
@@ -145,28 +146,7 @@ final class MetronModel {
             do {
                 let inspecting = selectedPid
                 let tick = try await sampler.tick(inspecting: inspecting)
-                let (snapshot, recording) = (tick.snapshot, tick.recording)
-                PerfStats.shared.record("tick", tick.duration)
-                if self.snapshot == nil {
-                    // Once per launch, in every build: shows a release build
-                    // is sampling (and whether IOReport works) without Debug logging.
-                    let power = snapshot.powerUnavailableReason.map { "unavailable (\($0))" } ?? "available"
-                    Perf.log.notice(
-                        "first snapshot: \(snapshot.processes.count) processes, \(snapshot.restrictedCount) restricted, power \(power, privacy: .public)"
-                    )
-                }
-                self.snapshot = snapshot
-                linger.ingest(snapshot)
-                error = nil
-                // An exited process keeps its last split, like its last row.
-                if inspecting == selectedPid, !tick.qosTimes.isEmpty { inspectedQos = tick.qosTimes }
-                rearrange()
-                let (_, historyDuration) = Perf.timed("history") { record(snapshot, recording: recording) }
-                PerfStats.shared.record("history", historyDuration)
-                PerfStats.shared.tickDone(
-                    processes: snapshot.processes.count,
-                    shown: arrangement.matchedCount
-                )
+                apply(tick, inspecting: inspecting, thermal: ProcessInfo.processInfo.thermalState)
             } catch {
                 self.error = String(describing: error)
             }
@@ -175,13 +155,48 @@ final class MetronModel {
 
     // MARK: Per tick
 
+    /// Takes over the topology, once, before the first tick.
+    func apply(topology: Topology) {
+        self.topology = topology
+    }
+
+    /// Everything one tick changes. `run()` calls it with live samples and
+    /// the snapshot tests with made-up ones, so it reads no clock and no
+    /// system state itself. `inspecting` is the process that
+    /// `tick.qosTimes` belongs to.
+    func apply(_ tick: SamplerActor.Tick, inspecting: Int32?, thermal: ProcessInfo.ThermalState) {
+        let snapshot = tick.snapshot
+        PerfStats.shared.record("tick", tick.duration)
+        if self.snapshot == nil {
+            // Once per launch, in every build: shows a release build
+            // is sampling (and whether IOReport works) without Debug logging.
+            let power = snapshot.powerUnavailableReason.map { "unavailable (\($0))" } ?? "available"
+            Perf.log.notice(
+                "first snapshot: \(snapshot.processes.count) processes, \(snapshot.restrictedCount) restricted, power \(power, privacy: .public)"
+            )
+        }
+        self.snapshot = snapshot
+        linger.ingest(snapshot)
+        error = nil
+        // An exited process keeps its last split, like its last row.
+        if inspecting == selectedPid, !tick.qosTimes.isEmpty { inspectedQos = tick.qosTimes }
+        rearrange()
+        let (_, historyDuration) = Perf.timed("history") {
+            record(snapshot, recording: tick.recording, thermal: thermal)
+        }
+        PerfStats.shared.record("history", historyDuration)
+        PerfStats.shared.tickDone(
+            processes: snapshot.processes.count,
+            shown: arrangement.matchedCount
+        )
+    }
+
     /// Histories, events, thermal state, recording and the inspected row.
-    private func record(_ snapshot: Snapshot, recording: RecordingStatus?) {
+    private func record(_ snapshot: Snapshot, recording: RecordingStatus?, thermal: ProcessInfo.ThermalState) {
         systemHistory.append(snapshot, pinned: query.pinned)
         processHistory.append(snapshot)
 
         var events = detector.ingest(snapshot)
-        let thermal = ProcessInfo.processInfo.thermalState
         if thermal != thermalState {
             events.append(MetronEvent(
                 time: snapshot.date, kind: .thermal, name: "Thermal state \(thermal.name)",

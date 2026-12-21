@@ -1,0 +1,72 @@
+# XcodeGen spec for the snapshot tests: pictures of Metron's screens, drawn
+# off screen from made-up data and compared with the saved ones. Run them
+# with scripts/snapshot-tests.sh, which generates the project.
+#
+# This is a project of its own because Xcode downloads every package a
+# project lists, even for a plain build. Metron.xcodeproj therefore never
+# sees the test library, and the app keeps having no third-party packages.
+name: MetronSnapshotTests
+options:
+  bundleIdPrefix: com.spirosgerokostas
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+    GCC_TREAT_WARNINGS_AS_ERRORS: YES
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+    ARCHS: arm64
+packages:
+  MetronKit:
+    path: MetronKit
+  swift-snapshot-testing:
+    url: https://github.com/pointfreeco/swift-snapshot-testing
+    exactVersion: 1.19.7
+targets:
+  MetronSnapshotTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: MetronSnapshotTests
+        excludes:
+          - __Snapshots__
+      # The app's own sources, compiled into the test bundle. There is no
+      # host app, so nothing samples this Mac. MetronApp.swift has `@main`.
+      - path: Metron
+        excludes:
+          - MetronApp.swift
+          - Assets.xcassets
+    dependencies:
+      - package: MetronKit
+      - package: swift-snapshot-testing
+        product: SnapshotTesting
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+schemes:
+  MetronSnapshotTests:
+    build:
+      targets:
+        MetronSnapshotTests: [test]
+    test:
+      config: Debug
+      targets:
+        - name: MetronSnapshotTests
+          parallelizable: false
+      # The same on every Mac, whatever its settings: US English, UTC, blue
+      # accent and overlay scroll bars. Dates are formatted for the
+      # process's region, not SwiftUI's `\.locale`, so it is set here.
+      language: en
+      region: US
+      environmentVariables:
+        TZ: UTC
+      commandLineArguments:
+        "-AppleAccentColor 4": true
+        "-AppleShowScrollBars WhenScrolling": true
+        "-AppleICUForce24HourTime NO": true
+        "-AppleICUForce12HourTime YES": true

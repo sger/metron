@@ -154,6 +154,16 @@ scripts/build-xcframework.sh
 cd apple && xcodegen && open Metron.xcodeproj
 ```
 
+### Snapshot tests
+
+`scripts/snapshot-tests.sh` draws each of the app's screens off screen from made-up data, in light and dark, and compares it with the saved picture in `apple/MetronSnapshotTests/__Snapshots__`. When a screen differs, `build/snapshot-failures` holds the saved picture, the new one and the difference.
+
+- **After an intended change:** `scripts/snapshot-tests.sh --record`, then look at the changed pictures before you commit them.
+- **After a macOS update:** fonts and controls change, so the tests are skipped until you record again. Do that from a clean checkout.
+- **`metron top`** has saved frames in `crates/metron-cli/tests/snapshots`, checked by `cargo test`. `UPDATE_SNAPSHOTS=1 cargo test` rewrites them.
+
+The tests use [swift-snapshot-testing](https://github.com/pointfreeco/swift-snapshot-testing) in a project of their own (`apple/snapshot-tests.yml`), so building the app never downloads it.
+
 ### Releasing
 
 1. Bump `version` in `Cargo.toml` and `MARKETING_VERSION` in `apple/project.yml` (the packaging script refuses mismatches), and add a `CHANGELOG.md` entry.

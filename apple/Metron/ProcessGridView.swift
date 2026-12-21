@@ -143,7 +143,8 @@ struct ProcessGridView: NSViewRepresentable {
             case .qos: 78
             case .topTier: 72
             case .history: 90
-            case .pid, .status, .threads, .cpu, .cpuAvg, .wakeups, .demoted: 64
+            case .cpuAvg: 78 // the title and the sort arrow
+            case .pid, .status, .threads, .cpu, .wakeups, .demoted: 64
             case .nice: 44
             }
         }

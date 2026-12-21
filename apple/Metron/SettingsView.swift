@@ -16,7 +16,7 @@ struct SettingsView: View {
 /// CPU alerts: when processes matching a name use more than a threshold
 /// for a while, Metron logs an event, marks the graph and, if asked, posts
 /// a notification. Alerts only watch; they never act on a process.
-private struct AlertsSettings: View {
+struct AlertsSettings: View {
     @Binding var rules: [AlertRule]
     @State private var selection: AlertRule.ID?
 
