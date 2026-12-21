@@ -42,7 +42,7 @@ public enum ProcessColumn: String, CaseIterable, Sendable {
         case .energy: "Energy"
         case .qos: "QoS"
         case .nice: "Nice"
-        case .demoted: "Demoted"
+        case .demoted: "Background"
         }
     }
 
@@ -76,6 +76,9 @@ public enum ProcessColumn: String, CaseIterable, Sendable {
         case .qos:
             "How urgent macOS considers the work: the class that used the most CPU "
                 + "this tick, or over the process's life when it is idle."
+        case .demoted:
+            "Kept off the \(topTier ?? "fastest") cores, with slower disk and network access. "
+                + "It asked for that, or Background Mode is on."
         default:
             nil
         }
@@ -162,6 +165,8 @@ public struct AppGroup: Equatable, Sendable {
     public var count: Int
     /// All of them are listed below it, none is hidden by the scope or filter.
     public var isWhole = true
+    /// Everything that runs from inside its bundle is paused.
+    public var isPaused = false
 }
 
 /// What stands in a row's Name cell.
@@ -170,8 +175,10 @@ public struct RowTitle: Equatable, Sendable {
     /// How many processes its figures add up: `12` for an app, `Σ 5` when
     /// five more are added in.
     public var badge: String?
-    /// The script an interpreter runs.
+    /// The script an interpreter runs, or that it is paused.
     public var detail: String?
+    /// It stands still until something resumes it.
+    public var isPaused = false
     /// All of it in words, for VoiceOver.
     public var spoken: String
 }
@@ -241,6 +248,11 @@ public struct ProcessArrangement: Sendable {
             title.badge = "Σ \(below)"
             title.spoken += ", and \(processes(below)) below it"
         }
+        if groups[pid]?.isPaused ?? (row.status == .stopped), !exited.contains(pid) {
+            title.isPaused = true
+            title.detail = (["Paused"] + [row.script].compactMap(\.self)).joined(separator: " · ")
+            title.spoken += ", paused"
+        }
         return title
     }
 
@@ -290,12 +302,14 @@ public struct ProcessArrangement: Sendable {
 
 /// Used at least 0.1 % of a core on average over the last 60 s, or 1 % this
 /// tick. Restricted rows have no CPU figures, so they never count as active.
+/// A paused process does, or it would vanish from the list soon after the
+/// user paused it.
 ///
 /// Many idle helpers wake for a moment every few seconds. Counting any CPU at
 /// all made 40 of them a second flick in and out of the list, which was half
 /// of the app's own CPU use.
 public func isActive(_ row: ProcessRow) -> Bool {
-    (row.cpuPct ?? 0) >= 1 || (row.cpuAvgPct ?? 0) >= 0.1
+    (row.cpuPct ?? 0) >= 1 || (row.cpuAvgPct ?? 0) >= 0.1 || row.status == .stopped && !row.restricted
 }
 
 /// Arranges `rows` for the grid. `exited` are last rows of processes that are
@@ -387,12 +401,23 @@ private func groupByApp(
     _ result: inout ProcessArrangement, included: [Int32], apps: [AppInfo], pinnedNames: Set<String>
 ) -> (roots: [Int32], children: [Int32: [Int32]]) {
     var members: [UInt64: (totals: ProcessTotals, user: String?, listed: Int)] = [:]
+    var bundles: [UInt64: String] = [:]
+    for app in apps { bundles[app.id] = app.path.map { $0 + "/" } }
+    // Whether an app is paused; nil until a process of its bundle is found.
+    var paused: [UInt64: Bool] = [:]
     for (pid, row) in result.rows where !result.exited.contains(pid) {
         guard let app = row.appId else { continue }
         var m = members[app] ?? (ProcessTotals(), row.user, 0)
         m.totals.add(row)
         if m.user != row.user { m.user = nil }
         members[app] = m
+        // Comparing paths is slow, and nearly always nothing is paused.
+        if row.status == .stopped, paused[app] == nil, let bundle = bundles[app], row.path?.hasPrefix(bundle) == true {
+            paused[app] = result.rows.values.allSatisfy {
+                $0.appId != app || $0.status == .stopped || result.exited.contains($0.pid)
+                    || $0.path?.hasPrefix(bundle) != true
+            }
+        }
     }
     // Every app keeps its row, listed or not: until the next new order the
     // grid may still show it.
@@ -400,7 +425,7 @@ private func groupByApp(
     for app in apps {
         guard let m = members[app.id] else { continue }
         result.rows[app.rowId] = app.row(m.totals, user: m.user)
-        result.groups[app.rowId] = AppGroup(count: m.totals.count)
+        result.groups[app.rowId] = AppGroup(count: m.totals.count, isPaused: paused[app.id] == true)
         if m.totals.count > 1 { rowOf[app.id] = app.rowId }
         if pinnedNames.contains(app.name) { result.pinned.insert(app.rowId) }
     }

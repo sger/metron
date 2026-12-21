@@ -252,6 +252,8 @@ private struct ProcessSection: View {
             onColumns: { model.shownColumns = $0 },
             onHold: { model.holdsOrder.toggle() },
             onQuit: { model.quit($0, force: $1) },
+            onPause: { model.setPaused($0, $1) },
+            onBackground: { model.setBackground($0, $1) },
             onTimeline: { showInTimeline(.processes(model.arrangement.historyNames($0))) }
         )
     }
@@ -281,6 +283,8 @@ private struct StatusSection: View {
             matched: model.arrangement.matched,
             busiest: model.systemHistory.points.last?.busiest.first,
             select: { model.selectedPid = $0 },
+            paused: model.paused.map(\.name),
+            resumeAll: { model.resumeAll() },
             thermal: model.thermalState,
             recording: model.recording,
             recordingError: model.recordingError,

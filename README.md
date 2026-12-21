@@ -2,7 +2,7 @@
 
 **What was your Mac doing while you weren't looking?** Metron is a process and core inspector for Apple Silicon. It shows what every process does and which core tier it runs on, and it can record that in the background, so you can look up last night's fan noise in the morning.
 
-It needs no root, and it only reads. The one exception is Quit in the app, which you choose and confirm.
+It needs no root. Metron changes only what you click, never by itself. Quit always asks first.
 
 ![The Timeline window: an hour of load per core tier, with three processes drawn as lines under it and the totals per process name](apple/MetronSnapshotTests/__Snapshots__/ScreenTests/timeline-lines.light.png)
 
@@ -46,7 +46,7 @@ This builds it from source and installs `metron`. The crates aren't published on
 
 ## What Metron never does
 
-- **Never changes a process.** No priority, QoS or affinity calls. The one exception is Quit and Force Quit in the app: only for your own processes, only when you choose it, and only after you confirm. The command line tool, the background recorder and alerts can't change anything.
+- **Never changes a process by itself.** In the app you can quit, force quit, pause or slow down your own processes. That happens only when you choose it, and Quit asks first. When you quit Metron, it resumes what it paused. The command line tool, the background recorder and alerts can't change anything.
 - **No sudo, no kernel extension, no helper running as root.** What macOS doesn't show without root, Metron marks as [restricted](#without-root).
 - **No telemetry and no outbound network connections.** "Check for Updates" only opens the release page in your browser.
 - **Never keeps command lines.** Arguments can hold passwords. Metron reads them only to tell five `python3` apart, and keeps nothing but the script's file name, for the live figures and JSON. The history and the Prometheus endpoint don't have it. The inspector reads the full command line of the selected process when you click Show, and forgets it when you select another.
@@ -60,7 +60,7 @@ This builds it from source and installs `metron`. The crates aren't published on
 - **Per-core load**, grouped by tier and cluster. Cluster membership comes from the IODeviceTree. On M5 Pro the Super cores are logical CPUs 10–14, not 0–4.
 - **Frequency and residency** per core, per cluster and per tier, from IOReport via [macmon](https://github.com/vladkens/macmon).
 - **Power:** CPU, GPU, ANE, DRAM, whole chip and whole system. CPU power says whether it is measured or estimated. Also GPU frequency, temperatures, fans and memory pressure.
-- **Processes:** CPU %, 60 s average CPU, the part that ran on the fastest tier, QoS class, CPU time, memory footprint, threads, disk I/O, wakeups, energy (power), nice, status, executable path and the Darwin background ("demoted") flag. In the app they appear as a tree, grouped by app, or as a flat list, sortable by any column, with an All/Active toggle and a [search](#searching-the-list).
+- **Processes:** CPU %, 60 s average CPU, the part that ran on the fastest tier, QoS class, CPU time, memory footprint, threads, disk I/O, wakeups, energy (power), nice, status, executable path and whether macOS runs it in the background (`demoted` in JSON and CSV). In the app they appear as a tree, grouped by app, or as a flat list, sortable by any column, with an All/Active toggle and a [search](#searching-the-list).
 - **System:** load average and uptime.
 
 The macOS app adds:
@@ -190,6 +190,17 @@ scrape_configs:
 | `!helper` | everything without the word. Works with the others too. |
 | `"visual studio"` | words with a space between them |
 
+### Pausing a process and Background Mode
+
+Right-click a row, or use the button in the inspector or the Process menu. Both work at once, without a question, because the same menu item undoes them. They only work for your own processes, and not for Metron itself.
+
+- **Pause** stops a process until you resume it. An app is paused together with its helpers; programs you started from it go on. The list says "Paused", and the status bar has a button to resume everything you paused.
+  - When you quit Metron, it resumes what it paused. If Metron crashes, the process stays paused. The list still says so, and you can resume it there.
+  - Network connections of a paused process may break, and programs that talk to it may wait. An app you pause doesn't react to clicks.
+  - A command you pause in a terminal goes on in the background when you resume it. Type `fg` to get it back.
+  - Metron doesn't pause parts of macOS, such as the Finder or the Dock, because that could freeze your Mac.
+- **Background Mode** keeps a process off the fastest cores and slows its disk and network use. That suits a long build or an export you aren't waiting for. It covers everything the process started, and what it starts later. It stays on until you turn it off or the process ends, also after you quit Metron. Some processes put themselves in the background. Only they can change that.
+
 ### Quitting a process
 
 Right-click a row, or use the button in the inspector or ⌥⌘Q. Metron names the process and its PID and asks first.
@@ -286,7 +297,7 @@ The tests use [swift-snapshot-testing](https://github.com/pointfreeco/swift-snap
    - Alerts: with the recorder on, set one that fires soon (`*` above 50% for 5 s, with a notification). Click the notification: the Timeline opens at that moment. Do it again with every window closed and only the menu-bar item left.
    - Menu bar: turn the item on in Settings › General and close every window. The Dock icon goes, the item stays. Click it and choose Open Metron: the window and the Dock icon come back. Close it again, wait two minutes, quit from the panel and start Metron: the window opens.
    - Turn the item off and close the window: Metron quits.
-   - List: switch to Apps, open one, close a row in the tree and press Space to hold the order. Quit a harmless process (`sleep 600`) with a right-click.
+   - List: switch to Apps, open one, close a row in the tree and press Space to hold the order. Quit a harmless process (`sleep 600`) with a right-click. Pause another one, quit Metron, and check with `ps -o stat` that it runs again (no `T`).
    - Tiles: click each one, and a process in its details. Hover the graph; with the recorder on, click it: the Timeline opens at that moment.
    - First launch: `defaults delete com.spirosgerokostas.metron welcomed`, then open Metron. Not Now changes nothing and the sheet stays away. The empty Timeline has the switch for the recorder too. In System Settings › General › Login Items, see what name the recorder has.
    - Help › What Metron Can Read Here: nothing says "Not available", and Copy works.

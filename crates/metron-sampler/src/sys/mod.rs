@@ -170,12 +170,17 @@ impl Collector {
             rusage = Err(libc::EPERM);
             darwin_bg = Err(libc::EPERM);
         } else {
-            (bsd, task) = match libproc::all_info(pid, &self.timebase) {
-                Ok((bsd, task)) => (Ok(bsd), Ok(task)),
+            let who;
+            (who, task) = match libproc::all_info(pid, &self.timebase) {
+                Ok((who, task)) => (Ok(who), Ok(task)),
                 Err(_) => (
                     libproc::bsd_info(pid),
                     libproc::task_info(pid, &self.timebase),
                 ),
+            };
+            (bsd, darwin_bg) = match who {
+                Ok((bsd, background)) => (Ok(bsd), Ok(background)),
+                Err(e) => (Err(e), Err(e)),
             };
             if bsd.as_ref().err() == Some(&libc::ESRCH) {
                 return None;
@@ -185,7 +190,6 @@ impl Collector {
                 Err(_) => libproc::short_bsd_info(pid),
             };
             rusage = libproc::rusage(pid, &self.timebase);
-            darwin_bg = libproc::darwin_bg(pid);
         }
         let refused = [
             bsd.as_ref().err(),
@@ -239,7 +243,7 @@ pub(crate) fn now_ns() -> u64 {
 pub(crate) fn command_line(pid: i32, start_time_ms: u64) -> Option<Vec<String>> {
     let args = libproc::command_line(pid, usize::MAX)?;
     // Checked afterwards: then they were read while it was still running.
-    let started = libproc::bsd_info(pid).ok()?.start_time_us? / 1000;
+    let started = libproc::bsd_info(pid).ok()?.0.start_time_us? / 1000;
     (started == start_time_ms).then_some(args)
 }
 

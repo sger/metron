@@ -17,6 +17,9 @@ struct StatusBarView: View {
     var busiest: BusyName?
     /// Selects a process.
     var select: (Int32) -> Void = { _ in }
+    /// What the user paused, by name.
+    var paused: [String] = []
+    var resumeAll: () -> Void = {}
     let thermal: ProcessInfo.ThermalState
     let recording: RecordingStatus?
     let recordingError: String?
@@ -29,6 +32,21 @@ struct StatusBarView: View {
                 HStack(spacing: 16) { figures }.fixedSize()
             }
             .fixedSize(horizontal: false, vertical: true)
+            if !paused.isEmpty {
+                HStack(spacing: 6) {
+                    Label(
+                        paused.count == 1 ? "\(paused[0]) paused" : "\(paused.count) paused",
+                        systemImage: "pause.circle.fill"
+                    )
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+                    .help(paused.joined(separator: ", ") + "\nMetron resumes what it paused when you quit it.")
+                    Button(paused.count == 1 ? "Resume" : "Resume All", action: resumeAll)
+                        .controlSize(.mini)
+                }
+                .frame(maxWidth: 260)
+                .fixedSize(horizontal: true, vertical: false)
+            }
             // Outside the scrolling part, so its changing length moves nothing.
             if let busiest {
                 Button { select(busiest.pid) } label: {

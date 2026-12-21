@@ -47,7 +47,7 @@ fn source_label(s: FieldSource) -> &'static str {
         FieldSource::BsdInfo => "PROC_PIDTBSDINFO",
         FieldSource::TaskInfo => "PROC_PIDTASKINFO",
         FieldSource::Rusage => "proc_pid_rusage",
-        FieldSource::DarwinBg => "PRIO_DARWIN_PROCESS",
+        FieldSource::DarwinBg => "pbi_flags",
     }
 }
 

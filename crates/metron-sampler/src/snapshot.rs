@@ -192,7 +192,7 @@ pub enum FieldSource {
     TaskInfo,
     /// `proc_pid_rusage`: CPU time, footprint, disk, wakeups, energy.
     Rusage,
-    /// `getpriority(PRIO_DARWIN_PROCESS)`: demoted flag.
+    /// `pbi_flags` of `PROC_PIDTBSDINFO`: demoted flag.
     DarwinBg,
 }
 

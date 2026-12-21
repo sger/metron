@@ -166,4 +166,31 @@ import Testing
         #expect(a.title(of: 7) == RowTitle(name: "python3", detail: "train.py", spoken: "python3, train.py"))
         #expect(a.totalsNote(for: 7) == nil && a.title(of: 8).name == "")
     }
+
+    @Test func pausedRowsSaySo() {
+        var script = row(7, "python3", script: "train.py")
+        script.status = .stopped
+        let title = arrange([script], query: ProcessQuery()).title(of: 7)
+        #expect(title == RowTitle(
+            name: "python3", detail: "Paused · train.py", isPaused: true, spoken: "python3, train.py, paused"
+        ))
+        #expect(!arrange([], exited: [script], query: ProcessQuery()).title(of: 7).isPaused)
+
+        // An app is paused when everything of its bundle is; what was only
+        // started from it doesn't count.
+        var rows = rows
+        for (i, name) in [(1, "MacOS/Orbit"), (2, "Helpers/Orbit Helper")] {
+            rows[i].path = "/Applications/Orbit.app/Contents/" + name
+        }
+        rows[3].path = "/usr/local/bin/build"
+        #expect(!byApp(rows).title(of: orbit).isPaused)
+        rows[1].status = .stopped
+        #expect(!byApp(rows).title(of: orbit).isPaused)
+        rows[2].status = .stopped
+        let paused = byApp(rows).title(of: orbit)
+        #expect(paused.isPaused && paused.detail == "Paused" && paused.spoken == "Orbit, 3 processes, paused")
+        // Only the other program stands still.
+        (rows[1].status, rows[2].status, rows[3].status) = (.running, .running, .stopped)
+        #expect(!byApp(rows).title(of: orbit).isPaused)
+    }
 }

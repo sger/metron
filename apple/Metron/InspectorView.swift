@@ -17,6 +17,7 @@ struct InspectorView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Header(
+                        model: model,
                         row: row,
                         exited: model.inspectedExited,
                         pinned: model.query.pinned.contains(row.name),
@@ -69,7 +70,32 @@ struct InspectorView: View {
     }
 }
 
+/// Pause or Resume, and Background Mode, for the selected process.
+struct PauseButtons: View {
+    let model: MetronModel
+
+    var body: some View {
+        let offer = model.offer
+        let state = offer?.state ?? .init()
+        Button(state.isPaused ? "Resume" : "Pause") {
+            if let pid = model.selectedPid { model.setPaused(pid, !state.isPaused) }
+        }
+        .disabled(offer == nil || offer?.pauseRefusal != nil)
+        .help(offer?.pauseRefusal?.reason ?? ProcessActions.pauseHelp)
+        Toggle("Background Mode", isOn: Binding(
+            get: { state.background != .off },
+            set: { on in if let pid = model.selectedPid { model.setBackground(pid, on) } }
+        ))
+        .disabled(offer == nil || offer?.refusal != nil || state.background == .chosen)
+        .help(offer?.refusal?.reason
+            ?? (state.background == .chosen
+                ? ProcessActions.ownBackgroundHelp
+                : ProcessActions.backgroundHelp(topTier: model.topology?.splitTierName)))
+    }
+}
+
 private struct Header: View {
+    let model: MetronModel
     let row: ProcessRow
     let exited: Bool
     let pinned: Bool
@@ -98,15 +124,17 @@ private struct Header: View {
                 .accessibilityLabel(pinned ? "Unpin" : "Pin")
                 .help(pinned ? "Stop keeping “\(row.name)” at the top" : "Keep every “\(row.name)” at the top and on the CPU graph")
                 Menu {
+                    PauseButtons(model: model)
+                    Divider()
                     Button("Quit…") { quit(false) }
                     Button("Force Quit…") { quit(true) }
                 } label: {
-                    Image(systemName: "xmark.octagon")
+                    Image(systemName: "ellipsis.circle")
                 }
                 .fixedSize()
                 .disabled(exited || row.restricted)
-                .help("Quit or force quit. Metron asks first.")
-                .accessibilityLabel("Quit")
+                .help("Pause, Background Mode, Quit")
+                .accessibilityLabel("Actions")
             }
             HStack(spacing: 6) {
                 // A bare number gets a thousands separator.
@@ -257,7 +285,7 @@ private struct Details: View {
                 if row.pid > 0 {
                     item("QoS", text(.qos))
                     item("Nice", text(.nice))
-                    item("Demoted", row.demoted.map { $0 ? "Yes (Darwin background)" : "No" } ?? ProcessFormat.missing)
+                    item("In background", row.demoted.map { $0 ? "Yes" : "No" } ?? ProcessFormat.missing)
                 }
                 if let app { item("App", app) }
                 if let ppid = row.ppid { item("Parent PID", String(ppid)) }

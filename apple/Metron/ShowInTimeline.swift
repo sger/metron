@@ -31,7 +31,7 @@ extension MetronEvent {
     var processNames: [String] {
         switch kind {
         case .spike, .alert: [name]
-        case .started, .exited, .quit: pid == nil ? [] : [name]
+        case .started, .exited, .quit, .action: pid == nil ? [] : [name]
         case .thermal, .frontmost, .recording: []
         }
     }

@@ -49,6 +49,10 @@ struct ProcessGridView: NSViewRepresentable {
     var onHold: () -> Void = {}
     /// Quit or force quit, after asking.
     var onQuit: (Int32, _ force: Bool) -> Void = { _, _ in }
+    /// Pause or resume.
+    var onPause: (Int32, _ pauses: Bool) -> Void = { _, _ in }
+    /// Turn Background Mode on or off.
+    var onBackground: (Int32, _ on: Bool) -> Void = { _, _ in }
     /// Draw a row's processes in the Timeline.
     var onTimeline: (Int32) -> Void = { _ in }
 
@@ -687,6 +691,20 @@ struct ProcessGridView: NSViewRepresentable {
             menu.addItem(copyItem)
             menu.addItem(.separator())
             let target = ProcessActions.target(pid, in: arrangement)
+            let offer = ProcessActions.offer(target)
+            let state = offer.state
+            add(state.isPaused ? "Resume" : "Pause", #selector(pause(_:)), NSNumber(value: pid), to: menu)
+            menu.items.last?.tag = state.isPaused ? 0 : 1
+            menu.items.last?.toolTip = offer.pauseRefusal?.reason ?? ProcessActions.pauseHelp
+            if offer.pauseRefusal != nil { menu.items.last?.action = nil }
+            add("Background Mode", #selector(background(_:)), NSNumber(value: pid), to: menu)
+            menu.items.last?.tag = state.background == .off ? 1 : 0
+            menu.items.last?.state = state.background == .off ? .off : .on
+            menu.items.last?.toolTip = offer.refusal?.reason
+                ?? (state.background == .chosen
+                    ? ProcessActions.ownBackgroundHelp : ProcessActions.backgroundHelp(topTier: parent?.topTier))
+            if offer.refusal != nil || state.background == .chosen { menu.items.last?.action = nil }
+            menu.addItem(.separator())
             for force in [false, true] {
                 let item = NSMenuItem(
                     title: force ? "Force Quit…" : "Quit…",
@@ -700,6 +718,17 @@ struct ProcessGridView: NSViewRepresentable {
                 }
                 menu.addItem(item)
             }
+        }
+
+        /// The tag says which way.
+        @objc private func pause(_ sender: NSMenuItem) {
+            guard let pid = (sender.representedObject as? NSNumber)?.int32Value else { return }
+            parent?.onPause(pid, sender.tag == 1)
+        }
+
+        @objc private func background(_ sender: NSMenuItem) {
+            guard let pid = (sender.representedObject as? NSNumber)?.int32Value else { return }
+            parent?.onBackground(pid, sender.tag == 1)
         }
 
         @objc private func quit(_ sender: NSMenuItem) {
@@ -1075,7 +1104,7 @@ final class ProcessCell: NSTableCellView {
     private let label = CellLabel(labelWithString: "")
     /// Only rows that add up several processes have one.
     private var badge: BadgeLabel?
-    /// Only interpreters have one: their script.
+    /// Only interpreters have one, their script, and what is paused.
     private var detail: NSTextField?
     /// Only name cells of pinned rows have one.
     private var pin: NSImageView?
@@ -1101,6 +1130,12 @@ final class ProcessCell: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("not used")
+    }
+
+    /// Orange that can still be read as text on white.
+    private static let pausedColor = NSColor(name: nil) {
+        $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? .systemOrange : NSColor(srgbRed: 0.72, green: 0.35, blue: 0, alpha: 1)
     }
 
     /// A label a point too narrow already cuts its text off.
@@ -1232,6 +1267,10 @@ final class ProcessCell: NSTableCellView {
             new.setAccessibilityElement(false)
             addSubview(new)
             detail = new
+        }
+        if let detail {
+            let color: NSColor = title.isPaused ? Self.pausedColor : .secondaryLabelColor
+            if detail.textColor != color { detail.textColor = color }
         }
         if let detail, detail.isHidden != (title.detail == nil) || detail.stringValue != title.detail ?? "" {
             detail.stringValue = title.detail ?? ""

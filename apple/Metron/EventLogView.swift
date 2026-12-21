@@ -82,6 +82,7 @@ private struct EventRow: View {
         case .recording: "record.circle"
         case .alert: "bell.fill"
         case .quit: "xmark.octagon"
+        case .action: "hand.point.up.left"
         }
     }
 
@@ -94,7 +95,7 @@ private struct EventRow: View {
         case .frontmost: .blue
         case .recording: .red
         case .alert: .red
-        case .quit: .secondary
+        case .quit, .action: .secondary
         }
     }
 }

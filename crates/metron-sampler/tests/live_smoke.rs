@@ -116,3 +116,43 @@ fn command_line_of_our_own_process_only() {
     assert_eq!(metron_sampler::command_line(me, started - 1), None);
     assert_eq!(metron_sampler::command_line(1, 0), None);
 }
+
+/// A program that asked for the background, as `taskpolicy -b` starts it.
+#[test]
+fn background_processes_are_marked() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    let script = "echo ready; read _";
+    let mut children = [
+        Command::new("/usr/sbin/taskpolicy")
+            .args(["-b", "/bin/sh", "-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("taskpolicy starts"),
+        Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("sh starts"),
+    ];
+    for child in &mut children {
+        let mut line = String::new();
+        BufReader::new(child.stdout.as_mut().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "ready\n");
+    }
+    let snap = Sampler::without_power().unwrap().tick().unwrap();
+    let demoted = children.each_ref().map(|child| {
+        let row = snap.processes.iter().find(|p| p.pid == child.id() as i32);
+        row.expect("child listed").demoted
+    });
+    for mut child in children {
+        drop(child.stdin.take()); // `read` ends, and the shell with it
+        child.wait().unwrap();
+    }
+    assert_eq!(demoted, [Some(true), Some(false)]);
+}

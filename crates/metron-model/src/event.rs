@@ -33,6 +33,9 @@ pub enum EventKind {
     Recording,
     /// The user quit a process from the app, after a confirmation.
     Quit,
+    /// The user paused or resumed a process from the app, or turned its
+    /// Background Mode on or off.
+    Action,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

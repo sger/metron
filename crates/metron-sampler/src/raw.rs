@@ -123,7 +123,8 @@ pub struct RawProcess {
     pub bsd_fallback: Option<RawBsdInfo>,
     pub task: Result<RawTaskInfo, i32>,
     pub rusage: Result<RawRusage, i32>,
-    /// `getpriority(PRIO_DARWIN_PROCESS)`: is the process darwin-backgrounded.
+    /// `pbi_flags`: is the process darwin-backgrounded, by itself or from
+    /// outside. Up to 0.2.0 this came from `getpriority`, which always said no.
     pub darwin_bg: Result<bool, i32>,
     /// Resolved from `bsd.uid`; `None` when the uid has no passwd entry.
     pub user: Option<String>,

@@ -60,7 +60,7 @@ public enum ProcessFormat {
             return r.energyNj.map { String(format: "%.1f J since launch", Double($0) / 1e9) }
         case .status:
             switch r.status {
-            case .stopped: return "Stopped by a signal or a debugger"
+            case .stopped: return "It stands still: paused here, or stopped by a signal or a debugger"
             case .zombie: return "Exited; waiting for its parent to collect its exit status"
             default: return nil
             }
@@ -75,7 +75,7 @@ public enum ProcessFormat {
         case .idle: "Starting"
         case .running: "Running"
         case .sleeping: "Sleeping"
-        case .stopped: "Stopped"
+        case .stopped: "Paused"
         case .zombie: "Zombie"
         case nil: missing
         }
@@ -85,7 +85,7 @@ public enum ProcessFormat {
     /// "running", so the others say nothing.
     public static func notableStatus(_ s: ProcessStatus?) -> String? {
         switch s {
-        case .stopped: "Stopped"
+        case .stopped: "Paused"
         case .zombie: "Zombie"
         default: nil
         }

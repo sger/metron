@@ -19,7 +19,7 @@ enum AboutPanel {
         ]
         let text = NSMutableAttributedString(
             string: """
-                Metron only reads. The one exception is Quit, which you choose and confirm.
+                Metron changes only what you click, never by itself. Quit always asks first.
                 No sudo, no kernel extension, no telemetry, no network connections.
                 It never keeps command lines or looks at what goes over the network.
                 Background recording is off until you turn it on, and stays on this Mac.

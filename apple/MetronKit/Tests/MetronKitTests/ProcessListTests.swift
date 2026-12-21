@@ -20,6 +20,8 @@ private let sample: [ProcessRow] = [
         #expect(isActive(row(1, cpu: 0, avg: 0.1)))
         #expect(!isActive(row(1, cpu: 0, avg: 0.09)))
         #expect(!isActive(row(1, cpu: nil))) // restricted: no evidence
+        // Paused, it would leave the list before anyone could resume it.
+        #expect(isActive(row(1, cpu: 0, avg: 0, status: .stopped)) && !isActive(row(1, cpu: nil, status: .stopped)))
     }
 
     @Test func filterMatchesNameUserOrPidPrefix() {
@@ -150,7 +152,7 @@ private let sample: [ProcessRow] = [
         #expect(ProcessFormat.text(.status, row(1, status: .running)) == "")
         #expect(ProcessFormat.text(.status, row(1, status: .sleeping)) == "")
         #expect(ProcessFormat.text(.status, row(1, status: nil)) == "")
-        #expect(ProcessFormat.text(.status, row(1, status: .stopped)) == "Stopped")
+        #expect(ProcessFormat.text(.status, row(1, status: .stopped)) == "Paused")
         #expect(ProcessFormat.text(.status, row(1, status: .zombie)) == "Zombie")
         #expect(ProcessFormat.tooltip(.status, row(1, status: .running)) == nil)
         #expect(ProcessFormat.tooltip(.status, row(1, status: .zombie)) != nil)

@@ -43,7 +43,7 @@ struct MetronApp: App {
                 Menu("Tiles") { TileToggles(model: model) }
             }
             CommandGroup(after: .textEditing) { FindButton() }
-            CommandMenu("Process") { QuitButtons(model: model) }
+            CommandMenu("Process") { ProcessButtons(model: model) }
             CommandGroup(replacing: .help) {
                 Button("Metron Help") {
                     NSWorkspace.shared.open(URL(string: "https://github.com/sger/metron#readme")!)
@@ -147,11 +147,15 @@ private struct TileToggles: View {
     }
 }
 
-/// For the selected process or app. Both ask first.
-private struct QuitButtons: View {
+/// For the selected process or app. Quitting asks first.
+private struct ProcessButtons: View {
     let model: MetronModel
 
     var body: some View {
+        PauseButtons(model: model)
+        Button("Resume All Paused") { model.resumeAll() }
+            .disabled(model.paused.isEmpty)
+        Divider()
         Group {
             Button("Quit Process…") { quit(force: false) }
                 .keyboardShortcut("q", modifiers: [.command, .option])

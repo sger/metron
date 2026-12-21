@@ -3,7 +3,8 @@ import Foundation
 import MetronKit
 import Testing
 
-/// Quitting, against processes these tests start themselves.
+/// Quitting, pausing and Background Mode, against processes these tests start
+/// themselves.
 @Suite(.serialized) @MainActor struct ProcessActionsTests {
     /// Something that would run for a minute, and what Metron knows of it.
     private func sleeper(_ arguments: [String] = ["-c", "exec sleep 60"]) throws -> (Process, ProcessActions.Target) {
@@ -135,6 +136,198 @@ import Testing
         #expect(processes[1].terminationStatus == SIGTERM && processes[2].isRunning)
         // Nothing of the app itself is left.
         #expect(target([rows[2]]) == .failure(.noMainProcess))
+    }
+
+    // MARK: Pause
+
+    private func state(_ process: Process) -> ProcessActions.State? { ProcessActions.state(process.processIdentifier) }
+
+    @Test func pausingAndResuming() throws {
+        let (process, target) = try sleeper()
+        defer { process.terminate() }
+        #expect(ProcessActions.offer(.success(target)) == .init())
+        try ProcessActions.pause(target)
+        #expect(state(process)?.isPaused == true && process.isRunning)
+        #expect(ProcessActions.offer(.success(target)).state.isPaused)
+        try ProcessActions.resume(target)
+        #expect(state(process)?.isPaused == false)
+        // A pid that was given to somebody else.
+        var other = target
+        other.startTimeMs -= 1
+        #expect(throws: ProcessActions.Refusal.gone) { try ProcessActions.pause(other) }
+        #expect(state(process)?.isPaused == false)
+        #expect(ProcessActions.offer(.success(other)).pauseRefusal == .gone)
+    }
+
+    /// It could never react, and Quit would seem to do nothing.
+    @Test func quittingWhatIsPausedWorks() throws {
+        let (process, target) = try sleeper()
+        try ProcessActions.pause(target)
+        try ProcessActions.quit(target, force: false)
+        process.waitUntilExit()
+        #expect(process.terminationStatus == SIGTERM)
+    }
+
+    @Test func anAppIsPausedWithItsHelpers() throws {
+        let (processes, rows, app) = try madeUpApp()
+        defer { processes.forEach { kill($0.processIdentifier, SIGKILL) } }
+        var query = ProcessQuery()
+        (query.layout, query.scope) = (.apps, .all)
+        let target = try ProcessActions.target(app.rowId, in: arrange(rows, apps: [app], query: query)) { pid, _ in
+            pid == rows[0].pid
+        }.get()
+        try ProcessActions.pause(target)
+        // What was only started from it goes on.
+        #expect(processes.map { state($0)?.isPaused } == [true, true, false])
+        try ProcessActions.resume(target)
+        #expect(processes.map { state($0)?.isPaused } == [false, false, false])
+    }
+
+    @Test func macOSItselfIsNeverPaused() throws {
+        for path in [
+            "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder", "/usr/libexec/secd", "/usr/sbin/cfprefsd",
+            "/System/Library/Frameworks/WebKit.framework/x", "/Library/Apple/System/Library/x", nil,
+        ] { #expect(ProcessActions.isPartOfMacOS(path)) }
+        for path in [
+            "/Applications/Orbit.app/Contents/MacOS/Orbit", "/usr/bin/make", "/bin/sleep", "/opt/homebrew/bin/node",
+            "/System/Applications/Notes.app/Contents/MacOS/Notes",
+            "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari",
+        ] { #expect(!ProcessActions.isPartOfMacOS(path)) }
+
+        var (process, target) = try sleeper()
+        defer { process.terminate() }
+        target.path = "/usr/libexec/something"
+        #expect(throws: ProcessActions.Refusal.partOfMacOS) { try ProcessActions.pause(target) }
+        #expect(state(process)?.isPaused == false)
+        let offer = ProcessActions.offer(.success(target))
+        #expect(offer.pauseRefusal == .partOfMacOS && offer.refusal == nil)
+        // Something else stopped it: that can be undone.
+        kill(target.pid, SIGSTOP)
+        #expect(ProcessActions.offer(.success(target)).pauseRefusal == nil)
+        try ProcessActions.resume(target)
+        #expect(state(process)?.isPaused == false)
+    }
+
+    @Test func othersCannotBePausedNorSlowedDown() {
+        for pid: Int32 in [1, 0, -1, getpid()] {
+            let target = ProcessActions.Target(pid: pid, startTimeMs: 1, name: "", isApp: false, path: "/bin/x")
+            let refusal: ProcessActions.Refusal = pid == getpid() ? .metron : .notYours
+            #expect(throws: refusal) { try ProcessActions.pause(target) }
+            #expect(throws: refusal) { try ProcessActions.setBackground(true, for: target) }
+            #expect(ProcessActions.offer(.success(target)).refusal == refusal)
+        }
+    }
+
+    // MARK: Background Mode
+
+    /// A shell that starts another one, which starts a third. They print
+    /// their pids and then wait.
+    private func family() throws -> (process: Process, target: ProcessActions.Target, children: [Int32]) {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(filePath: "/bin/sh")
+        process.arguments = ["-c", "sh -c 'echo $$; sleep 60 & echo $!; wait' & wait"]
+        process.standardOutput = output
+        try process.run()
+        var text = ""
+        while text.split(separator: "\n").count < 2 || !text.hasSuffix("\n") {
+            text += String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+        }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        try #require(proc_pidinfo(process.processIdentifier, PROC_PIDTBSDINFO, 0, &info, size) == size)
+        let start = info.pbi_start_tvsec * 1000 + info.pbi_start_tvusec / 1000
+        let target = try ProcessActions.target(Self.row(process.processIdentifier, startTimeMs: start)).get()
+        return (process, target, text.split(separator: "\n").compactMap { Int32($0) })
+    }
+
+    @Test func backgroundModeReachesWhatItStarted() throws {
+        let (process, target, children) = try family()
+        defer { (children + [process.processIdentifier]).forEach { kill($0, SIGKILL) } }
+        #expect(children.count == 2)
+        let all = [target.pid] + children
+        try ProcessActions.setBackground(true, for: target)
+        #expect(all.map { ProcessActions.state($0)?.background } == [.on, .on, .on])
+        // Not Metron, whose child this is.
+        #expect(ProcessActions.state(getpid())?.background == .off)
+        try ProcessActions.setBackground(false, for: target)
+        #expect(all.map { ProcessActions.state($0)?.background } == [.off, .off, .off])
+    }
+
+    /// `taskpolicy -b` makes the program ask for it itself.
+    @Test func whatAProcessChoseItselfStays() throws {
+        let process = Process(), output = Pipe(), input = Pipe()
+        process.executableURL = URL(filePath: "/usr/sbin/taskpolicy")
+        process.arguments = ["-b", "/bin/sh", "-c", "echo; read _"]
+        (process.standardOutput, process.standardInput) = (output, input)
+        try process.run()
+        defer { process.terminate() }
+        _ = output.fileHandleForReading.availableData
+        #expect(state(process)?.background == .chosen)
+    }
+
+    // MARK: From the app
+
+    /// A model whose list has one process of ours in it.
+    private func model(_ target: ProcessActions.Target) -> MetronModel {
+        let model = MetronModel(thermal: .nominal)
+        model.query = ProcessQuery(scope: .all, layout: .flat)
+        model.alertRules = []
+        apply(target, to: model)
+        model.selectedPid = target.pid
+        return model
+    }
+
+    private func apply(_ target: ProcessActions.Target, to model: MetronModel) {
+        var snapshot = Fixture.snapshot()
+        snapshot.apps = []
+        snapshot.processes = [Self.row(target.pid, startTimeMs: target.startTimeMs)]
+        model.apply(
+            .init(snapshot: snapshot, events: [], duration: .zero, recording: nil, qosTimes: []),
+            inspecting: nil, thermal: .nominal
+        )
+    }
+
+    @Test func theModelRemembersWhatItPaused() throws {
+        let (process, target) = try sleeper()
+        defer { process.terminate() }
+        let model = model(target)
+        #expect(model.offer == .init() && model.paused.isEmpty)
+        model.setPaused(target.pid, true)
+        #expect(state(process)?.isPaused == true)
+        #expect(model.paused.map(\.pid) == [target.pid] && model.offer?.state.isPaused == true)
+        apply(target, to: model)
+        #expect(model.paused.count == 1)
+
+        // Something else resumes it.
+        kill(target.pid, SIGCONT)
+        apply(target, to: model)
+        #expect(model.paused.isEmpty && model.offer?.state.isPaused == false)
+
+        model.setPaused(target.pid, true)
+        model.resumeAll()
+        #expect(state(process)?.isPaused == false && model.paused.isEmpty)
+        model.setBackground(target.pid, true)
+        #expect(model.offer?.state.background == .on)
+        model.setBackground(target.pid, false)
+        #expect(state(process)?.background == .off)
+        #expect(model.eventLog.entries.map(\.event.detail) == [
+            "you paused it", "you paused it", "you resumed it",
+            "you turned Background Mode on", "you turned Background Mode off",
+        ])
+        #expect(model.eventLog.entries.allSatisfy { $0.event.kind == .action && $0.event.pid == target.pid })
+    }
+
+    @Test func quittingMetronResumesWhatItPaused() throws {
+        let (process, target) = try sleeper()
+        let (other, otherTarget) = try sleeper()
+        defer { [process, other].forEach { kill($0.processIdentifier, SIGKILL) } }
+        // Not paused here, so not Metron's to resume.
+        kill(otherTarget.pid, SIGSTOP)
+        let model = model(target)
+        model.setPaused(target.pid, true)
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        #expect(state(process)?.isPaused == false && model.paused.isEmpty)
+        #expect(state(other)?.isPaused == true)
     }
 
     @Test func theQuestionSaysWhatHappens() {

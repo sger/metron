@@ -166,6 +166,12 @@ import Testing
         expectPicture(grid(model), "grid-closed", .light, width: 1000, height: 340)
     }
 
+    /// A paused process, pinned so that it stands first.
+    @Test(arguments: Look.allCases) func gridPaused(_ look: Look) {
+        let model = Fixture.model(pinned: ["paused-job"], layout: .flat)
+        expectPicture(grid(model), "grid-paused", look, width: 1000, height: 130)
+    }
+
     /// The arrow stands beside the name and doesn't move it.
     @Test(arguments: Look.allCases) func gridSorted(_ look: Look) {
         let model = Fixture.model(inspecting: nil, pinned: [], layout: .flat)
@@ -279,6 +285,21 @@ import Testing
     @Test(arguments: Look.allCases) func statusBarRecording(_ look: Look) {
         let bar = statusBar(tiers: true, recording: Fixture.recording)
         expectPicture(bar, "status-bar-recording", look, width: 1600, height: 28)
+    }
+
+    @Test(arguments: Look.allCases) func statusBarPaused(_ look: Look) {
+        func bar(_ paused: [String]) -> some View {
+            StatusBarView(
+                snapshot: Fixture.snapshot(), showTiers: false, own: nil, shown: 9,
+                busiest: BusyName(name: "compiler", count: 1, cpuPct: 310, pid: Fixture.compiler), paused: paused,
+                thermal: .nominal, recording: nil, recordingError: nil, error: nil
+            )
+        }
+        let both = VStack(spacing: 0) {
+            bar(["Orbit"])
+            bar(["Orbit", "paused-job"])
+        }
+        expectPicture(both, "status-bar-paused", look, width: 1000, height: 60)
     }
 
     @Test func statusBarWithoutPower() {

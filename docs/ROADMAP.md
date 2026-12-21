@@ -1,12 +1,12 @@
 # Roadmap
 
-Metron is a free, open-source, read-only inspector for processes and CPU cores. It shows both what each process did over time and how the load spreads over the CPU's core tiers, with their frequency, residency and power. Several Mac apps now show core tiers, and several list every process. In December 2026 we found none that also keeps a history of each process next to the core tiers. That history is what Metron is about.
+Metron is a free, open-source inspector for processes and CPU cores. It shows both what each process did over time and how the load spreads over the CPU's core tiers, with their frequency, residency and power. Several Mac apps now show core tiers, and several list every process. In December 2026 we found none that also keeps a history of each process next to the core tiers. That history is what Metron is about.
 
 This roadmap takes Metron from a Mac app to macOS and Windows. Mac and Windows milestones alternate.
 
 **What never changes**
 
-- **Read-only, with one exception.** Metron never changes a process's priority, QoS or affinity. Only the app can quit a process, and only when you choose it and confirm. The command line tool and the background recorder can't change anything.
+- **Never changes a process by itself.** In the app you can quit, force quit, pause or slow down your own processes. That happens only when you choose it, and Quit asks first. When you quit Metron, it resumes what it paused. The command line tool, the background recorder and alerts can't change anything. Metron never sets nice values or core affinity.
 - **No sudo, kernel extension or driver.** Everything is read from user space.
 - **No telemetry and no outbound network.** The only network feature is an optional endpoint that other computers can't reach.
 - **Tier names come from the operating system.** Metron never hardcodes "P" or "E".

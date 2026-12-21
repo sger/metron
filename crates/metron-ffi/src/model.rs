@@ -25,6 +25,9 @@ pub enum EventKind {
     Recording,
     /// The user quit a process from the app.
     Quit,
+    /// The user paused or resumed a process from the app, or turned its
+    /// Background Mode on or off.
+    Action,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -101,6 +104,7 @@ impl From<mm::EventKind> for EventKind {
             mm::EventKind::Frontmost => Self::Frontmost,
             mm::EventKind::Recording => Self::Recording,
             mm::EventKind::Quit => Self::Quit,
+            mm::EventKind::Action => Self::Action,
         }
     }
 }

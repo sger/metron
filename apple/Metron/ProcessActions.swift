@@ -2,9 +2,11 @@ import AppKit
 import Darwin
 import MetronKit
 
-/// Quit and Force Quit: the only thing in Metron that changes another
-/// process. It happens only in the app, only for the user's own processes,
-/// and only after they confirmed it. The Rust side has nothing like it.
+/// Quit, Force Quit, Pause and Background Mode: everything in Metron that
+/// changes another process. It happens only in the app, only for the user's
+/// own processes, and only when they choose it. Quitting asks first; the
+/// others don't, because the same menu item undoes them. The Rust side has
+/// nothing like it. Nice values and core affinity are never touched.
 @MainActor enum ProcessActions {
     /// Who to end, as seen when the user asked.
     struct Target: Equatable {
@@ -20,6 +22,8 @@ import MetronKit
         var helpers: [Helper] = []
         /// What else belongs to the app, such as programs started from it.
         var others = 0
+        /// Its executable, if known.
+        var path: String?
     }
 
     struct Helper: Equatable {
@@ -28,7 +32,7 @@ import MetronKit
     }
 
     enum Refusal: Error, Equatable {
-        case metron, notYours, gone, noMainProcess
+        case metron, notYours, gone, noMainProcess, partOfMacOS
         case failed(String)
 
         var reason: String {
@@ -37,6 +41,7 @@ import MetronKit
             case .notYours: "It belongs to root or another user."
             case .gone: "It has already ended."
             case .noMainProcess: "It has no main process. Open the row and choose one of its processes."
+            case .partOfMacOS: "It is part of macOS. Pausing it could freeze your Mac."
             case .failed(let why): why
             }
         }
@@ -95,7 +100,7 @@ import MetronKit
         if row.pid == getpid() { return .failure(.metron) }
         return .success(Target(
             pid: row.pid, startTimeMs: start, name: row.name,
-            isApp: NSRunningApplication(processIdentifier: row.pid) != nil
+            isApp: NSRunningApplication(processIdentifier: row.pid) != nil, path: row.path
         ))
     }
 
@@ -157,9 +162,10 @@ import MetronKit
         }
     }
 
-    static func explain(_ refusal: Refusal, name: String) {
+    /// Why "“Orbit” can’t be `what`".
+    static func explain(_ refusal: Refusal, name: String, what: String = "quit") {
         let alert = NSAlert()
-        alert.messageText = "“\(name)” can’t be quit"
+        alert.messageText = "“\(name)” can’t be \(what)"
         alert.informativeText = refusal.reason
         show(alert) { _ in }
     }
@@ -177,6 +183,8 @@ import MetronKit
     /// Ends it, if it is still the process the user saw.
     static func quit(_ target: Target, force: Bool) throws(Refusal) {
         try check(target.pid, startTimeMs: target.startTimeMs)
+        // While it is paused it can't react to being asked.
+        if !force, state(target.pid)?.isPaused == true { try resume(target) }
         // An app gets the chance to save. If it can't be asked that way, the
         // signal below does the same as for any other process.
         if !force, let app = NSRunningApplication(processIdentifier: target.pid), app.terminate() { return }
@@ -191,6 +199,119 @@ import MetronKit
             }
         }
     }
+
+    // MARK: Pause
+
+    static let pauseHelp = "It stands still until you resume it. Programs started from it go on. "
+        + "Its network connections may break, and others may wait for it."
+
+    /// Stops it and its helpers until `resume`. Memory and windows stay.
+    static func pause(_ target: Target) throws(Refusal) {
+        guard !isPartOfMacOS(target.path) else { throw .partOfMacOS }
+        try check(target.pid, startTimeMs: target.startTimeMs)
+        try send(SIGSTOP, to: target.pid)
+        helpers(of: target).forEach { try? send(SIGSTOP, to: $0) }
+    }
+
+    /// Also for what something else stopped, such as ⌃Z in a terminal.
+    static func resume(_ target: Target) throws(Refusal) {
+        try check(target.pid, startTimeMs: target.startTimeMs)
+        for pid in helpers(of: target) + [target.pid] where state(pid)?.isPaused == true {
+            try send(SIGCONT, to: pid)
+        }
+    }
+
+    /// Whether macOS itself needs it. Apps that come with macOS, such as
+    /// Safari, aren't meant; neither are tools such as `/usr/bin/make`.
+    static func isPartOfMacOS(_ path: String?) -> Bool {
+        guard let path else { return true } // better not to try
+        return path.hasPrefix("/System/") && !path.contains("/Applications/")
+            || ["/Library/Apple/", "/usr/libexec/", "/usr/sbin/", "/sbin/"].contains(where: path.hasPrefix)
+    }
+
+    /// Those that are still what the user saw.
+    private static func helpers(of target: Target) -> [Int32] {
+        target.helpers.filter { (try? check($0.pid, startTimeMs: $0.startTimeMs)) != nil }.map(\.pid)
+    }
+
+    // MARK: Background Mode
+
+    static func backgroundHelp(topTier: String?) -> String {
+        "macOS keeps it off the \(topTier ?? "fastest") cores and slows its disk and network use, "
+            + "also for what it started. It stays that way until you turn it off or it ends."
+    }
+    static let ownBackgroundHelp = "It put itself in the background, and only it can change that."
+
+    /// Turns it on or off for the process, its helpers and everything they
+    /// started. New processes take it over from the one that starts them, so
+    /// turning it off for one alone would leave the others behind.
+    static func setBackground(_ on: Bool, for target: Target) throws(Refusal) {
+        func set(_ pid: Int32) throws(Refusal) {
+            guard setpriority(PRIO_DARWIN_PROCESS, id_t(pid), on ? PRIO_DARWIN_BG : 0) == 0 else {
+                throw errno == ESRCH ? .gone : .failed(String(cString: strerror(errno)))
+            }
+        }
+        try check(target.pid, startTimeMs: target.startTimeMs)
+        try set(target.pid)
+        var open = helpers(of: target)
+        open.forEach { try? set($0) }
+        open.append(target.pid)
+        // Never Metron, which may have been started from a terminal, nor
+        // anything below it.
+        var seen = Set(open + [getpid()])
+        while let parent = open.popLast() {
+            for child in children(of: parent) where seen.insert(child).inserted {
+                guard (try? identity(child))?.uid == getuid(), (try? set(child)) != nil else { continue }
+                open.append(child)
+            }
+        }
+    }
+
+    private static func children(of pid: Int32) -> [Int32] {
+        let size = Int32(MemoryLayout<Int32>.size)
+        // Room for some that start meanwhile.
+        let wanted = proc_listpids(UInt32(PROC_PPID_ONLY), UInt32(pid), nil, 0) / size + 16
+        guard wanted > 16 else { return [] }
+        var pids = [Int32](repeating: 0, count: Int(wanted))
+        let bytes = proc_listpids(UInt32(PROC_PPID_ONLY), UInt32(pid), &pids, wanted * size)
+        return pids.prefix(Int(max(bytes, 0) / size)).filter { $0 > 1 }
+    }
+
+    // MARK: State
+
+    struct State: Equatable {
+        enum Background { case off, on, chosen }
+        var isPaused = false
+        /// `chosen`: by the process itself.
+        var background = Background.off
+    }
+
+    /// As it is right now; nil when it has ended or isn't the user's.
+    static func state(_ pid: Int32) -> State? { (try? identity(pid))?.state }
+
+    /// What the menus offer for a process.
+    struct Offer: Equatable {
+        var state = State()
+        /// Why it can't be quit or put in the background.
+        var refusal: Refusal?
+        var pauseRefusal: Refusal?
+    }
+
+    static func offer(_ target: Result<Target, Refusal>) -> Offer {
+        do throws(Refusal) {
+            let target = try target.get()
+            try check(target.pid, startTimeMs: target.startTimeMs)
+            let state = state(target.pid) ?? State()
+            // Whatever is paused can be resumed.
+            return Offer(
+                state: state, pauseRefusal: !state.isPaused && isPartOfMacOS(target.path) ? .partOfMacOS : nil
+            )
+        } catch {
+            return Offer(refusal: error, pauseRefusal: error)
+        }
+    }
+
+    // MARK: Checks
 
     /// Throws unless the pid is one the user may end, and still belongs to
     /// the process they saw.
@@ -209,13 +330,21 @@ import MetronKit
     }
 
     /// Who has this pid right now.
-    private static func identity(_ pid: Int32) throws(Refusal) -> (uid: uid_t, startTimeMs: UInt64) {
+    private static func identity(_ pid: Int32) throws(Refusal) -> (uid: uid_t, startTimeMs: UInt64, state: State) {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else {
             throw errno == EPERM ? .notYours : .gone
         }
-        // Rounded like `ProcessRow.startTimeMs`.
-        return (info.pbi_uid, (info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec) / 1000)
+        // PROC_FLAG_EXT_DARWINBG and PROC_FLAG_DARWINBG: only Apple's
+        // open-source headers have them.
+        let background: State.Background =
+            info.pbi_flags & 0x1_0000 != 0 ? .on : info.pbi_flags & 0x8000 != 0 ? .chosen : .off
+        return (
+            info.pbi_uid,
+            // Rounded like `ProcessRow.startTimeMs`.
+            (info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec) / 1000,
+            State(isPaused: info.pbi_status == UInt32(SSTOP), background: background)
+        )
     }
 }

@@ -112,6 +112,7 @@ final class MetronModel {
         didSet {
             guard selectedPid != oldValue else { return }
             inspectedQos = []
+            selectedTarget = nil
             updateInspected()
         }
     }
@@ -121,6 +122,15 @@ final class MetronModel {
     private(set) var inspected: ProcessRow?
     /// True once the inspected process has exited.
     private(set) var inspectedExited = false
+
+    /// What the menus can do with it. Set only when it changes, so the menu
+    /// bar isn't rebuilt every tick.
+    private(set) var offer: ProcessActions.Offer?
+    @ObservationIgnored private var selectedTarget: Result<ProcessActions.Target, ProcessActions.Refusal>?
+    /// What the user paused here and nobody has resumed. Metron resumes it
+    /// before it quits: nobody else would know why it stands still.
+    private(set) var paused: [ProcessActions.Target] = []
+    @ObservationIgnored private var resumesBeforeQuitting = false
 
     /// The inspected process's CPU time per QoS class, most urgent first.
     /// Empty until the tick after it is selected, and when macOS hides it.
@@ -340,6 +350,7 @@ final class MetronModel {
         }
         self.snapshot = snapshot
         if error != nil { error = nil }
+        forgetResumed()
         if hasBattery != (snapshot.battery != nil) { hasBattery = snapshot.battery != nil }
         let cpu = Int(snapshot.cpuTotalPct.rounded())
         if cpu != menuBarCpu { menuBarCpu = cpu }
@@ -427,6 +438,7 @@ final class MetronModel {
     }
 
     private func updateInspected() {
+        defer { updateOffer() }
         guard let pid = selectedPid else {
             inspected = nil
             inspectedExited = false
@@ -501,6 +513,91 @@ final class MetronModel {
                 if case .failure(let refusal) = outcome { ProcessActions.explain(refusal, name: target.name) }
             }
         }
+    }
+
+    // MARK: Pausing, Background Mode
+
+    /// Both are done at once: the same menu item undoes them.
+    func setPaused(_ pid: Int32, _ pauses: Bool) {
+        change(pid, "paused it", undo: "resumed it", on: pauses, what: pauses ? "paused" : "resumed") {
+            target throws(ProcessActions.Refusal) in
+            if pauses {
+                try ProcessActions.pause(target)
+                paused.append(target)
+                resumeBeforeQuitting()
+            } else {
+                try ProcessActions.resume(target)
+            }
+        }
+    }
+
+    func setBackground(_ pid: Int32, _ on: Bool) {
+        change(
+            pid, "turned Background Mode on", undo: "turned Background Mode off", on: on,
+            what: on ? "put in Background Mode" : "taken out of Background Mode"
+        ) { target throws(ProcessActions.Refusal) in try ProcessActions.setBackground(on, for: target) }
+    }
+
+    /// Everything that was paused here.
+    func resumeAll() {
+        for target in paused {
+            let outcome = Result { () throws(ProcessActions.Refusal) in try ProcessActions.resume(target) }
+            // Otherwise it has ended.
+            if case .success = outcome { logAction(target, "you resumed it") }
+        }
+        forgetResumed()
+        updateOffer()
+    }
+
+    private func change(
+        _ pid: Int32, _ done: String, undo: String, on: Bool, what: String,
+        _ action: (ProcessActions.Target) throws(ProcessActions.Refusal) -> Void
+    ) {
+        do throws(ProcessActions.Refusal) {
+            let target = try ProcessActions.target(pid, in: arrangement).get()
+            try action(target)
+            logAction(target, "you \(on ? done : undo)")
+        } catch {
+            let name = arrangement.rows[pid]?.name ?? inspected?.name ?? "PID \(pid)"
+            ProcessActions.explain(error, name: name, what: what)
+        }
+        forgetResumed()
+        updateOffer()
+    }
+
+    private func logAction(_ target: ProcessActions.Target, _ detail: String) {
+        log([MetronEvent(time: .now, kind: .action, pid: target.pid, name: target.name, detail: detail)])
+    }
+
+    /// They may have ended, or something else resumed them.
+    private func forgetResumed() {
+        guard !paused.isEmpty else { return }
+        let still = paused.filter {
+            let offer = ProcessActions.offer(.success($0))
+            return offer.refusal == nil && offer.state.isPaused
+        }
+        if still != paused { paused = still }
+    }
+
+    private func resumeBeforeQuitting() {
+        guard !resumesBeforeQuitting else { return }
+        resumesBeforeQuitting = true
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.resumeAll() } }
+    }
+
+    private func updateOffer() {
+        var new: ProcessActions.Offer?
+        if let pid = selectedPid, !inspectedExited {
+            // Finding an app's helpers takes a while; its state doesn't.
+            if let selectedTarget { new = ProcessActions.offer(selectedTarget) }
+            if new == nil || new?.refusal == .gone {
+                let target = ProcessActions.target(pid, in: arrangement)
+                (selectedTarget, new) = (target, ProcessActions.offer(target))
+            }
+        }
+        if new != offer { offer = new }
     }
 
     private static func describe(_ outcome: Result<Void, ProcessActions.Refusal>, force: Bool) -> String {

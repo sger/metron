@@ -80,31 +80,41 @@ pub(super) fn full_name(name: &str, path: Option<&str>) -> String {
     }
 }
 
+/// A process, and whether it is darwin-backgrounded ("demoted").
+type BsdInfo = (RawBsdInfo, bool);
+
+/// The process put itself in the background (`PROC_FLAG_DARWINBG`), or
+/// somebody else did (`PROC_FLAG_EXT_DARWINBG`). Only Apple's open-source
+/// headers have these. `getpriority(PRIO_DARWIN_PROCESS)` says 0 for every
+/// process but the caller.
+const FLAGS_DARWIN_BG: u32 = 0x8000 | 0x1_0000;
+
 /// Who a process is and what it uses, in one call. For the few it refuses,
 /// such as zombies, ask [`bsd_info`] and [`task_info`].
-pub(super) fn all_info(pid: i32, tb: &Timebase) -> Result<(RawBsdInfo, RawTaskInfo), i32> {
+pub(super) fn all_info(pid: i32, tb: &Timebase) -> Result<(BsdInfo, RawTaskInfo), i32> {
     let info: libc::proc_taskallinfo = pidinfo(pid, libc::PROC_PIDTASKALLINFO)?;
     Ok((bsd(&info.pbsd), task(&info.ptinfo, tb)))
 }
 
 /// Names here and in [`short_bsd_info`] may be cut off: see [`full_name`].
-pub(super) fn bsd_info(pid: i32) -> Result<RawBsdInfo, i32> {
+pub(super) fn bsd_info(pid: i32) -> Result<BsdInfo, i32> {
     pidinfo(pid, libc::PROC_PIDTBSDINFO).map(|info| bsd(&info))
 }
 
-fn bsd(info: &libc::proc_bsdinfo) -> RawBsdInfo {
+fn bsd(info: &libc::proc_bsdinfo) -> BsdInfo {
     let mut name = c_chars(&info.pbi_name);
     if name.is_empty() {
         name = c_chars(&info.pbi_comm);
     }
-    RawBsdInfo {
+    let raw = RawBsdInfo {
         ppid: info.pbi_ppid as i32,
         uid: info.pbi_uid,
         name,
         nice: info.pbi_nice,
         start_time_us: Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec),
         status: Some(info.pbi_status),
-    }
+    };
+    (raw, info.pbi_flags & FLAGS_DARWIN_BG != 0)
 }
 
 /// Fallback when `PROC_PIDTBSDINFO` is refused (other users' processes on
@@ -345,12 +355,6 @@ pub(super) fn rusage(pid: i32, tb: &Timebase) -> Result<RawRusage, i32> {
         }
         Err(e) => Err(e),
     }
-}
-
-/// `getpriority(PRIO_DARWIN_PROCESS, pid)`: non-zero means the process is
-/// darwin-backgrounded ("demoted"). Read only; never set.
-pub(super) fn darwin_bg(pid: i32) -> Result<bool, i32> {
-    checked_getpriority(libc::PRIO_DARWIN_PROCESS, pid).map(|v| v != 0)
 }
 
 /// `getpriority`, telling a legitimate -1 from an error via errno.

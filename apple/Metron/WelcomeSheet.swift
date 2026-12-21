@@ -55,7 +55,7 @@ struct WelcomeView: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Welcome to Metron").font(.title.weight(.semibold))
-                Text("See what every process does and which cores it runs on. Metron only reads. The one exception is Quit, which you choose and confirm.")
+                Text("See what every process does and which cores it runs on. Metron changes only what you click, never by itself. Quit always asks first.")
                     .fixedSize(horizontal: false, vertical: true)
                 Text("Two things can go on while its window is closed. Both are off until you turn them on.")
                     .foregroundStyle(.secondary)
