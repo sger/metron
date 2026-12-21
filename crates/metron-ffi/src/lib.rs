@@ -157,6 +157,13 @@ pub struct RecordingStatus {
     pub error: Option<String>,
 }
 
+/// The command line of one of the user's own processes, for the inspector
+/// when the user asks. It can hold passwords: show it, never store it.
+#[uniffi::export]
+pub fn command_line(pid: i32, start_time_ms: u64) -> Option<Vec<String>> {
+    ms::command_line(pid, start_time_ms)
+}
+
 #[uniffi::export]
 impl Sampler {
     /// `power: false` skips IOReport (frequency, residency, power,

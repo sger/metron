@@ -50,6 +50,11 @@ enum TierStyle {
     static let total = Color.primary
     static let memory = Color.purple
     static let gpu = Color.cyan
+    static let received = Color.teal
+    static let sent = Color.pink
+    static let read = Color.indigo
+    static let written = Color.brown
+    static let battery = Color.green
     static let pinned: [Color] = [.orange, .pink, .mint, .brown, .indigo, .yellow]
 }
 

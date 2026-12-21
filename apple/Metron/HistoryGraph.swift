@@ -6,7 +6,7 @@ import SwiftUI
 /// tier's load, memory pressure (dotted) and pinned names (dashed). The
 /// legend sits inside the plot with each series' current value. Power has
 /// its own tile, since it isn't a percentage. CPU spikes and alerts are thin
-/// rules (hover one for the names), recordings are shaded.
+/// rules, recordings are shaded. Hovering shows any moment's figures.
 struct HistoryGraph: View {
     let history: SystemHistory
     /// Names pinned now. Only these get a line: the history still holds
@@ -15,8 +15,10 @@ struct HistoryGraph: View {
     /// Read for spikes and alerts in the window.
     let events: EventLog
     let recordings: [RecordingSpan]
-    /// The marker under the pointer, by time (ids shift as the window moves).
-    @State private var hovered: Date?
+    /// Opens a moment in the Timeline, if it was recorded.
+    var openMoment: ((Date) -> Void)?
+    /// Where the pointer is at first, for the pictures.
+    var pointer: CGFloat?
 
     var body: some View {
         let (data, duration) = Perf.timed("charts") { GraphData(history, pinned: pinned) }
@@ -43,10 +45,9 @@ struct HistoryGraph: View {
                 .lineStyle(p.style.stroke)
             }
             ForEach(marks.markers) { m in
-                let lit = hovered == m.time
                 RuleMark(x: .value("Time", m.time))
-                    .foregroundStyle(m.kind.color.opacity(lit ? 0.95 : 0.5))
-                    .lineStyle(StrokeStyle(lineWidth: lit ? 1.5 : 1))
+                    .foregroundStyle(m.kind.color.opacity(0.5))
+                    .lineStyle(StrokeStyle(lineWidth: 1))
             }
         }
         .chartForegroundStyleScale(domain: data.series.map(\.name), range: data.series.map(\.color))
@@ -69,14 +70,19 @@ struct HistoryGraph: View {
                 }
             }
         }
-        .chartOverlay { proxy in
-            MarkerHover(proxy: proxy, markers: marks.markers, hovered: $hovered)
-        }
         .overlay(alignment: .topLeading) {
-            Legend(items: data.series).padding(6)
+            Legend(items: data.series).padding(6).allowsHitTesting(false)
+        }
+        .chartOverlay { proxy in
+            MomentHover(
+                proxy: proxy, history: history, markers: marks.markers, openMoment: openMoment, pointer: pointer
+            )
         }
         .transaction { $0.animation = nil }
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("CPU, tier load and memory pressure over the last five minutes")
+        .accessibilityValue(data.series.compactMap { s in s.value.map { "\(s.label) \(Format.percent($0))" } }
+            .joined(separator: ", "))
     }
 }
 
@@ -94,9 +100,6 @@ private struct Legend: View {
                         .monospacedDigit()
                         .gridColumnAlignment(.trailing)
                 }
-                .help(item.value == nil && item.name.hasPrefix("pin:")
-                    ? "No CPU figure: not running, or owned by another user (macOS reports those only to root)"
-                    : "")
             }
         }
         .font(.caption)

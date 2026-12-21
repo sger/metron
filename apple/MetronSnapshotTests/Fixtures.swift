@@ -146,7 +146,8 @@ enum Fixture {
     }
 
     static func snapshot(
-        second: Int = ticks - 1, power: Power = .measured, extra: [ProcessRow] = [], without: Set<Int32> = []
+        second: Int = ticks - 1, power: Power = .measured, extra: [ProcessRow] = [], without: Set<Int32> = [],
+        battery: BatteryInfo? = nil, driveFails: Bool = false
     ) -> Snapshot {
         var rows = procs.map { row($0, second: second) }
         if let helper = linter(second: second) { rows.append(helper) }
@@ -203,6 +204,18 @@ enum Fixture {
                 ramTotal: 48 << 30, ramUsed: 31 << 30, swapTotal: 4 << 30, swapUsed: 1 << 30,
                 pressurePct: UInt8(wave(38, second, 6))
             ) : nil,
+            network: NetworkInfo(
+                inPerS: wave(380 * 1024, second, 1), outPerS: wave(46 * 1024, second, 7),
+                vpnInPerS: 12 * 1024, vpnOutPerS: 3 * 1024
+            ),
+            disk: DiskInfo(readPerS: wave(4.1 * 1_048_576, second, 8), writtenPerS: wave(1.3 * 1_048_576, second, 9), drives: [
+                DriveInfo(name: "Made-up SSD", internal: true, health: DriveHealth(
+                    warning: driveFails, tempC: 44, usedPct: driveFails ? 101 : 2, sparePct: driveFails ? 3 : 100,
+                    writtenBytes: 18_200_000_000_000, mediaErrors: driveFails ? 17 : 0
+                )),
+            ]),
+            battery: battery, processGpu: UsageReading(status: .available, intervalMs: 1000),
+            processNetwork: UsageReading(status: .available, intervalMs: 1000),
             apps: apps, processes: rows, cpuUserPct: total * 0.8, cpuSystemPct: total * 0.2, cpuTotalPct: total,
             processCount: UInt32(rows.count), threadCount: 214,
             restrictedCount: UInt32(rows.count(where: \.restricted)),
@@ -210,6 +223,15 @@ enum Fixture {
             bootTimeMs: nowMs - 266_400_000
         )
     }
+
+    static let battery = BatteryInfo(
+        chargePct: 64, state: .discharging, pluggedIn: false, powerW: -8.4, minutesLeft: 161, cycles: 212,
+        tempC: 31, maxCapacityPct: 91
+    )
+    static let weakCharger = BatteryInfo(
+        chargePct: 9, state: .discharging, pluggedIn: true, powerW: -5, minutesLeft: nil, cycles: 940,
+        tempC: 36, maxCapacityPct: 78
+    )
 
     /// Five minutes of ticks through the real model. In the last one a
     /// process has just started and another has just exited.

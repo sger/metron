@@ -96,6 +96,19 @@ import Testing
         #expect(model.totals?.coveredMs == 11 * 60_000)
     }
 
+    /// From the live window: a click on its graph, or later an alert.
+    @Test func aMomentOpensInItsHour() async {
+        let model = await model()
+        await model.open(recording: HistoryFixture.recording)
+        await model.open(at(57))
+        #expect(model.recording == nil && model.range.follows)
+        #expect(shownMoment(model) == at(57) && model.selection == .moment(at(57)))
+        // Longer ago the hour is around it.
+        await model.open(at(-90))
+        #expect(!model.range.follows && model.range.length == 3600)
+        #expect(model.range.from == at(-120) && model.range.to == at(-60))
+    }
+
     // MARK: Files
 
     @Test func aBrokenFileLeavesTheHistoryOnScreen() async throws {
@@ -123,6 +136,44 @@ import Testing
     }
 
     // MARK: Pointer
+
+    @Test func clickingTheLiveGraphSaysWhichMoment() {
+        var opened: [Date] = []
+        let live = Fixture.model()
+        let graph = HistoryGraph(
+            history: live.systemHistory, pinned: [], events: live.eventLog, recordings: [],
+            openMoment: { opened.append($0) }
+        )
+        let window = OffscreenWindow(graph, width: 640, height: 200)
+        window.click(x: 300, y: 100)
+        window.click(x: 400, y: 100)
+        window.click(x: 20, y: 100) // through the legend
+        #expect(opened.count == 3)
+        guard opened.count == 3 else { return }
+        #expect(opened[0] < opened[1] && opened[2] < opened[0])
+        #expect(live.systemHistory.points.map(\.time).contains(opened[1]))
+    }
+
+    @Test func clickingATileOpensAndClosesItsDetails() {
+        var tile: Tile?
+        let live = Fixture.model()
+        let row = TilesRow(
+            snapshot: live.snapshot!, history: live.systemHistory, hidden: [.cores],
+            open: Binding(get: { tile }, set: { tile = $0 })
+        )
+        let window = OffscreenWindow(row.fixedSize(horizontal: true, vertical: false), width: 700, height: 180)
+        // Centred: GPU, memory, network above disk, power.
+        let left = (700 - TilesRow.width(for: live.snapshot!, hidden: [.cores])) / 2
+        window.click(x: left + 20, y: 90)
+        #expect(tile == .gpu)
+        window.click(x: left + 20, y: 90)
+        #expect(tile == nil)
+        window.click(x: left + 260, y: 140)
+        #expect(tile == .network)
+        tile = nil
+        window.click(x: left + 260, y: 30)
+        #expect(tile == .disk)
+    }
 
     /// Where a time is in the graph of a 1040-point window. The pictures
     /// show the same layout.
@@ -156,59 +207,28 @@ import Testing
     }
 }
 
-/// The Timeline in a window far outside every screen. It has to be ordered
-/// in: SwiftUI's gestures ignore events in a window that never was.
+/// The Timeline in an off-screen window.
 @MainActor private final class Screen {
     let model: TimelineModel
-    private let window: NSWindow
+    private let window: OffscreenWindow
     /// Inside the load graph, from the window's bottom.
     private static let graphY: CGFloat = 640 - 160
 
     init(_ model: TimelineModel) {
         self.model = model
-        let host = NSHostingView(rootView: TimelineScreen(model: model).frame(width: 1040, height: 640))
-        host.frame = NSRect(x: 0, y: 0, width: 1040, height: 640)
-        let frame = host.frame.offsetBy(dx: -20_000, dy: -20_000)
-        window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.orderFrontRegardless()
-        for _ in 0..<10 { settle() }
+        window = OffscreenWindow(TimelineScreen(model: model), width: 1040, height: 640)
     }
 
-    isolated deinit {
-        window.contentView = nil
-        window.close()
-    }
-
-    func settle() {
-        window.contentView?.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
-    }
-
-    func click(x: CGFloat) {
-        send(.leftMouseDown, x)
-        send(.leftMouseUp, x)
-    }
+    func click(x: CGFloat) { window.click(x: x, y: Self.graphY) }
 
     func drag(from: CGFloat, to: CGFloat) {
-        send(.leftMouseDown, from)
-        for step in 1...5 { send(.leftMouseDragged, from + (to - from) * CGFloat(step) / 5) }
-        send(.leftMouseUp, to)
+        window.send(.leftMouseDown, x: from, y: Self.graphY)
+        for step in 1...5 { window.send(.leftMouseDragged, x: from + (to - from) * CGFloat(step) / 5, y: Self.graphY) }
+        window.send(.leftMouseUp, x: to, y: Self.graphY)
     }
 
     /// Lets the model read until `done`, for at most two seconds.
     func wait(_ done: (TimelineModel) -> Bool) async {
         for _ in 0..<100 where !done(model) { try? await Task.sleep(for: .milliseconds(20)) }
-    }
-
-    private func send(_ type: NSEvent.EventType, _ x: CGFloat) {
-        let event = NSEvent.mouseEvent(
-            with: type, location: NSPoint(x: x, y: Self.graphY), modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-            context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1
-        )!
-        window.sendEvent(event)
-        settle()
     }
 }

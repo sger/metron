@@ -21,6 +21,11 @@ What happened while you weren't looking: Metron can now record in the background
 - New columns: GPU %, network and Neural Engine memory. Right-click the header to choose a set: Essential, CPU, Memory & Disk or Everything.
 - Search by app, script, path and user, and by figures such as `cpu:>50` or `mem:>1g`. The status bar adds up what was found. ⌘F works.
 - Hold Order (Space): the rows stay where they are while their numbers keep changing.
+- Tiles for network, disk with drive health, and battery. Click any tile for its last five minutes and the five processes behind it; View › Tiles hides the ones you don't need.
+- Hover the graph anywhere to see that second's figures and who was busy. While the background recorder runs, a click opens the moment in the Timeline.
+- The status bar names the busiest process, and the menu-bar panel lists the five busiest apps and each tier's frequency.
+- The inspector shows GPU, network, Neural Engine memory, the app a process belongs to and, when you ask, its command line.
+- VoiceOver reads the figures of the tiles and the graph, not only their names.
 - Quit and Force Quit for your own processes, always with a confirmation. It is the only thing Metron changes, and only the app can do it.
 - Homebrew: `brew install --cask sger/metron/metron` for the app and `brew install sger/metron/metron-cli` for the command line tool.
 - [Why Metron's CPU % differs from Activity Monitor's](docs/cpu-percent.md).

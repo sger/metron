@@ -127,6 +127,28 @@ public enum ProcessFormat {
         v < 0.5 ? "0" : bytes(UInt64(v.rounded())) + "/s"
     }
 
+    /// Short, for the tiles: `39 KB/s`, `1.4 MB/s`, `120 MB/s`.
+    public static func rate(_ v: Double) -> String {
+        var v = v / 1024
+        var unit = 0
+        let units = ["KB", "MB", "GB"]
+        while v >= 999.5, unit < units.count - 1 {
+            v /= 1024
+            unit += 1
+        }
+        return String(format: unit > 0 && v < 9.95 ? "%.1f %@/s" : "%.0f %@/s", v, units[unit])
+    }
+
+    /// A command line as you would type it: arguments with spaces and other
+    /// special characters in quotes.
+    public static func commandLine(_ arguments: [String]) -> String {
+        let plain = CharacterSet(charactersIn: "@%+=:,./-_").union(.alphanumerics)
+        return arguments.map { argument in
+            if !argument.isEmpty, argument.unicodeScalars.allSatisfy(plain.contains) { return argument }
+            return "'" + argument.replacing("'", with: "'\\''") + "'"
+        }.joined(separator: " ")
+    }
+
     /// Milliwatts below 1 W, watts above.
     public static func power(_ w: Double) -> String {
         w < 1 ? String(format: "%.0f mW", w * 1000) : String(format: "%.2f W", w)

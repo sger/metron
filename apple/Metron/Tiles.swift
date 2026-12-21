@@ -2,36 +2,98 @@ import MetronKit
 import SwiftUI
 
 /// The compact tiles to the right of the graph: one per cluster (fastest
-/// tier first), then GPU, memory and power.
+/// tier first), then GPU, memory, network above disk, battery and power. A
+/// click opens a tile's details.
 struct TilesRow: View {
     let snapshot: Snapshot
     let history: SystemHistory
+    var hidden: Set<TileKind> = []
+    /// The tile whose details are open.
+    var open: Binding<Tile?> = .constant(nil)
+    /// A process was clicked in the details.
+    var select: (Int32) -> Void = { _ in }
 
     private static let spacing: CGFloat = 8
 
     /// How wide the row is: every tile has a fixed width.
-    static func width(for snapshot: Snapshot) -> CGFloat {
-        let clusters = snapshot.tiers.flatMap { snapshot.clusters(inTier: $0) }
-            .map { ClusterTile.width(cores: snapshot.cores(inCluster: $0).count) }
-        let tiles = (clusters + [GpuTile.width, MemoryTile.width, PowerTile.width])
-            .map { $0 + 2 * TileBackground.padding }
-        return tiles.reduce(0, +) + CGFloat(tiles.count - 1) * spacing
+    static func width(for snapshot: Snapshot, hidden: Set<TileKind> = []) -> CGFloat {
+        let shown = Shown(snapshot, hidden: hidden)
+        var widths = shown.clusters.map { ClusterTile.width(cores: snapshot.cores(inCluster: $0.cluster).count) }
+        if shown.has(.gpu) { widths.append(GpuTile.width) }
+        if shown.has(.memory) { widths.append(MemoryTile.width) }
+        if shown.has(.network) || shown.has(.disk) { widths.append(TrafficTile.width) }
+        if shown.has(.battery) { widths.append(BatteryTile.width) }
+        if shown.has(.power) { widths.append(PowerTile.width) }
+        return widths.reduce(0) { $0 + $1 + 2 * TileBackground.padding } + CGFloat(max(widths.count - 1, 0)) * spacing
+    }
+
+    /// The tiles there is something to show for and the user wants.
+    private struct Shown {
+        struct Cluster {
+            var tier: TierInfo
+            var cluster: ClusterSample
+            /// Show the cluster's number: the tier has more than one.
+            var isNumbered: Bool
+        }
+        var clusters: [Cluster] = []
+        private var kinds: Set<TileKind>
+
+        init(_ s: Snapshot, hidden: Set<TileKind>) {
+            kinds = Set(TileKind.allCases).subtracting(hidden)
+            if s.battery == nil { kinds.remove(.battery) }
+            guard kinds.contains(.cores) else { return }
+            clusters = s.tiers.flatMap { tier in
+                let clusters = s.clusters(inTier: tier)
+                return clusters.map { Cluster(tier: tier, cluster: $0, isNumbered: clusters.count > 1) }
+            }
+        }
+
+        func has(_ kind: TileKind) -> Bool { kinds.contains(kind) }
     }
 
     var body: some View {
+        let shown = Shown(snapshot, hidden: hidden)
         HStack(spacing: Self.spacing) {
-            ForEach(snapshot.tiers, id: \.index) { tier in
-                let clusters = snapshot.clusters(inTier: tier)
-                ForEach(clusters, id: \.clusterId) { cluster in
-                    ClusterTile(
-                        snapshot: snapshot, tier: tier, cluster: cluster,
-                        numbered: clusters.count > 1
-                    )
+            ForEach(shown.clusters, id: \.cluster.clusterId) { c in
+                tile(.cluster(c.cluster.clusterId)) {
+                    ClusterTile(snapshot: snapshot, tier: c.tier, cluster: c.cluster, numbered: c.isNumbered)
                 }
             }
-            GpuTile(snapshot: snapshot)
-            MemoryTile(memory: snapshot.memory)
-            PowerTile(snapshot: snapshot, history: history)
+            if shown.has(.gpu) { tile(.gpu) { GpuTile(snapshot: snapshot) } }
+            if shown.has(.memory) { tile(.memory) { MemoryTile(memory: snapshot.memory) } }
+            if shown.has(.network) || shown.has(.disk) {
+                VStack(spacing: Self.spacing) {
+                    if shown.has(.network) { tile(.network) { TrafficTile.network(snapshot, history) } }
+                    if shown.has(.disk) { tile(.disk) { TrafficTile.disk(snapshot, history) } }
+                }
+            }
+            if shown.has(.battery), let battery = snapshot.battery {
+                tile(.battery) { BatteryTile(battery: battery) }
+            }
+            if shown.has(.power) { tile(.power) { PowerTile(snapshot: snapshot, history: history) } }
+        }
+    }
+
+    /// A tile that opens its details. VoiceOver reads its figures, not its
+    /// bars.
+    private func tile(_ tile: Tile, @ViewBuilder _ content: () -> some View) -> some View {
+        Button {
+            open.wrappedValue = open.wrappedValue == tile ? nil : tile
+        } label: {
+            content().contentShape(.rect(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(TileSummary.title(tile, snapshot))
+        .accessibilityValue(TileSummary.spoken(tile, snapshot))
+        .accessibilityHint("Shows the last five minutes and the busiest processes")
+        .popover(
+            isPresented: Binding(
+                get: { open.wrappedValue == tile },
+                set: { if !$0, open.wrappedValue == tile { open.wrappedValue = nil } }
+            ),
+            arrowEdge: .bottom
+        ) {
+            TileDetails(tile: tile, snapshot: snapshot, history: history, select: select)
         }
     }
 }
@@ -40,21 +102,30 @@ struct TilesRow: View {
 private struct TileHeader: View {
     let color: Color
     let title: String
-    let detail: String
+    var detail: String?
     /// A second detail line.
     var note: String?
+    /// Turns the dot into a sign of the same size, so nothing moves.
+    var warns = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 4) {
-                Circle().fill(color).frame(width: 7, height: 7)
+                Circle().fill(warns ? .clear : color).frame(width: 7, height: 7)
+                    .overlay {
+                        if warns {
+                            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9)).foregroundStyle(.red)
+                        }
+                    }
                 Text(title).font(.caption.weight(.semibold)).lineLimit(1)
             }
-            Text(detail)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .lineLimit(1)
+            if let detail {
+                Text(detail)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
             if let note {
                 Text(note)
                     .font(.caption2)
@@ -70,7 +141,6 @@ private struct ClusterTile: View {
     let snapshot: Snapshot
     let tier: TierInfo
     let cluster: ClusterSample
-    /// Show the cluster number (the tier has more than one).
     let numbered: Bool
 
     private static let barWidth: CGFloat = 16
@@ -274,7 +344,7 @@ private struct PowerTile: View {
                 Text(Format.watts(p.chipW))
                     .font(.title3.weight(.semibold))
                     .monospacedDigit()
-                Sparkline(history: history)
+                TrendGraph(history: history, lines: TrendGraph.Line.of(.power), least: TrendGraph.least(.power))
                     .frame(maxHeight: .infinity)
                 Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 0) {
                     GridRow {
@@ -313,29 +383,95 @@ private struct PowerTile: View {
     }
 }
 
-/// Chip watts over the last five minutes, from zero to the peak. Plain paths,
-/// because Swift Charts was the largest part of the app's main-thread time.
-private struct Sparkline: View {
+/// Two rates, in and out, above their last five minutes. Half a tile high,
+/// so network and disk share one place.
+private struct TrafficTile: View {
+    static let width: CGFloat = 116
+    let tile: Tile
+    let title: String
+    /// Nil when macOS didn't say.
+    let rates: (first: Double, second: Double)?
+    /// What the two are called: arrows, or R and W.
+    let names: (first: String, second: String)
     let history: SystemHistory
+    var warns = false
+    let help: String
+
+    static func network(_ s: Snapshot, _ history: SystemHistory) -> Self {
+        Self(
+            tile: .network, title: "Network", rates: s.network.map { ($0.inPerS, $0.outPerS) }, names: ("↓", "↑"),
+            history: history,
+            help: "Received and sent over Wi-Fi and Ethernet, without traffic within this Mac"
+        )
+    }
+
+    static func disk(_ s: Snapshot, _ history: SystemHistory) -> Self {
+        Self(
+            tile: .disk, title: "Disk", rates: s.disk.map { ($0.readPerS, $0.writtenPerS) }, names: ("R", "W"),
+            history: history, warns: s.disk?.drives.contains { $0.health?.warning == true } ?? false,
+            help: "Read and written on all drives" + (s.disk?.drives.first.map { "\n\($0.name): \($0.summary)" } ?? "")
+        )
+    }
 
     var body: some View {
-        Canvas { context, size in
-            let values = history.points.compactMap { p in p.chipW.map { (time: p.time, value: $0) } }
-            guard let end = history.points.last?.time else { return }
-            let points = SparklineShape.points(
-                values, end: end, window: Double(SystemHistory.capacity),
-                top: (values.map(\.value).max() ?? 0) * 1.05, size: size
-            ).map { CGPoint(x: $0.x, y: size.height - $0.y) } // y grows downwards here
-            guard let first = points.first, let last = points.last else { return }
-            var line = Path()
-            line.addLines(points)
-            var area = line
-            area.addLine(to: CGPoint(x: last.x, y: size.height))
-            area.addLine(to: CGPoint(x: first.x, y: size.height))
-            area.closeSubpath()
-            context.fill(area, with: .color(.orange.opacity(0.18)))
-            context.stroke(line, with: .color(.orange), lineWidth: 1.2)
+        let lines = TrendGraph.Line.of(tile)
+        VStack(alignment: .leading, spacing: 3) {
+            TileHeader(color: lines[0].color, title: title, warns: warns)
+            if let rates {
+                HStack(spacing: 0) {
+                    rate(names.first, rates.first, lines[0].color)
+                    rate(names.second, rates.second, lines[1].color)
+                }
+                .font(.system(size: 9).monospacedDigit())
+                TrendGraph(history: history, lines: lines, least: TrendGraph.least(tile))
+                    .frame(maxHeight: .infinity)
+            } else {
+                Text("unavailable").font(.caption2).foregroundStyle(.secondary)
+            }
         }
-        .accessibilityHidden(true)
+        .frame(width: Self.width, alignment: .leading)
+        .tile()
+        .help(help)
+    }
+
+    private func rate(_ name: String, _ value: Double, _ color: Color) -> some View {
+        HStack(spacing: 2) {
+            Text(name).foregroundStyle(color).fontWeight(.semibold)
+            Text(ProcessFormat.rate(value)).foregroundStyle(.secondary)
+        }
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Charge as a bar, and what the battery is doing.
+private struct BatteryTile: View {
+    static let width: CGFloat = 84
+    let battery: BatteryInfo
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TileHeader(color: TierStyle.battery, title: "Battery", detail: battery.shortSummary, warns: battery.isLow)
+            HStack(alignment: .bottom, spacing: 6) {
+                LevelBar(
+                    fraction: battery.chargePct / 100, color: battery.isLow ? .red : TierStyle.battery,
+                    label: Format.percent(battery.chargePct)
+                )
+                VStack(alignment: .leading, spacing: 1) {
+                    Spacer(minLength: 0)
+                    if let minutes = battery.minutesLeft, battery.state != .idle {
+                        Text(ProcessFormat.uptime(ms: UInt64(minutes) * 60_000))
+                    }
+                    if let watts = battery.watts, battery.state != .idle { Text(watts) }
+                }
+                .font(.system(size: 9).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+            .frame(maxHeight: .infinity)
+        }
+        .frame(width: Self.width, alignment: .leading)
+        .tile()
+        .help(([battery.summary] + [battery.timeLeft].compactMap(\.self)).joined(separator: " · "))
     }
 }

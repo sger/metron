@@ -219,4 +219,52 @@ import Testing
         model.query.ascending = true
         #expect(model.arrangement.rows[model.arrangement.roots[0]]?.name == "build")
     }
+
+    // MARK: What is read
+
+    /// Figures that cost extra are read only while something shows them.
+    @Test func onlyWhatIsShownIsRead() async throws {
+        let screen = try Screen(Fixture.model(pinned: []))
+        defer { screen.close() }
+        let model = screen.model
+        await screen.settle()
+        #expect(model.extras == Extras(processGpu: true, processNetwork: true)) // the first columns
+        try await screen.choose("CPU")
+        #expect(model.extras == .none)
+        model.openTile = .gpu
+        #expect(model.extras == Extras(processGpu: true, processNetwork: false))
+        model.openTile = .disk
+        #expect(model.extras == .none)
+        model.query.filter = "net:>1"
+        #expect(model.extras == Extras(processGpu: false, processNetwork: true))
+        model.query.filter = ""
+        model.selectedPid = Fixture.renderer // the inspector shows both
+        #expect(model.extras == Extras(processGpu: true, processNetwork: true))
+    }
+
+    // MARK: Tiles and apps
+
+    @Test func hiddenTilesAreRemembered() {
+        forgetSavedState()
+        defer { forgetSavedState() }
+        let snapshot = Fixture.snapshot(battery: Fixture.battery)
+        MetronModel(thermal: .nominal).hiddenTiles = [.battery, .power]
+        let hidden = MetronModel(thermal: .nominal).hiddenTiles
+        #expect(hidden == [.battery, .power])
+        #expect(TilesRow.width(for: snapshot, hidden: hidden) < TilesRow.width(for: snapshot))
+        // Network and disk share a place.
+        #expect(TilesRow.width(for: snapshot, hidden: [.disk]) == TilesRow.width(for: snapshot))
+        #expect(TilesRow.width(for: snapshot, hidden: Set(TileKind.allCases)) == 0)
+    }
+
+    @Test func anAppOfTheMenuBarPanelIsSelected() throws {
+        let app = try #require(busiestApps(Fixture.snapshot(), limit: 1).first)
+        #expect(app.name == "Quill" && app.count > 1)
+        let tree = Fixture.model(pinned: [])
+        tree.select(app)
+        #expect(tree.selectedPid == Fixture.compiler) // its busiest process
+        let apps = Fixture.model(pinned: [], layout: .apps)
+        apps.select(app)
+        #expect(apps.selectedPid == Fixture.quill && apps.inspected?.name == "Quill")
+    }
 }

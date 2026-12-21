@@ -1,5 +1,6 @@
 import MetronKit
 import SwiftUI
+import Synchronization
 import Testing
 
 /// One picture per screen and state, all from `Fixture`. Record them with
@@ -30,28 +31,82 @@ import Testing
 
     // MARK: Tiles
 
-    private func tiles(_ power: Fixture.Power = .measured) -> some View {
+    /// Five minutes, with the last second as `snapshot`.
+    private func history(_ snapshot: Snapshot, _ power: Fixture.Power = .measured) -> SystemHistory {
         var history = SystemHistory()
-        for second in 0..<Fixture.ticks {
-            history.append(Fixture.snapshot(second: second, power: power), pinned: [])
+        for second in 0..<Fixture.ticks - 1 {
+            var tick = Fixture.snapshot(second: second, power: power, battery: snapshot.battery)
+            tick.battery?.chargePct += Double(Fixture.ticks - second) / 60
+            history.append(tick, pinned: [])
         }
-        return TilesRow(snapshot: Fixture.snapshot(power: power), history: history).padding(10)
+        history.append(snapshot, pinned: [])
+        return history
+    }
+
+    private func tiles(_ power: Fixture.Power = .measured, _ snapshot: Snapshot? = nil, hidden: Set<TileKind> = []) -> some View {
+        let snapshot = snapshot ?? Fixture.snapshot(power: power)
+        return TilesRow(snapshot: snapshot, history: history(snapshot, power), hidden: hidden).padding(10)
+    }
+
+    /// On a MacBook, with a charger that is too weak and a drive that fails.
+    @Test func tilesWithWarnings() {
+        let troubled = Fixture.snapshot(battery: Fixture.weakCharger, driveFails: true)
+        expectPicture(tiles(.measured, troubled), "tiles-warnings", .light, width: 1000, height: 190)
+    }
+
+    /// The least height the band can have, and tiles the user hid.
+    @Test func tilesWhenLow() {
+        let snapshot = Fixture.snapshot(battery: Fixture.battery)
+        expectPicture(tiles(.measured, snapshot, hidden: [.cores]), "tiles-low", .light, width: 640, height: 150)
+        expectPicture(tiles(.measured, hidden: [.cores, .disk, .power]), "tiles-some", .light, width: 400, height: 190)
+    }
+
+    @Test(arguments: [
+        (Tile.cluster(2), "super", 330), (.cluster(0), "performance", 370), (.gpu, "gpu", 340), (.memory, "memory", 380),
+        (.network, "network", 430), (.disk, "disk", 420), (.battery, "battery", 420), (.power, "power", 420),
+    ]) func tileDetails(_ tile: Tile, _ name: String, _ height: Int) {
+        let snapshot = Fixture.snapshot(battery: Fixture.battery)
+        let details = TileDetails(tile: tile, snapshot: snapshot, history: history(snapshot)) { _ in }
+        expectPicture(details, "tile-\(name)", .light, width: 278, height: CGFloat(height))
+    }
+
+    @Test func tileDetailsInDark() {
+        let snapshot = Fixture.snapshot(battery: Fixture.battery, driveFails: true)
+        let details = TileDetails(tile: .disk, snapshot: snapshot, history: history(snapshot)) { _ in }
+        expectPicture(details, "tile-disk", .dark, width: 278, height: 420)
+    }
+
+    /// GPU per process is only read once something shows it.
+    @Test func tileDetailsBeforeTheFirstReading() {
+        var snapshot = Fixture.snapshot()
+        snapshot.processGpu = nil
+        #expect(TileSummary(.gpu, snapshot).waiting == "Reading…")
+        snapshot.processGpu = UsageReading(status: .unavailable(reason: "no entry"), intervalMs: nil)
+        #expect(TileSummary(.gpu, snapshot).waiting == "Unavailable: no entry")
+    }
+
+    /// VoiceOver gets the figures, not only the tile's name.
+    @Test func tilesSpeak() {
+        let s = Fixture.snapshot(battery: Fixture.battery)
+        #expect(TileSummary.title(.cluster(0), s) == "Performance 0" && TileSummary.title(.cluster(2), s) == "Super")
+        #expect(TileSummary.spoken(.battery, s).hasPrefix("64%, On battery · 2 h 41 m left, Using 8.4 W"))
+        #expect(TileSummary.spoken(.memory, s).contains("RAM 31.0 GB of 48.0 GB"))
     }
 
     @Test(arguments: Look.allCases) func tiles(_ look: Look) {
-        expectPicture(tiles(), "tiles", look, width: 760, height: 190)
+        expectPicture(tiles(), "tiles", look, width: 880, height: 190)
     }
 
     @Test func tilesWithEstimatedPower() {
-        expectPicture(tiles(.estimated), "tiles-power-estimated", .light, width: 760, height: 190)
+        expectPicture(tiles(.estimated), "tiles-power-estimated", .light, width: 880, height: 190)
     }
 
     @Test func tilesWithStuckPower() {
-        expectPicture(tiles(.stuck), "tiles-power-stuck", .light, width: 760, height: 190)
+        expectPicture(tiles(.stuck), "tiles-power-stuck", .light, width: 880, height: 190)
     }
 
     @Test func tilesWithoutPower() {
-        expectPicture(tiles(.unavailable), "tiles-power-unavailable", .light, width: 760, height: 190)
+        expectPicture(tiles(.unavailable), "tiles-power-unavailable", .light, width: 880, height: 190)
     }
 
     // MARK: Graph
@@ -63,6 +118,16 @@ import Testing
             events: Fixture.events, recordings: Fixture.recordingSpans
         )
         expectPicture(graph.padding(10), "graph", look, width: 640, height: 220)
+    }
+
+    /// Under the pointer: what happened that second, and the alert there.
+    @Test(arguments: Look.allCases) func graphHover(_ look: Look) {
+        let model = Fixture.model()
+        let graph = HistoryGraph(
+            history: model.systemHistory, pinned: [], events: Fixture.events, recordings: [],
+            openMoment: { _ in }, pointer: 396
+        )
+        expectPicture(graph.padding(10), "graph-hover", look, width: 640, height: 220)
     }
 
     // MARK: Grid
@@ -139,7 +204,7 @@ import Testing
 
     @Test(arguments: Look.allCases) func inspector(_ look: Look) {
         let model = Fixture.model(inspecting: Fixture.renderer)
-        expectPicture(InspectorView(model: model), "inspector", look, width: 320, height: 860)
+        expectPicture(InspectorView(model: model), "inspector", look, width: 320, height: 1000)
     }
 
     @Test(arguments: Look.allCases) func inspectorExited(_ look: Look) {
@@ -150,6 +215,23 @@ import Testing
     @Test func inspectorOfAnApp() {
         let model = Fixture.model(inspecting: Fixture.quill, pinned: [], layout: .apps)
         expectPicture(InspectorView(model: model), "inspector-app", .light, width: 320, height: 860)
+    }
+
+    @Test func inspectorCommandLine() {
+        let text = ProcessFormat.commandLine(["build", "--jobs=12", "--message", "a made-up command", "/src/quill/main.c"])
+        let view = CommandLineSection(read: { nil }, text: text)
+        expectPicture(view.padding(), "inspector-command-line", .light, width: 320, height: 90)
+    }
+
+    /// Arguments can hold passwords: nothing reads them until the user asks.
+    @Test func theCommandLineIsReadOnDemandOnly() async {
+        let reads = Mutex(0)
+        let section = CommandLineSection(read: { reads.withLock { $0 += 1 }; return ["build"] })
+        let window = OffscreenWindow(section.padding(), width: 320, height: 60)
+        #expect(reads.withLock { $0 } == 0)
+        window.click(x: 285, y: 30)
+        for _ in 0..<100 where reads.withLock({ $0 }) == 0 { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(reads.withLock { $0 } == 1)
     }
 
     @Test func inspectorRestricted() {
@@ -165,9 +247,20 @@ import Testing
         own.footprintBytes = 215 << 20
         return StatusBarView(
             snapshot: Fixture.snapshot(power: power), showTiers: tiers, own: own, shown: 9,
+            busiest: BusyName(name: "compiler", count: 1, cpuPct: 310, pid: Fixture.compiler),
             thermal: recording == nil ? .nominal : .serious, recording: recording,
             recordingError: nil, error: nil
         )
+    }
+
+    /// The figures scroll; who is busy stays in view.
+    @Test func statusBarWhenNarrow() {
+        let bar = StatusBarView(
+            snapshot: Fixture.snapshot(), showTiers: true, own: nil, shown: 9,
+            busiest: BusyName(name: "a-process-with-a-very-long-name-indeed", count: 1, cpuPct: 910, pid: 1),
+            thermal: .nominal, recording: nil, recordingError: nil, error: nil
+        )
+        expectPicture(bar, "status-bar-narrow", .light, width: 700, height: 28)
     }
 
     @Test(arguments: Look.allCases) func statusBar(_ look: Look) {
@@ -235,12 +328,12 @@ import Testing
             MetronEvent(time: ago(47), kind: .spike, name: "Orbit Helper (Renderer) with a long name", detail: "95% CPU"),
         ]
         let panel = MenuBarPanelContent(snapshot: Fixture.snapshot(), recent: recent, recorder: recorderOn)
-        expectPicture(panel, "menu-bar-panel", look, width: 290, height: 276)
+        expectPicture(panel, "menu-bar-panel", look, width: 290, height: 390)
     }
 
     @Test func menuBarPanelQuiet() {
         let panel = MenuBarPanelContent(snapshot: Fixture.snapshot(power: .unavailable), recent: [], recorder: nil)
-        expectPicture(panel, "menu-bar-panel-quiet", .light, width: 290, height: 196)
+        expectPicture(panel, "menu-bar-panel-quiet", .light, width: 290, height: 310)
     }
 
     @Test(arguments: Look.allCases) func menuBarIcons(_ look: Look) {

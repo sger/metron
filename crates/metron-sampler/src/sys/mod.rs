@@ -235,6 +235,14 @@ pub(crate) fn now_ns() -> u64 {
     time::monotonic_ns(&time::Timebase::read())
 }
 
+/// See [`crate::command_line`].
+pub(crate) fn command_line(pid: i32, start_time_ms: u64) -> Option<Vec<String>> {
+    let args = libproc::command_line(pid, usize::MAX)?;
+    // Checked afterwards: then they were read while it was still running.
+    let started = libproc::bsd_info(pid).ok()?.start_time_us? / 1000;
+    (started == start_time_ms).then_some(args)
+}
+
 /// The real uid of this process.
 pub(crate) fn current_uid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.

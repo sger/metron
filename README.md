@@ -57,7 +57,7 @@ Both build it from source and install `metron`. The crates aren't published on c
 - **Never changes a process.** No priority, QoS or affinity calls. The one exception is Quit and Force Quit in the app: only for your own processes, only when you choose it, and only after you confirm. The command line tool, the background recorder and alerts can't change anything.
 - **No sudo, no kernel extension, no helper running as root.** What macOS doesn't show without root, Metron marks as [restricted](#without-root).
 - **No telemetry and no outbound network connections.** "Check for Updates" only opens the release page in your browser.
-- **Never keeps command lines.** Arguments can hold passwords. Metron reads them only to tell five `python3` apart, and keeps nothing but the script's file name, for the live figures and JSON. The history and the Prometheus endpoint don't have it.
+- **Never keeps command lines.** Arguments can hold passwords. Metron reads them only to tell five `python3` apart, and keeps nothing but the script's file name, for the live figures and JSON. The history and the Prometheus endpoint don't have it. The inspector reads the full command line of the selected process when you click Show, and forgets it when you select another.
 - **Never looks at what goes over the network.** It counts bytes per process, and doesn't read addresses, ports or host names.
 - **Nothing in the background unless you ask.** The [recorder](#recording-in-the-background), the menu-bar item and the [Prometheus endpoint](#prometheus) are all off until you turn them on. The history stays on your Mac, and the endpoint can't be reached from other computers.
 
@@ -73,13 +73,13 @@ Both build it from source and install `metron`. The crates aren't published on c
 
 The macOS app adds:
 
-- **A graph** of the last five minutes: total CPU, each tier's load, memory pressure and pinned processes, with current values in its legend. CPU spikes and alerts are marked (hover for the names) and recordings are shaded. ⌥⌘G hides it.
-- **Tiles** beside it: one per cluster with per-core bars, then GPU, memory and power.
-- **An inspector** that opens when you select a process: its CPU % next to each tier's load over the last 60 s, its path, status and run time, every counter Metron reads for it, and its parent chain.
+- **A graph** of the last five minutes: total CPU, each tier's load, memory pressure and pinned processes, with current values in its legend. CPU spikes and alerts are marked and recordings are shaded. Hover anywhere for that second's figures and its three busiest names; while the background recorder runs, a click opens the moment in the Timeline. ⌥⌘G hides it.
+- **Tiles** beside it: one per cluster with per-core bars, then GPU, memory, network, disk with drive health, battery on a MacBook, and power. Click one for its last five minutes and the five processes behind it. View › Tiles hides the ones you don't need.
+- **An inspector** that opens when you select a process: its CPU % next to each tier's load over the last 60 s, its path, status and run time, every counter Metron reads for it, and its parent chain. It shows the command line only when you ask.
 - **An event log:** process starts and exits, CPU spikes (≥ 80 % after a quiet minute), alerts, thermal state changes and switches of the frontmost app. When a build starts dozens of processes a second, they are summarised in one line.
 - **Insights** (⇧⌘I): CPU time, peak CPU, spikes, starts and exits per process name since launch.
 - **Timeline** (⇧⌘T): what happened while you weren't looking. It shows the last hour, 24 hours or 7 days of [background recording](#recording-in-the-background); click a moment for its processes, drag across a stretch for totals per process name.
-- **Menu bar** (Settings › General, off by default): the CPU load at a glance, orange after a spike and red after an alert. With only the menu-bar item, Metron samples every 2 seconds and uses about 1% of one core, against about 5% with its window open.
+- **Menu bar** (Settings › General, off by default): the CPU load at a glance, orange after a spike and red after an alert. Its panel has load and frequency per tier and the five busiest apps. With only the menu-bar item, Metron samples every 2 seconds and uses about 1% of one core, against about 5% with its window open.
 - **Alerts** (Settings): "processes named `cargo*` above 300 % for 10 s" logs an event, marks the graph and can post a notification. Alerts only watch.
 - **Pinning:** pin a process name (right-click a row) to keep it at the top of the grid and draw it on the graph.
 - **Recording:** the Record button writes the same CSV files as `metron record --procs` to `~/Documents/Metron`.
@@ -202,9 +202,10 @@ Right-click a row, or use the button in the inspector or ⌥⌘Q. Metron names t
 
 ### Network, disk, battery and GPU per process
 
-`metron top --json`, `metron serve`, CSV recordings and the background recorder have all of these. The app's list has GPU, network and Neural Engine memory per process so far, and reads GPU and network only while one of their columns, the sort order or the search uses them.
+`metron top --json`, `metron serve`, CSV recordings and the background recorder have all of these. The app reads GPU and network per process only while something shows them: a column, the search, the inspector or a tile's details.
 
 - **GPU and network per process** come from macOS interfaces Apple doesn't document, like the power figures. If an update breaks one, Metron says so and everything else keeps working. Network use is only readable for your own processes.
+- **Totals:** network counts Wi-Fi and Ethernet, with VPN traffic listed separately and traffic within the Mac left out. macOS shows network use only for your own processes, so they don't add up to the total.
 - **Battery** figures haven't been tested on a real battery yet: Metron is developed on a Mac mini. Please report what looks wrong.
 - **Drive health** is what the drive says about itself. Most external drives don't.
 
@@ -282,6 +283,7 @@ The tests use [swift-snapshot-testing](https://github.com/pointfreeco/swift-snap
    - Menu bar: turn the item on in Settings › General and close every window. The Dock icon goes, the item stays. Click it and choose Open Metron: the window and the Dock icon come back.
    - Turn the item off and close the window: Metron quits.
    - List: switch to Apps, open one, close a row in the tree and press Space to hold the order. Quit a harmless process (`sleep 600`) with a right-click.
+   - Tiles: click each one, and a process in its details. Hover the graph; with the recorder on, click it: the Timeline opens at that moment.
    - Metron › About Metron: the version, and what Metron never does.
 4. Publish: tag `v<version>` and attach the DMG and checksum to a GitHub release, with `release-notes.md` as its notes. The crates aren't published to crates.io.
 5. Homebrew: `scripts/homebrew.sh` fills in the formula and the cask from `packaging/homebrew` for that tag and that DMG. Copy `dist/homebrew/Formula` and `dist/homebrew/Casks` into [sger/homebrew-metron](https://github.com/sger/homebrew-metron) and push.

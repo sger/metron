@@ -77,7 +77,7 @@ private final class RetinaWindow: NSWindow {
 /// Settings the views save; a leftover one would change the next picture.
 @MainActor func forgetSavedState() {
     for key in UserDefaults.standard.dictionaryRepresentation().keys
-    where key.contains("ProcessGrid") || ["showGraph", "showEvents", "showMenuBarItem"].contains(key) {
+    where key.contains("ProcessGrid") || ["showGraph", "showEvents", "showMenuBarItem", "hiddenTiles"].contains(key) {
         UserDefaults.standard.removeObject(forKey: key)
     }
 }
@@ -106,4 +106,48 @@ private final class RetinaWindow: NSWindow {
         named: look.rawValue,
         fileID: fileID, file: file, testName: name, line: line, column: column
     )
+}
+
+/// A window far outside every screen that takes clicks. It has to be ordered
+/// in: SwiftUI's gestures ignore events in a window that never was. The real
+/// pointer and the focus are left alone.
+@MainActor final class OffscreenWindow {
+    private let window: NSWindow
+
+    init(_ view: some View, width: CGFloat, height: CGFloat) {
+        let host = NSHostingView(rootView: view.frame(width: width, height: height))
+        host.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        let frame = host.frame.offsetBy(dx: -20_000, dy: -20_000)
+        window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        for _ in 0..<10 { settle() }
+    }
+
+    isolated deinit {
+        window.contentView = nil
+        window.close()
+    }
+
+    /// `y` counts from the bottom.
+    func click(x: CGFloat, y: CGFloat) {
+        send(.leftMouseDown, x: x, y: y)
+        send(.leftMouseUp, x: x, y: y)
+    }
+
+    func send(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat) {
+        let event = NSEvent.mouseEvent(
+            with: type, location: NSPoint(x: x, y: y), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1
+        )!
+        window.sendEvent(event)
+        settle()
+    }
+
+    private func settle() {
+        window.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+    }
 }

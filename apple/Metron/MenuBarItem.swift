@@ -85,6 +85,9 @@ struct MenuBarPanel: View {
         AppDelegate.showInDock()
         switch target {
         case .main: openWindow(id: "main")
+        case .app(let app):
+            openWindow(id: "main")
+            model.select(app)
         case .timeline: openWindow(id: "timeline")
         case .settings: openSettings()
         case .quit: break
@@ -94,7 +97,11 @@ struct MenuBarPanel: View {
 }
 
 struct MenuBarPanelContent: View {
-    enum Target { case main, timeline, settings, quit }
+    enum Target: Equatable {
+        case main, timeline, settings, quit
+        /// The main window with this one selected.
+        case app(BusyApp)
+    }
 
     let snapshot: Snapshot?
     var error: String?
@@ -107,6 +114,8 @@ struct MenuBarPanelContent: View {
         VStack(alignment: .leading, spacing: 10) {
             if let snapshot {
                 figures(snapshot)
+                Divider()
+                apps(busiestApps(snapshot, limit: 5))
             } else {
                 Text(error ?? "Sampling…").foregroundStyle(.secondary)
             }
@@ -140,14 +149,35 @@ struct MenuBarPanelContent: View {
         Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
             load("CPU", s.cpuTotalPct, TierStyle.total)
             ForEach(Array(s.tiers.enumerated()), id: \.offset) { i, tier in
-                load(tier.name, tier.loadPct, TierStyle.color(i))
+                load(tier.name, tier.loadPct, TierStyle.color(i), at: tier.freqMhz)
             }
             if let power = s.power { figure("Chip power", Format.watts(power.chipW)) }
             if let c = s.temps?.cpuC { figure("CPU temperature", "\(Int(c.rounded())) °C") }
         }
     }
 
-    private func load(_ name: String, _ percent: Double, _ color: Color) -> some View {
+    /// Who is busy; a click opens the main window at it.
+    @ViewBuilder private func apps(_ apps: [BusyApp]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Busiest apps").font(.caption).foregroundStyle(.secondary)
+            ForEach(apps, id: \.rowId) { app in
+                Button { open(.app(app)) } label: {
+                    HStack(spacing: 6) {
+                        Image(nsImage: ProcessIcons.icon(forPath: app.path)).resizable().frame(width: 14, height: 14)
+                        Text(app.name).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 8)
+                        Text(ProcessFormat.percent(app.cpuPct) + "%").monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .help("Show it in Metron. 100% is one busy core.")
+            }
+        }
+        .font(.callout)
+    }
+
+    private func load(_ name: String, _ percent: Double, _ color: Color, at mhz: UInt32? = nil) -> some View {
         GridRow {
             Text(name)
             GeometryReader { geo in
@@ -155,7 +185,8 @@ struct MenuBarPanelContent: View {
                 Capsule().fill(color).frame(width: geo.size.width * min(max(percent, 0), 100) / 100)
             }
             .frame(height: 5)
-            Text(Format.percent(percent)).monospacedDigit().gridColumnAlignment(.trailing)
+            Text(Format.percent(percent) + (mhz.map { " · \(Format.ghz($0))" } ?? ""))
+                .monospacedDigit().fixedSize().gridColumnAlignment(.trailing)
         }
     }
 

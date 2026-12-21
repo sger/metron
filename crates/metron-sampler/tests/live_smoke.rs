@@ -100,3 +100,19 @@ fn network_drives_and_usage_per_process() {
     let gpu = snap.processes.iter().filter_map(|p| p.gpu_pct);
     assert!(gpu.sum::<f64>() < 200.0);
 }
+
+#[test]
+fn command_line_of_our_own_process_only() {
+    let me = std::process::id() as i32;
+    let snap = Sampler::without_power().unwrap().tick().unwrap();
+    let start = |pid| {
+        let row = snap.processes.iter().find(|p| p.pid == pid).unwrap();
+        row.start_time_ms
+    };
+    let started = start(me).expect("own start time");
+    let args = metron_sampler::command_line(me, started).expect("own command line");
+    assert_eq!(args, std::env::args().collect::<Vec<_>>());
+    // Somebody else had this PID before, or it is root's.
+    assert_eq!(metron_sampler::command_line(me, started - 1), None);
+    assert_eq!(metron_sampler::command_line(1, 0), None);
+}

@@ -160,6 +160,19 @@ final class TimelineModel {
         }
     }
 
+    /// Shows the hour around `moment` with it selected, for the live window.
+    func open(_ moment: Date) async {
+        if recording != nil { await closeRecording() }
+        selection = .moment(moment)
+        if now.timeIntervalSince(moment) < TimelineRange.Span.hour.seconds {
+            await go(TimelineRange(.hour, endingAt: now))
+        } else {
+            let end = moment.addingTimeInterval(TimelineRange.Span.hour.seconds / 2)
+            await go(TimelineRange(.hour, endingAt: end).moved(0, limit: now, following: false))
+        }
+        await loadSelection()
+    }
+
     // MARK: Selecting
 
     func select(_ time: Date) async {

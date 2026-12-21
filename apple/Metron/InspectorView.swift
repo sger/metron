@@ -32,12 +32,17 @@ struct InspectorView: View {
                         // Redraw once per tick, when the snapshot changes.
                         tick: model.snapshot?.takenAtMs ?? 0
                     )
-                    Details(row: row, topTier: model.topology?.splitTierName)
+                    Details(row: row, app: appName(of: row), topTier: model.topology?.splitTierName)
                     if !model.inspectedQos.isEmpty { QosSection(times: model.inspectedQos) }
                     if row.pid < 0 {
                         AppProcesses(app: row, arrangement: model.arrangement) { model.selectedPid = $0 }
                     } else {
                         ParentChain(row: row, rows: model.arrangement.rows) { model.selectedPid = $0 }
+                    }
+                    if row.pid > 0, !row.restricted, !model.inspectedExited, let start = row.startTimeMs {
+                        CommandLineSection { commandLine(pid: row.pid, startTimeMs: start) }
+                            // Another process starts hidden again.
+                            .id(ProcessKey(row))
                     }
                 }
                 .padding()
@@ -49,6 +54,12 @@ struct InspectorView: View {
                 description: Text("Select a process in the list to inspect it.")
             )
         }
+    }
+
+    /// The app a process belongs to, unless it is that app's own row.
+    private func appName(of row: ProcessRow) -> String? {
+        guard row.pid > 0, let id = row.appId else { return nil }
+        return model.snapshot?.apps.first { $0.id == id }?.name
     }
 }
 
@@ -207,6 +218,7 @@ private struct CpuChart: View {
 
 private struct Details: View {
     let row: ProcessRow
+    let app: String?
     let topTier: String?
 
     var body: some View {
@@ -219,8 +231,11 @@ private struct Details: View {
                 if let topTier {
                     item("On \(topTier)", onTopTier)
                 }
+                item("GPU", text(.gpu, suffix: "%"))
                 item("Threads", text(.threads))
                 item("Memory", text(.footprint))
+                if let neural = row.neuralBytes, neural > 0 { item("Neural Engine", ProcessFormat.bytes(neural)) }
+                item("Network", network)
                 item("Disk read", rate(row.diskReadPerS, total: row.diskRead))
                 item("Disk written", rate(row.diskWrittenPerS, total: row.diskWritten))
                 item("Wakeups", wakeups)
@@ -230,6 +245,7 @@ private struct Details: View {
                     item("Nice", text(.nice))
                     item("Demoted", row.demoted.map { $0 ? "Yes (Darwin background)" : "No" } ?? ProcessFormat.missing)
                 }
+                if let app { item("App", app) }
                 if let ppid = row.ppid { item("Parent PID", String(ppid)) }
             }
             .font(.callout)
@@ -258,6 +274,12 @@ private struct Details: View {
         guard let total else { return ProcessFormat.missing }
         let now = perSecond.map(ProcessFormat.bytesPerSecond) ?? ProcessFormat.missing
         return "\(now) · \(ProcessFormat.bytes(total)) total"
+    }
+
+    /// "↓ 38.8 KB/s · ↑ 4.2 KB/s".
+    private var network: String {
+        guard let received = row.netInPerS, let sent = row.netOutPerS else { return ProcessFormat.missing }
+        return "↓ \(ProcessFormat.bytesPerSecond(received)) · ↑ \(ProcessFormat.bytesPerSecond(sent))"
     }
 
     /// "12.3% now · 41% of its CPU time".
@@ -336,6 +358,53 @@ private struct AppProcesses: View {
                 }
             }
             .font(.callout)
+        }
+    }
+}
+
+/// The command line, read only when the user asks and forgotten when they
+/// select something else: arguments can hold passwords.
+struct CommandLineSection: View {
+    let read: @Sendable () -> [String]?
+    @State var text: String?
+    @State private var isMissing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Command line").font(.headline)
+                Spacer()
+                if let text {
+                    Button("Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                    }
+                    Button("Hide") { self.text = nil }
+                } else {
+                    Button("Show", action: show)
+                        .help("Arguments can hold passwords, so Metron reads them only now and doesn't keep them")
+                }
+            }
+            .controlSize(.small)
+            if let text {
+                ScrollView {
+                    Text(text)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 160)
+                .fixedSize(horizontal: false, vertical: true)
+            } else if isMissing {
+                Text("macOS doesn't show it.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func show() {
+        Task {
+            let arguments = await Task.detached { [read] in read() }.value
+            (text, isMissing) = (arguments.map(ProcessFormat.commandLine), arguments == nil)
         }
     }
 }

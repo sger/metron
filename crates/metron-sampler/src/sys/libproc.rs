@@ -178,6 +178,16 @@ pub(super) fn responsible_pid(pid: i32) -> Option<i32> {
 pub(super) fn arguments(pid: i32) -> Option<Vec<String>> {
     /// Enough for any script's name, without copying a huge command line.
     const MOST: usize = 64;
+    let mut args = command_line(pid, MOST)?;
+    if !args.is_empty() {
+        args.remove(0);
+    }
+    Some(args)
+}
+
+/// The program's name as it was started and its first arguments, `most` in
+/// all. The environment, which comes after them, is never touched.
+pub(super) fn command_line(pid: i32, most: usize) -> Option<Vec<String>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     // macOS returns the end of the area in a buffer that is too small, so
     // ask for the most it can be.
@@ -206,8 +216,7 @@ pub(super) fn arguments(pid: i32) -> Option<Vec<String>> {
     Some(
         rest[args..]
             .split(|&b| b == 0)
-            .take(argc.min(MOST))
-            .skip(1)
+            .take(argc.min(most))
             .map(|a| String::from_utf8_lossy(a).into_owned())
             .collect(),
     )

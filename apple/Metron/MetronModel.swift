@@ -61,17 +61,32 @@ final class MetronModel {
         didSet { if collapsed != oldValue, query.layout == .tree { rearrange() } }
     }
 
-    /// The columns on screen decide what has to be read.
+    /// The columns on screen are part of what decides `extras`.
     @ObservationIgnored var shownColumns: Set<ProcessColumn> = []
-    private var extras: Extras {
-        guard liveWindows.contains(.main) else { return .none }
+    /// What the main window shows that costs extra to read.
+    var extras: Extras {
         let filter = ProcessFilter(query.filter)
         let used = shownColumns.union([query.sort])
+        // The inspector shows both.
+        let inspecting = selectedPid != nil
+        let tile = openTile?.needs ?? .none
         return Extras(
-            processGpu: used.contains(.gpu) || filter.needsGpu,
-            processNetwork: used.contains(.network) || filter.needsNetwork
+            processGpu: inspecting || used.contains(.gpu) || filter.needsGpu || tile.processGpu,
+            processNetwork: inspecting || used.contains(.network) || filter.needsNetwork || tile.processNetwork
         )
     }
+
+    /// The tile whose details are open.
+    var openTile: Tile?
+    /// Tiles the user hid (View › Tiles), saved across launches.
+    var hiddenTiles: Set<TileKind> {
+        didSet {
+            guard hiddenTiles != oldValue else { return }
+            UserDefaults.standard.set(hiddenTiles.map(\.rawValue).sorted(), forKey: "hiddenTiles")
+        }
+    }
+    /// Set once: a menu that read `snapshot` would be rebuilt every tick.
+    private(set) var hasBattery = false
 
     /// The selected process, shown in the inspector.
     var selectedPid: Int32? {
@@ -165,6 +180,7 @@ final class MetronModel {
     init(thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState) {
         thermalState = thermal
         query = QueryDefaults.load()
+        hiddenTiles = Set((UserDefaults.standard.stringArray(forKey: "hiddenTiles") ?? []).compactMap(TileKind.init))
         highlightChanges = UserDefaults.standard.object(forKey: "highlightChanges") as? Bool ?? true
         alertRules = AlertDefaults.load()
         if alertRules.contains(where: { $0.enabled && $0.notify }) { Notifier.shared.requestPermission() }
@@ -260,7 +276,8 @@ final class MetronModel {
                 let isLive = !liveWindows.isEmpty
                 let request = SamplerActor.Request(
                     inspecting: isLive ? selectedPid.flatMap { $0 > 0 ? $0 : nil } : nil, alertRules: alertRules,
-                    resetInsights: insightsResetPending, insights: insightsOpen, extras: extras
+                    resetInsights: insightsResetPending, insights: insightsOpen,
+                    extras: liveWindows.contains(.main) ? extras : .none
                 )
                 insightsResetPending = false
                 let tick = try await sampler.tick(request)
@@ -303,6 +320,7 @@ final class MetronModel {
         }
         self.snapshot = snapshot
         if error != nil { error = nil }
+        if hasBattery != (snapshot.battery != nil) { hasBattery = snapshot.battery != nil }
         let cpu = Int(snapshot.cpuTotalPct.rounded())
         if cpu != menuBarCpu { menuBarCpu = cpu }
         guard live else {
@@ -428,6 +446,12 @@ final class MetronModel {
         PerfStats.shared.record("arrange", duration)
         arrangement = result
         arrangementVersion &+= 1
+    }
+
+    /// Selects an app of the menu-bar panel, or its busiest process where the
+    /// list has no apps.
+    func select(_ app: BusyApp) {
+        selectedPid = query.layout == .apps && app.count > 1 ? app.rowId : app.pid
     }
 
     // MARK: Pinning

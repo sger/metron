@@ -66,6 +66,15 @@ public struct SystemPoint: Sendable, Equatable {
     public var tierLoadPct: [Double]
     public var memoryPressurePct: Double?
     public var chipW: Double?
+    public var gpuPct: Double?
+    /// Bytes per second.
+    public var netInPerS: Double?
+    public var netOutPerS: Double?
+    public var diskReadPerS: Double?
+    public var diskWrittenPerS: Double?
+    public var batteryPct: Double?
+    /// The three names that used the most CPU, busiest first.
+    public var busiest: [BusyName] = []
     /// Summed CPU % of all processes with each pinned name. A name with no
     /// running process, or only restricted ones (macOS reports no CPU for
     /// other users' processes), is absent, so its line has a gap instead
@@ -81,6 +90,13 @@ public struct SystemHistory: Sendable {
 
     /// Oldest first.
     public private(set) var points: [SystemPoint] = []
+
+    /// The point nearest to `time`, unless nothing was sampled around then.
+    public func point(near time: Date) -> SystemPoint? {
+        let nearest = points.min { abs($0.time.timeIntervalSince(time)) < abs($1.time.timeIntervalSince(time)) }
+        return nearest.flatMap { abs($0.time.timeIntervalSince(time)) <= 3 ? $0 : nil }
+    }
+
     /// Tier names from the newest snapshot, indexed like `tierLoadPct`.
     public private(set) var tierNames: [String] = []
 
@@ -101,6 +117,13 @@ public struct SystemHistory: Sendable {
             tierLoadPct: s.tiers.map(\.loadPct),
             memoryPressurePct: s.memory?.pressurePct.map(Double.init),
             chipW: s.power?.chipW,
+            gpuPct: s.gpu?.activePct,
+            netInPerS: s.network?.inPerS,
+            netOutPerS: s.network?.outPerS,
+            diskReadPerS: s.disk?.readPerS,
+            diskWrittenPerS: s.disk?.writtenPerS,
+            batteryPct: s.battery?.chargePct,
+            busiest: busiestNames(s.processes, limit: 3),
             pinnedCpuPct: pinnedCpu
         ))
         let start = s.date.addingTimeInterval(-Double(Self.capacity))

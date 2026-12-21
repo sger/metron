@@ -7,6 +7,9 @@ import SwiftUI
 /// sections, but not the toolbar or the search field.
 struct ContentView: View {
     @Bindable var model: MetronModel
+    /// Where a click on the graph leads; nil when nothing records in the
+    /// background.
+    var timeline: TimelineModel?
     @Environment(\.openWindow) private var openWindow
     @AppStorage("showEvents") private var showEvents = false
     @AppStorage("showGraph") private var showGraph = true
@@ -22,7 +25,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             VSplitView {
                 if showGraph {
-                    OverviewSection(model: model)
+                    OverviewSection(model: model, openMoment: timeline.map { t in { open($0, in: t) } })
                         .frame(minHeight: 150, idealHeight: 190, maxHeight: 320)
                 }
                 ProcessSection(model: model, activate: openInspector)
@@ -107,7 +110,8 @@ struct ContentView: View {
         .searchable(text: $model.query.filter, placement: .toolbar, prompt: "Name, app or cpu:>50")
         .searchFocused($searching)
         .focusedSceneValue(\.searchField, $searching)
-        .onChange(of: model.selectedPid) { _, pid in
+        // At first too: the menu-bar panel can select one before this appears.
+        .onChange(of: model.selectedPid, initial: true) { _, pid in
             if pid == nil {
                 if inspectorAutoOpened {
                     showInspector = false
@@ -118,6 +122,11 @@ struct ContentView: View {
                 inspectorAutoOpened = true
             }
         }
+    }
+
+    private func open(_ moment: Date, in timeline: TimelineModel) {
+        openWindow(id: "timeline")
+        Task { await timeline.open(moment) }
     }
 
     /// The inspector's visibility as the user changes it (toolbar, ⌘I or
@@ -169,25 +178,31 @@ private struct RecordButton: View {
 /// When there isn't room for both, the tiles scroll sideways: the band must
 /// never be wider than the window, or everything in it is cut off.
 private struct OverviewSection: View {
-    let model: MetronModel
+    @Bindable var model: MetronModel
+    let openMoment: ((Date) -> Void)?
 
     private static let gap: CGFloat = 10
     /// The least room the graph gets while the tiles still fit.
-    private static let graphWidth: CGFloat = 360
+    private static let graphWidth: CGFloat = 300
 
     var body: some View {
         Group {
             if let snapshot = model.snapshot {
                 GeometryReader { geo in
-                    let tiles = TilesRow(snapshot: snapshot, history: model.systemHistory)
-                        .fixedSize(horizontal: true, vertical: false)
-                    let fits = geo.size.width - Self.gap - TilesRow.width(for: snapshot) >= Self.graphWidth
+                    let tiles = TilesRow(
+                        snapshot: snapshot, history: model.systemHistory, hidden: model.hiddenTiles,
+                        open: $model.openTile, select: { model.selectedPid = $0 }
+                    )
+                    .fixedSize(horizontal: true, vertical: false)
+                    let width = TilesRow.width(for: snapshot, hidden: model.hiddenTiles)
+                    let fits = geo.size.width - Self.gap - width >= Self.graphWidth
                     HStack(spacing: Self.gap) {
                         HistoryGraph(
                             history: model.systemHistory,
                             pinned: model.query.pinned,
                             events: model.eventLog,
-                            recordings: model.recordingSpans
+                            recordings: model.recordingSpans,
+                            openMoment: openMoment
                         )
                         .frame(width: fits ? nil : min(Self.graphWidth, geo.size.width / 2))
                         if fits { tiles } else { ScrollView(.horizontal) { tiles } }
@@ -265,6 +280,8 @@ private struct StatusSection: View {
             own: model.arrangement.rows[ProcessInfo.processInfo.processIdentifier],
             shown: model.snapshot == nil ? nil : model.arrangement.matchedCount,
             matched: model.arrangement.matched,
+            busiest: model.systemHistory.points.last?.busiest.first,
+            select: { model.selectedPid = $0 },
             thermal: model.thermalState,
             recording: model.recording,
             recordingError: model.recordingError,

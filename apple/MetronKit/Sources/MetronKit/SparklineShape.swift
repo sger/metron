@@ -26,6 +26,12 @@ public enum SparklineShape {
         }
     }
 
+    /// The top of a line of power or traffic: a little above its peak, but
+    /// at least `least`, so next to nothing doesn't fill the graph.
+    public static func top(peak: Double, least: Double) -> Double {
+        max(peak * 1.05, least)
+    }
+
     /// The top of a process's CPU line: its own peak, but at least 10 %, so
     /// an idle process looks flat instead of noisy.
     public static func cpuTop(_ points: [ProcessPoint]) -> Double {

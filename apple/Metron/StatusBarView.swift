@@ -13,6 +13,10 @@ struct StatusBarView: View {
     let shown: Int?
     /// What the search found, added up.
     var matched: ProcessTotals?
+    /// Who uses the most CPU right now.
+    var busiest: BusyName?
+    /// Selects a process.
+    var select: (Int32) -> Void = { _ in }
     let thermal: ProcessInfo.ThermalState
     let recording: RecordingStatus?
     let recordingError: String?
@@ -25,6 +29,17 @@ struct StatusBarView: View {
                 HStack(spacing: 16) { figures }.fixedSize()
             }
             .fixedSize(horizontal: false, vertical: true)
+            // Outside the scrolling part, so its changing length moves nothing.
+            if let busiest {
+                Button { select(busiest.pid) } label: {
+                    item("Busy", "\(busiest.name), \(busiest.load)").lineLimit(1).truncationMode(.middle)
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: 220, alignment: .trailing)
+                .help(busiest.count > 1
+                    ? "\(busiest.count) processes with this name. Click to select the busiest."
+                    : "Uses the most CPU right now. Click to select it.")
+            }
             if let own, let cpu = own.cpuAvgPct {
                 item(
                     "Metron",

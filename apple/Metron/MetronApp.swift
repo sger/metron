@@ -1,4 +1,5 @@
 import AppKit
+import MetronKit
 import SwiftUI
 
 @main
@@ -11,7 +12,7 @@ struct MetronApp: App {
 
     var body: some Scene {
         Window("Metron", id: "main") {
-            ContentView(model: model)
+            ContentView(model: model, timeline: recorder.status?.state == .recording ? timeline : nil)
                 .frame(minWidth: 900, minHeight: 640)
                 .samples(model, for: .main)
                 .task {
@@ -34,6 +35,7 @@ struct MetronApp: App {
             CommandGroup(after: .toolbar) {
                 Toggle("Highlight New and Exited Processes", isOn: $model.highlightChanges)
                 Toggle("Hold Order", isOn: $model.holdsOrder)
+                Menu("Tiles") { TileToggles(model: model) }
             }
             CommandGroup(after: .textEditing) { FindButton() }
             CommandMenu("Process") { QuitButtons(model: model) }
@@ -85,6 +87,20 @@ private struct FindButton: View {
         Button("Find") { searchField?.wrappedValue = true }
             .keyboardShortcut("f")
             .disabled(searchField == nil)
+    }
+}
+
+/// View › Tiles.
+private struct TileToggles: View {
+    let model: MetronModel
+
+    var body: some View {
+        ForEach(TileKind.allCases.filter { $0 != .battery || model.hasBattery }, id: \.self) { kind in
+            Toggle(kind.title, isOn: Binding(
+                get: { !model.hiddenTiles.contains(kind) },
+                set: { if $0 { model.hiddenTiles.remove(kind) } else { model.hiddenTiles.insert(kind) } }
+            ))
+        }
     }
 }
 

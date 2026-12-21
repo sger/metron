@@ -63,6 +63,16 @@ pub fn thermal_state() -> Option<ThermalState> {
     sys::thermal_state()
 }
 
+/// The command line of one of the user's own processes, or `None` for anyone
+/// else's and when the PID now belongs to another process.
+///
+/// Arguments can hold passwords, so this is not part of a [`Snapshot`]: it is
+/// for showing one process the user asked about, and the caller must not store
+/// it.
+pub fn command_line(pid: i32, start_time_ms: u64) -> Option<Vec<String>> {
+    sys::command_line(pid, start_time_ms)
+}
+
 /// Take one raw sample of per-core ticks and the process table.
 ///
 /// Sampling is a separate, stateful step so that fixtures for tests can be
