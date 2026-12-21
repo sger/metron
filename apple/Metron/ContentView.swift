@@ -195,6 +195,8 @@ private struct ProcessSection: View {
             sort: model.query.sort,
             ascending: model.query.ascending,
             selectedPid: model.selectedPid,
+            topTier: model.topology?.splitTierName,
+            canSplitByTier: model.topology.map { $0.splitTierName != nil } ?? true,
             onSort: { column, ascending in
                 model.query.sort = column
                 model.query.ascending = ascending

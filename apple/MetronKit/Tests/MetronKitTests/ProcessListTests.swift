@@ -208,3 +208,59 @@ private let sample: [ProcessRow] = [
         #expect(pinned.pinned.isEmpty)
     }
 }
+
+@Suite struct TierAndQosTests {
+    @Test func columnsNameTheTier() {
+        #expect(ProcessColumn.topTier.title(topTier: "Super") == "Super %")
+        #expect(ProcessColumn.topTier.title(topTier: nil) == "Fast tier")
+        #expect(ProcessColumn.cpu.title(topTier: "Super") == "CPU %")
+        #expect(ProcessColumn.topTier.help(topTier: "Super")?.contains("Super cores") == true)
+    }
+
+    @Test func cells() {
+        #expect(ProcessFormat.text(.topTier, row(1, topTier: 12.34)) == "12.3")
+        #expect(ProcessFormat.text(.topTier, row(1)) == "—")
+        #expect(ProcessFormat.text(.qos, row(1, qos: .userInteractive)) == "Interactive")
+        #expect(ProcessFormat.text(.qos, row(1)) == "—")
+    }
+
+    @Test func qosSortsByUrgencyWithUnknownLast() {
+        let rows = [
+            row(1, qos: .background), row(2), row(3, qos: .userInteractive), row(4, qos: .unspecified),
+            row(5, qos: .utility),
+        ]
+        let q = ProcessQuery(layout: .flat, sort: .qos, ascending: true)
+        #expect(arrange(rows, query: q).roots == [3, 5, 1, 4, 2])
+    }
+
+    @Test func topTierShareOfLifetime() {
+        var r = row(1)
+        #expect(ProcessFormat.topTierShare(r) == nil)
+        r.cpuTimeNs = 200
+        r.topTierTimeNs = 50
+        #expect(ProcessFormat.topTierShare(r) == 0.25)
+        r.cpuTimeNs = 0
+        #expect(ProcessFormat.topTierShare(r) == nil)
+    }
+}
+
+@Suite struct CpuPowerTests {
+    private func power(_ w: Double?, _ source: CpuPowerSource = .measured, age: UInt64 = 0) -> PowerInfo {
+        PowerInfo(
+            cpuW: w, cpuSource: source, cpuAgeMs: age, gpuW: 0, aneW: 0, ramW: 0, chipW: 0, systemW: nil
+        )
+    }
+
+    @Test func freshMeasurementNeedsNoNote() {
+        #expect(ProcessFormat.cpuWatts(power(6.72)) == "6.7 W")
+        #expect(ProcessFormat.cpuPowerNote(power(6.72, age: 2000)) == nil)
+    }
+
+    @Test func estimatesAndOldReadingsSaySo() {
+        #expect(ProcessFormat.cpuWatts(power(12.3, .estimated)) == "≈12 W")
+        #expect(ProcessFormat.cpuPowerNote(power(12.3, .estimated))?.contains("estimate") == true)
+        #expect(ProcessFormat.cpuPowerNote(power(3, age: 12_000))?.contains("12 s old") == true)
+        #expect(ProcessFormat.cpuWatts(power(nil)) == "—")
+        #expect(ProcessFormat.cpuPowerNote(power(nil))?.contains("frozen") == true)
+    }
+}

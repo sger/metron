@@ -5,8 +5,8 @@ import SwiftUI
 /// The selected process: its CPU % next to each tier's load over the last
 /// 60 s, every figure the sampler has for it, and its parent chain.
 ///
-/// macOS doesn't say which cluster a process ran on, so the chart shows tier
-/// load; a process that tracks one tier's line is likely running there.
+/// macOS says how much of a process's CPU ran on the fastest tier (on Macs
+/// with two), but not which cluster; the chart adds each tier's load.
 struct InspectorView: View {
     let model: MetronModel
 
@@ -29,7 +29,8 @@ struct InspectorView: View {
                         // Redraw once per tick, when the snapshot changes.
                         tick: model.snapshot?.takenAtMs ?? 0
                     )
-                    Details(row: row)
+                    Details(row: row, topTier: model.topology?.splitTierName)
+                    if !model.inspectedQos.isEmpty { QosSection(times: model.inspectedQos) }
                     ParentChain(row: row, rows: model.arrangement.rows) { model.selectedPid = $0 }
                 }
                 .padding()
@@ -182,6 +183,7 @@ private struct CpuChart: View {
 
 private struct Details: View {
     let row: ProcessRow
+    let topTier: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -190,12 +192,16 @@ private struct Details: View {
                 item("CPU", text(.cpu, suffix: "%"))
                 item("CPU avg (60 s)", text(.cpuAvg, suffix: "%"))
                 item("CPU time", text(.cpuTime))
+                if let topTier {
+                    item("On \(topTier)", onTopTier)
+                }
                 item("Threads", text(.threads))
                 item("Memory", text(.footprint))
                 item("Disk read", rate(row.diskReadPerS, total: row.diskRead))
                 item("Disk written", rate(row.diskWrittenPerS, total: row.diskWritten))
                 item("Wakeups", wakeups)
                 item("Energy", energy)
+                item("QoS", text(.qos))
                 item("Nice", text(.nice))
                 item("Demoted", row.demoted.map { $0 ? "Yes (Darwin background)" : "No" } ?? ProcessFormat.missing)
                 if let ppid = row.ppid { item("Parent PID", String(ppid)) }
@@ -228,6 +234,13 @@ private struct Details: View {
         return "\(now) · \(ProcessFormat.bytes(total)) total"
     }
 
+    /// "12.3% now · 41% of its CPU time".
+    private var onTopTier: String {
+        guard let now = row.topTierCpuPct else { return ProcessFormat.missing }
+        let share = ProcessFormat.topTierShare(row).map { " · \(Format.percent($0 * 100)) of its CPU time" } ?? ""
+        return "\(ProcessFormat.percent(now))% now" + share
+    }
+
     private var wakeups: String {
         guard let total = row.wakeups else { return ProcessFormat.missing }
         let now = row.wakeupsPerS.map { String(format: "%.0f/s", $0) } ?? ProcessFormat.missing
@@ -238,6 +251,35 @@ private struct Details: View {
         guard let nj = row.energyNj else { return ProcessFormat.missing }
         let now = row.powerW.map(ProcessFormat.power) ?? ProcessFormat.missing
         return "\(now) · " + String(format: "%.1f J total", Double(nj) / 1e9)
+    }
+}
+
+/// The process's CPU time by QoS class since it started.
+private struct QosSection: View {
+    let times: [QosTime]
+
+    var body: some View {
+        let total = times.reduce(0) { $0 + $1.cpuNs }
+        let used = times.filter { $0.cpuNs > 0 }
+        VStack(alignment: .leading, spacing: 4) {
+            Text("QoS").font(.headline)
+                .help("How urgent macOS considers the process's work. Background work runs on the slower tier.")
+            if used.isEmpty {
+                Text("No CPU time yet.").font(.caption).foregroundStyle(.secondary)
+            }
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 3) {
+                ForEach(used, id: \.qos) { time in
+                    let share = Double(time.cpuNs) / Double(max(total, 1))
+                    GridRow {
+                        Text(time.qos.name).foregroundStyle(.secondary)
+                        ProgressView(value: share).frame(width: 80)
+                        Text(share < 0.01 ? "<1%" : Format.percent(share * 100)).monospacedDigit()
+                        Text(ProcessFormat.cpuTime(time.cpuNs)).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .font(.callout)
+        }
     }
 }
 

@@ -17,7 +17,7 @@ public enum ProcessLayout: String, CaseIterable, Sendable {
 
 /// The process grid's columns, in their default order.
 public enum ProcessColumn: String, CaseIterable, Sendable {
-    case name, pid, user, status, threads, cpu, cpuAvg, cpuTime, footprint, diskIO, wakeups, energy, nice, demoted
+    case name, pid, user, status, threads, cpu, cpuAvg, topTier, cpuTime, footprint, diskIO, wakeups, energy, qos, nice, demoted
 
     public var title: String {
         switch self {
@@ -28,27 +28,55 @@ public enum ProcessColumn: String, CaseIterable, Sendable {
         case .threads: "Threads"
         case .cpu: "CPU %"
         case .cpuAvg: "CPU avg"
+        case .topTier: "Fast tier"
         case .cpuTime: "CPU time"
         case .footprint: "Memory"
         case .diskIO: "Disk I/O"
         case .wakeups: "Wakeups"
         case .energy: "Energy"
+        case .qos: "QoS"
         case .nice: "Nice"
         case .demoted: "Demoted"
+        }
+    }
+
+    /// The title with the fastest tier's own name ("Super %"), since tier
+    /// names come from macOS.
+    public func title(topTier: String?) -> String {
+        self == .topTier ? topTier.map { "\($0) %" } ?? title : title
+    }
+
+    /// Which figure the column shows, for its header.
+    public func help(topTier: String?) -> String? {
+        switch self {
+        case .cpu:
+            "Share of one core over the last tick: 200% is two busy cores."
+        case .cpuAvg:
+            "Share of one core, averaged over the last 60 s."
+        case .topTier:
+            "The part of CPU % that ran on \(topTier ?? "the fastest tier's") cores. "
+                + "The rest ran on the other tier."
+        case .energy:
+            "Average power over the last tick, from macOS's per-process energy counter."
+        case .qos:
+            "How urgent macOS considers the work: the class that used the most CPU "
+                + "this tick, or over the process's life when it is idle."
+        default:
+            nil
         }
     }
 
     /// Text columns sort A–Z first; numbers sort biggest first.
     public var defaultAscending: Bool {
         switch self {
-        case .name, .user, .pid, .status: true
+        case .name, .user, .pid, .status, .qos: true
         default: false
         }
     }
 
     public var isNumeric: Bool {
         switch self {
-        case .name, .user, .status, .demoted: false
+        case .name, .user, .status, .qos, .demoted: false
         default: true
         }
     }
@@ -288,11 +316,14 @@ struct SortOrder {
         case .threads: return num(r.threads)
         case .cpu: return num(r.cpuPct)
         case .cpuAvg: return num(r.cpuAvgPct)
+        case .topTier: return num(r.topTierCpuPct)
         case .cpuTime: return num(r.cpuTimeNs)
         case .footprint: return num(r.footprintBytes)
         case .diskIO: return num(diskPerSecond(r))
         case .wakeups: return num(r.wakeupsPerS)
         case .energy: return num(r.powerW)
+        // By urgency, not by name.
+        case .qos: return r.qos.map { .number(Double($0.rank)) }
         case .nice: return num(r.nice)
         case .demoted: return r.demoted.map { .number($0 ? 1 : 0) }
         }

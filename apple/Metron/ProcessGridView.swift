@@ -21,6 +21,10 @@ struct ProcessGridView: NSViewRepresentable {
     /// The model's selection; set from outside (the inspector's parent
     /// chain), the grid selects and reveals that row.
     let selectedPid: Int32?
+    /// The fastest tier's name, once known.
+    let topTier: String?
+    /// False on Macs without exactly two tiers, where the column is hidden.
+    let canSplitByTier: Bool
     let onSort: (ProcessColumn, Bool) -> Void
     let onSelect: (Int32?) -> Void
     /// Pin or unpin every process with this name.
@@ -60,6 +64,7 @@ struct ProcessGridView: NSViewRepresentable {
         private var items: [Int32: PidItem] = [:]
         private var collapsed: Set<Int32> = []
         private var selectedPid: Int32?
+        private var shownTopTier: String?
         /// Set while the grid changes itself, so its own expand, select and
         /// sort notifications aren't taken for the user's.
         private var isUpdating = false
@@ -83,7 +88,8 @@ struct ProcessGridView: NSViewRepresentable {
 
             for column in ProcessColumn.allCases {
                 let c = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(column.rawValue))
-                c.title = column.title
+                c.title = column.title(topTier: parent?.topTier)
+                c.headerToolTip = column.help(topTier: parent?.topTier)
                 c.width = Self.width(column)
                 c.minWidth = 36
                 c.maxWidth = column == .name ? 420 : 160
@@ -101,9 +107,10 @@ struct ProcessGridView: NSViewRepresentable {
             outline.target = self
             outline.doubleAction = #selector(activateRow(_:))
             // Restores widths, order and hidden columns from the last launch.
-            // v2: widths saved by the first-column-only layout are dropped.
-            outline.autosaveName = "ProcessGrid.v2"
+            // v3: the tier and QoS columns; an older layout doesn't place them.
+            outline.autosaveName = "ProcessGrid.v3"
             outline.autosaveTableColumns = true
+            showTopTier(outline)
 
             if let parent {
                 isUpdating = true
@@ -127,9 +134,22 @@ struct ProcessGridView: NSViewRepresentable {
             case .cpuTime, .diskIO: 84
             case .footprint: 80
             case .energy: 72
+            case .qos: 78
+            case .topTier: 72
             case .pid, .status, .threads, .cpu, .cpuAvg, .wakeups, .demoted: 64
             case .nice: 44
             }
+        }
+
+        /// Names the tier column once the first snapshot says what the tier is
+        /// called, and hides it on Macs where CPU can't be split by tier.
+        private func showTopTier(_ outline: NSOutlineView) {
+            let id = NSUserInterfaceItemIdentifier(ProcessColumn.topTier.rawValue)
+            guard let column = outline.tableColumn(withIdentifier: id) else { return }
+            shownTopTier = parent?.topTier
+            column.title = ProcessColumn.topTier.title(topTier: shownTopTier)
+            column.headerToolTip = ProcessColumn.topTier.help(topTier: shownTopTier)
+            if parent?.canSplitByTier == false { column.isHidden = true }
         }
 
         @objc private func activateRow(_ sender: NSOutlineView) {
@@ -149,6 +169,7 @@ struct ProcessGridView: NSViewRepresentable {
 
         func update() {
             guard let parent, let outline else { return }
+            if parent.topTier != shownTopTier { showTopTier(outline) }
             if parent.version != shownVersion || parent.layout != shownLayout {
                 updateRows(outline, parent)
             }
@@ -480,6 +501,7 @@ struct ProcessGridView: NSViewRepresentable {
                 guard let raw = item.representedObject as? String else { continue }
                 let hidden = outline?.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(raw))?.isHidden ?? true
                 item.state = hidden ? .off : .on
+                if let column = ProcessColumn(rawValue: raw) { item.title = column.title(topTier: parent?.topTier) }
             }
         }
 

@@ -29,10 +29,11 @@ pub mod topology;
 pub use error::{Error, Result};
 pub use history::CpuHistory;
 pub use power::PowerSource;
+pub use raw::{CpuPowerSource, FanInfo, QosTimes};
 pub use sampler::{Sampler, start_power_source};
 pub use snapshot::{
     ClusterSample, CoreSample, FailedField, FieldSource, GpuInfo, MemoryInfo, PowerInfo,
-    ProcessRow, ProcessStatus, Snapshot, SourceStatus, Temps, TierInfo, build_snapshot,
+    ProcessRow, ProcessStatus, QosClass, Snapshot, SourceStatus, Temps, TierInfo, build_snapshot,
 };
 pub use topology::{CpuInfo, Tier, Topology, TopologySource};
 

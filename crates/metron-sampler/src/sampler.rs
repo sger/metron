@@ -1,5 +1,5 @@
 use crate::history::CpuHistory;
-use crate::power::PowerSource;
+use crate::power::{PowerAge, PowerSource};
 use crate::raw::{PowerReading, RawSample};
 use crate::snapshot::{Snapshot, build_snapshot};
 use crate::topology::Topology;
@@ -16,6 +16,7 @@ pub struct Sampler {
     prev: RawSample,
     power: Result<Box<dyn PowerSource>, String>,
     history: CpuHistory,
+    power_age: PowerAge,
 }
 
 // The app (M3) drives the sampler from a background actor through UniFFI,
@@ -57,6 +58,7 @@ impl Sampler {
             prev,
             power,
             history: CpuHistory::default(),
+            power_age: PowerAge::default(),
         })
     }
 
@@ -74,6 +76,7 @@ impl Sampler {
         };
         let mut snapshot = build_snapshot(&self.topology, &self.prev, &cur, &reading)?;
         self.history.apply(&cur, &mut snapshot);
+        self.power_age.apply(&mut snapshot);
         self.prev = cur;
         Ok(snapshot)
     }

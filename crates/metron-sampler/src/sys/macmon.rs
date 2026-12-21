@@ -10,8 +10,11 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
+use super::sysctl;
 use crate::power::PowerSource;
-use crate::raw::{PowerReading, RawPowerCore, RawPowerSample, RawPowerTier};
+use crate::raw::{
+    CpuPowerSource, FanInfo, PowerReading, RawPowerCore, RawPowerSample, RawPowerTier,
+};
 
 /// How long a tick waits for the worker. A read normally takes ~30 ms.
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
@@ -32,6 +35,7 @@ impl MacmonWorker {
         thread::Builder::new()
             .name("metron-macmon".into())
             .spawn(move || {
+                let cpu_source = cpu_power_source();
                 let mut sampler = match macmon::Sampler::new() {
                     Ok(s) => s,
                     Err(e) => {
@@ -39,12 +43,18 @@ impl MacmonWorker {
                         return;
                     }
                 };
+                let max_mhz: Vec<Option<u32>> = sampler
+                    .get_soc_info()
+                    .cpu_tiers
+                    .iter()
+                    .map(|t| t.freqs.iter().copied().max().filter(|&f| f > 0))
+                    .collect();
                 if ready.send(Ok(())).is_err() {
                     return;
                 }
                 while requests.recv().is_ok() {
                     let reading = match sampler.get_metrics_now() {
-                        Ok(m) => PowerReading::Available(convert(&m)),
+                        Ok(m) => PowerReading::Available(convert(&m, &max_mhz, cpu_source)),
                         Err(e) => PowerReading::Unavailable(format!("macmon read failed: {e}")),
                     };
                     if respond.send(reading).is_err() {
@@ -81,14 +91,41 @@ impl PowerSource for MacmonWorker {
     }
 }
 
-fn convert(m: &macmon::Metrics) -> RawPowerSample {
+/// Whether macmon's CPU watts come from an energy counter on this Mac.
+///
+/// Up to macOS 26 they do. macOS 27 froze the public counters; macmon reads
+/// hidden ones (AppleCLPC) on chips it has a mapping for and estimates on the
+/// rest. It doesn't say which, so ask once for a counters-only reading: it
+/// fails where macmon would fall back.
+fn cpu_power_source() -> CpuPowerSource {
+    let major = sysctl::string("kern.osproductversion")
+        .ok()
+        .and_then(|v| v.split('.').next()?.parse::<u32>().ok());
+    match major {
+        None => CpuPowerSource::Unknown,
+        Some(..27) => CpuPowerSource::Measured,
+        Some(_) => match macmon::Sampler::with_clpc().and_then(|mut s| s.get_metrics(20)) {
+            Ok(_) => CpuPowerSource::Measured,
+            Err(_) => CpuPowerSource::Estimated,
+        },
+    }
+}
+
+/// `max_mhz` is indexed like `m.cpu_tiers`.
+fn convert(
+    m: &macmon::Metrics,
+    max_mhz: &[Option<u32>],
+    cpu_source: CpuPowerSource,
+) -> RawPowerSample {
     let positive = |w: f32| (w > 0.0).then_some(f64::from(w));
     RawPowerSample {
         tiers: m
             .cpu_tiers
             .iter()
-            .map(|t| RawPowerTier {
+            .enumerate()
+            .map(|(i, t)| RawPowerTier {
                 label: t.label.clone(),
+                max_freq_mhz: max_mhz.get(i).copied().flatten(),
                 cores: t
                     .cores
                     .iter()
@@ -102,6 +139,7 @@ fn convert(m: &macmon::Metrics) -> RawPowerSample {
             })
             .collect(),
         cpu_w: f64::from(m.cpu_power),
+        cpu_source,
         gpu_w: f64::from(m.gpu_power),
         ane_w: f64::from(m.ane_power),
         ram_w: f64::from(m.ram_power),
@@ -116,5 +154,14 @@ fn convert(m: &macmon::Metrics) -> RawPowerSample {
         swap_total: m.memory.swap_total,
         swap_used: m.memory.swap_usage,
         mem_pressure_pct: m.memory.pressure_percent,
+        fans: m
+            .fans
+            .iter()
+            .map(|f| FanInfo {
+                name: f.name.clone(),
+                rpm: f.rpm,
+                max_rpm: f.max_rpm,
+            })
+            .collect(),
     }
 }

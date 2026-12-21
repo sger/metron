@@ -111,7 +111,7 @@ fn per_core_residency_tracks_scheduler_load() {
 fn power_temps_and_memory() {
     let s = build(&fixture());
     let p = s.power.as_ref().unwrap();
-    assert!(close(p.cpu_w, 12.086_408_615_112_305));
+    assert!(close(p.cpu_w.unwrap(), 12.086_408_615_112_305));
     assert!(close(p.chip_w, 14.779_001_235_961_914));
     assert!(close(p.system_w.unwrap(), 22.279_809_951_782_227));
     let g = s.gpu.as_ref().unwrap();
@@ -166,7 +166,10 @@ fn mismatched_tiers_keep_totals_and_explain() {
     assert_eq!(s.power_status, SourceStatus::Available);
     assert!(s.power_note.as_deref().unwrap().contains("1 CPU tiers"));
     assert!(s.cores.iter().all(|c| c.freq_mhz.is_none()));
-    assert!(close(s.power.unwrap().cpu_w, 12.086_408_615_112_305));
+    assert!(close(
+        s.power.unwrap().cpu_w.unwrap(),
+        12.086_408_615_112_305
+    ));
 }
 
 fn cell<'a>(header: &str, row: &'a str, name: &str) -> &'a str {
@@ -193,7 +196,13 @@ fn system_csv_header_and_row() {
     assert!(header.starts_with("t_ms,elapsed_s,interval_ms,cpu_pct,cpu_user_pct,cpu_sys_pct,super_load_pct,super_mhz,super_active_pct,performance_load_pct,"));
     assert!(header.contains(",c0_load_pct,c0_mhz,c0_active_pct,c1_"));
     assert!(header.contains(",cpu14_pct,cpu14_mhz,cpu14_active_pct,cpu_w,"));
-    assert!(header.ends_with(",processes,threads,restricted"));
+    assert!(header.contains(",processes,threads,restricted,"));
+    // Later additions stay at the end.
+    assert!(header.ends_with(
+        ",super_capacity_pct,performance_capacity_pct,cpu_w_source,cpu_w_age_ms,fan_rpm"
+    ));
+    assert_eq!(cell(header, row, "super_capacity_pct"), "", "old fixture");
+    assert_eq!(cell(header, row, "cpu_w_source"), "unknown");
 
     assert_eq!(cell(header, row, "t_ms"), s.taken_at_ms.to_string());
     assert_eq!(cell(header, row, "elapsed_s"), "1.000");

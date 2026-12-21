@@ -85,6 +85,26 @@ pub struct RawRusage {
     pub interrupt_wakeups: u64,
     /// Only in `RUSAGE_INFO_V6` and later.
     pub energy_nj: Option<u64>,
+    /// User + system time on the fastest tier's cores (`ri_*_ptime`).
+    /// Only in `RUSAGE_INFO_V6` and later.
+    #[serde(default)]
+    pub top_tier_ns: Option<u64>,
+    /// CPU time split by the QoS the threads ran at.
+    #[serde(default)]
+    pub qos: Option<QosTimes>,
+}
+
+/// Cumulative CPU time per QoS class, nanoseconds (`ri_cpu_time_qos_*`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QosTimes {
+    pub user_interactive: u64,
+    pub user_initiated: u64,
+    pub default: u64,
+    pub utility: u64,
+    pub background: u64,
+    pub maintenance: u64,
+    /// macOS calls this "legacy": threads that never asked for a QoS.
+    pub unspecified: u64,
 }
 
 /// One process. Each source can fail on its own (usually `EPERM` for
@@ -147,6 +167,31 @@ pub struct RawPowerTier {
     /// `E`, `P`, `S`, or `_` when unknown.
     pub label: String,
     pub cores: Vec<RawPowerCore>,
+    /// The tier's highest supported frequency, from the chip's DVFS table.
+    #[serde(default)]
+    pub max_freq_mhz: Option<u32>,
+}
+
+/// Where the CPU power figure comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuPowerSource {
+    /// An energy counter.
+    Measured,
+    /// macmon's estimate from per-cluster statistics: close under load, up
+    /// to about 1.5 W high at light load. macOS 27 hides the energy counters
+    /// of chips macmon has no mapping for.
+    Estimated,
+    #[default]
+    Unknown,
+}
+
+/// One fan's speed from the SMC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FanInfo {
+    pub name: String,
+    pub rpm: u32,
+    pub max_rpm: Option<u32>,
 }
 
 /// Interval metrics from IOReport/SMC (via macmon). Unlike [`RawSample`]
@@ -155,6 +200,8 @@ pub struct RawPowerTier {
 pub struct RawPowerSample {
     pub tiers: Vec<RawPowerTier>,
     pub cpu_w: f64,
+    #[serde(default)]
+    pub cpu_source: CpuPowerSource,
     pub gpu_w: f64,
     pub ane_w: f64,
     pub ram_w: f64,
@@ -171,6 +218,8 @@ pub struct RawPowerSample {
     pub swap_total: u64,
     pub swap_used: u64,
     pub mem_pressure_pct: Option<u8>,
+    #[serde(default)]
+    pub fans: Vec<FanInfo>,
 }
 
 /// The result of one power read. The private IOReport API can break with a

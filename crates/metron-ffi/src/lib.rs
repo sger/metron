@@ -5,6 +5,7 @@
 //! back across the boundary. The types here are flat mirrors of the sampler's
 //! own types, so `metron-sampler` stays free of UniFFI.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
@@ -58,6 +59,9 @@ pub struct Sampler {
 struct State {
     sampler: ms::Sampler,
     recording: Option<Recording>,
+    /// QoS split per pid as of the last tick, for [`Sampler::qos_times`].
+    /// Kept here instead of on every row: only the inspector reads it.
+    qos_times: HashMap<i32, ms::QosTimes>,
 }
 
 struct Recording {
@@ -129,6 +133,7 @@ impl Sampler {
             inner: Mutex::new(State {
                 sampler,
                 recording: None,
+                qos_times: HashMap::new(),
             }),
         }))
     }
@@ -150,7 +155,31 @@ impl Sampler {
                 }
             }
         }
+        state.qos_times.clear();
+        state.qos_times.extend(
+            snapshot
+                .processes
+                .iter()
+                .filter_map(|p| Some((p.pid, p.qos_times?))),
+        );
         Ok(snapshot.into())
+    }
+
+    /// CPU time per QoS class for one process as of the last tick, most
+    /// urgent class first. Empty when macOS doesn't report it.
+    pub fn qos_times(&self, pid: i32) -> Vec<QosTime> {
+        let state = self.lock();
+        let Some(times) = state.qos_times.get(&pid) else {
+            return Vec::new();
+        };
+        times
+            .by_class()
+            .into_iter()
+            .map(|(qos, cpu_ns)| QosTime {
+                qos: qos.into(),
+                cpu_ns,
+            })
+            .collect()
     }
 
     pub fn topology(&self) -> Topology {
@@ -270,6 +299,9 @@ pub struct TierInfo {
     pub load_pct: f64,
     pub freq_mhz: Option<u32>,
     pub active_pct: Option<f64>,
+    pub max_freq_mhz: Option<u32>,
+    /// Load × frequency ÷ top frequency, 0–100.
+    pub capacity_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -280,6 +312,7 @@ pub struct ClusterSample {
     pub load_pct: f64,
     pub freq_mhz: Option<u32>,
     pub active_pct: Option<f64>,
+    pub capacity_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -294,9 +327,29 @@ pub struct CoreSample {
     pub active_pct: Option<f64>,
 }
 
+/// Where the CPU power figure comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum CpuPowerSource {
+    Measured,
+    /// Up to about 1.5 W high at light load.
+    Estimated,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FanInfo {
+    pub name: String,
+    pub rpm: u32,
+    pub max_rpm: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PowerInfo {
-    pub cpu_w: f64,
+    /// `None` when the counter reads zero while cores are busy.
+    pub cpu_w: Option<f64>,
+    pub cpu_source: CpuPowerSource,
+    /// Time since the CPU figure last changed; 0 when fresh.
+    pub cpu_age_ms: u64,
     pub gpu_w: f64,
     pub ane_w: f64,
     pub ram_w: f64,
@@ -345,6 +398,25 @@ pub enum ProcessStatus {
     Zombie,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum QosClass {
+    UserInteractive,
+    UserInitiated,
+    Default,
+    Utility,
+    Background,
+    Maintenance,
+    /// The threads never asked for a QoS.
+    Unspecified,
+}
+
+/// A process's cumulative CPU time in one QoS class.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct QosTime {
+    pub qos: QosClass,
+    pub cpu_ns: u64,
+}
+
 /// 1, 5 and 15 minute load averages.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct LoadAverage {
@@ -376,7 +448,14 @@ pub struct ProcessRow {
     pub cpu_pct: Option<f64>,
     /// Average CPU % over the last 60 s (or the process's life, if shorter).
     pub cpu_avg_pct: Option<f64>,
+    /// The part of `cpu_pct` on the fastest tier; the rest ran on the other.
+    /// Only known on chips with exactly two tiers.
+    pub top_tier_cpu_pct: Option<f64>,
     pub cpu_time_ns: Option<u64>,
+    pub top_tier_time_ns: Option<u64>,
+    /// The class that used the most CPU this tick, or over the process's
+    /// life if it was idle. See [`Sampler::qos_times`] for the split.
+    pub qos: Option<QosClass>,
     pub footprint_bytes: Option<u64>,
     pub disk_read: Option<u64>,
     pub disk_written: Option<u64>,
@@ -407,6 +486,7 @@ pub struct Snapshot {
     pub power: Option<PowerInfo>,
     pub gpu: Option<GpuInfo>,
     pub temps: Option<Temps>,
+    pub fans: Vec<FanInfo>,
     pub memory: Option<MemoryInfo>,
     pub processes: Vec<ProcessRow>,
     pub cpu_user_pct: f64,
@@ -489,6 +569,20 @@ impl From<ms::ProcessStatus> for ProcessStatus {
     }
 }
 
+impl From<ms::QosClass> for QosClass {
+    fn from(q: ms::QosClass) -> Self {
+        match q {
+            ms::QosClass::UserInteractive => Self::UserInteractive,
+            ms::QosClass::UserInitiated => Self::UserInitiated,
+            ms::QosClass::Default => Self::Default,
+            ms::QosClass::Utility => Self::Utility,
+            ms::QosClass::Background => Self::Background,
+            ms::QosClass::Maintenance => Self::Maintenance,
+            ms::QosClass::Unspecified => Self::Unspecified,
+        }
+    }
+}
+
 impl From<ms::ProcessRow> for ProcessRow {
     fn from(p: ms::ProcessRow) -> Self {
         Self {
@@ -503,7 +597,10 @@ impl From<ms::ProcessRow> for ProcessRow {
             threads: p.threads,
             cpu_pct: p.cpu_pct,
             cpu_avg_pct: p.cpu_avg_pct,
+            top_tier_cpu_pct: p.top_tier_cpu_pct,
             cpu_time_ns: p.cpu_time_ns,
+            top_tier_time_ns: p.top_tier_time_ns,
+            qos: p.qos.map(Into::into),
             footprint_bytes: p.footprint_bytes,
             disk_read: p.disk_read,
             disk_written: p.disk_written,
@@ -546,6 +643,8 @@ impl From<ms::Snapshot> for Snapshot {
                     load_pct: t.load_pct,
                     freq_mhz: t.freq_mhz,
                     active_pct: t.active_pct,
+                    max_freq_mhz: t.max_freq_mhz,
+                    capacity_pct: t.capacity_pct,
                 })
                 .collect(),
             clusters: s
@@ -558,6 +657,7 @@ impl From<ms::Snapshot> for Snapshot {
                     load_pct: c.load_pct,
                     freq_mhz: c.freq_mhz,
                     active_pct: c.active_pct,
+                    capacity_pct: c.capacity_pct,
                 })
                 .collect(),
             cores: s
@@ -581,6 +681,12 @@ impl From<ms::Snapshot> for Snapshot {
             power_note: s.power_note,
             power: s.power.map(|p| PowerInfo {
                 cpu_w: p.cpu_w,
+                cpu_source: match p.cpu_source {
+                    ms::CpuPowerSource::Measured => CpuPowerSource::Measured,
+                    ms::CpuPowerSource::Estimated => CpuPowerSource::Estimated,
+                    ms::CpuPowerSource::Unknown => CpuPowerSource::Unknown,
+                },
+                cpu_age_ms: p.cpu_age_ms,
                 gpu_w: p.gpu_w,
                 ane_w: p.ane_w,
                 ram_w: p.ram_w,
@@ -595,6 +701,15 @@ impl From<ms::Snapshot> for Snapshot {
                 cpu_c: t.cpu_c,
                 gpu_c: t.gpu_c,
             }),
+            fans: s
+                .fans
+                .into_iter()
+                .map(|f| FanInfo {
+                    name: f.name,
+                    rpm: f.rpm,
+                    max_rpm: f.max_rpm,
+                })
+                .collect(),
             memory: s.memory.map(|m| MemoryInfo {
                 ram_total: m.ram_total,
                 ram_used: m.ram_used,

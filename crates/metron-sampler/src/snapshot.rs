@@ -5,8 +5,10 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::power::{CoreActivity, active_weighted_mhz, map_cores, mean_active_pct};
-use crate::raw::{PowerReading, RawCoreTicks, RawProcess, RawSample};
+use crate::power::{CoreActivity, active_weighted_mhz, capacity_pct, map_cores, mean_active_pct};
+use crate::raw::{
+    CpuPowerSource, FanInfo, PowerReading, QosTimes, RawCoreTicks, RawProcess, RawRusage, RawSample,
+};
 use crate::topology::{Topology, TopologySource};
 use crate::{Error, Result};
 
@@ -32,6 +34,9 @@ pub struct Snapshot {
     pub power: Option<PowerInfo>,
     pub gpu: Option<GpuInfo>,
     pub temps: Option<Temps>,
+    /// Empty on fanless Macs and when power is unavailable.
+    #[serde(default)]
+    pub fans: Vec<FanInfo>,
     pub memory: Option<MemoryInfo>,
     /// Ordered by pid.
     pub processes: Vec<ProcessRow>,
@@ -65,6 +70,13 @@ pub struct TierInfo {
     pub freq_mhz: Option<u32>,
     /// Mean active residency over the tier's cores, 0–100.
     pub active_pct: Option<f64>,
+    /// The tier's top frequency.
+    #[serde(default)]
+    pub max_freq_mhz: Option<u32>,
+    /// Share of the tier's capacity in use, 0–100: load × frequency ÷
+    /// top frequency.
+    #[serde(default)]
+    pub capacity_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,6 +91,9 @@ pub struct ClusterSample {
     pub freq_mhz: Option<u32>,
     /// Mean active residency, 0–100.
     pub active_pct: Option<f64>,
+    /// Share of the cluster's capacity in use, 0–100.
+    #[serde(default)]
+    pub capacity_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -107,7 +122,15 @@ pub enum SourceStatus {
 /// Power over the interval, watts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PowerInfo {
-    pub cpu_w: f64,
+    /// `None` when the counter reads zero while cores are busy: it is
+    /// missing or frozen, not idle.
+    pub cpu_w: Option<f64>,
+    #[serde(default)]
+    pub cpu_source: CpuPowerSource,
+    /// Time since the CPU figure last changed; 0 when fresh. Filled in by the
+    /// [`Sampler`](crate::Sampler).
+    #[serde(default)]
+    pub cpu_age_ms: u64,
     pub gpu_w: f64,
     pub ane_w: f64,
     pub ram_w: f64,
@@ -189,6 +212,78 @@ impl ProcessStatus {
     }
 }
 
+/// Quality-of-service class: how urgent macOS considers a thread's work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QosClass {
+    UserInteractive,
+    UserInitiated,
+    Default,
+    Utility,
+    Background,
+    Maintenance,
+    /// The threads never asked for a QoS.
+    Unspecified,
+}
+
+impl QosClass {
+    /// `user_interactive`, …, as in the JSON output.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::UserInteractive => "user_interactive",
+            Self::UserInitiated => "user_initiated",
+            Self::Default => "default",
+            Self::Utility => "utility",
+            Self::Background => "background",
+            Self::Maintenance => "maintenance",
+            Self::Unspecified => "unspecified",
+        }
+    }
+}
+
+impl QosTimes {
+    /// Every class with its time, most urgent first.
+    pub fn by_class(&self) -> [(QosClass, u64); 7] {
+        [
+            (QosClass::UserInteractive, self.user_interactive),
+            (QosClass::UserInitiated, self.user_initiated),
+            (QosClass::Default, self.default),
+            (QosClass::Utility, self.utility),
+            (QosClass::Background, self.background),
+            (QosClass::Maintenance, self.maintenance),
+            (QosClass::Unspecified, self.unspecified),
+        ]
+    }
+
+    /// The class with the most time (the more urgent one on a tie), or
+    /// `None` when there is none.
+    pub fn dominant(&self) -> Option<QosClass> {
+        self.by_class()
+            .into_iter()
+            .rev()
+            .max_by_key(|&(_, ns)| ns)
+            .filter(|&(_, ns)| ns > 0)
+            .map(|(class, _)| class)
+    }
+
+    fn since(&self, before: &Self) -> Self {
+        Self {
+            user_interactive: self
+                .user_interactive
+                .saturating_sub(before.user_interactive),
+            user_initiated: self.user_initiated.saturating_sub(before.user_initiated),
+            default: self.default.saturating_sub(before.default),
+            utility: self.utility.saturating_sub(before.utility),
+            background: self.background.saturating_sub(before.background),
+            maintenance: self.maintenance.saturating_sub(before.maintenance),
+            unspecified: self.unspecified.saturating_sub(before.unspecified),
+        }
+    }
+}
+
+/// CPU load at which a zero CPU power reading can't be real.
+const BUSY_PCT: f64 = 2.0;
+
 /// One process. `None` means the value couldn't be read (see `failed`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProcessRow {
@@ -214,8 +309,22 @@ pub struct ProcessRow {
     /// `cpu_pct`; the [`Sampler`](crate::Sampler) fills in the rolling value.
     #[serde(default)]
     pub cpu_avg_pct: Option<f64>,
+    /// The part of `cpu_pct` that ran on the fastest tier's cores; the rest
+    /// ran on the other tier. Only known on chips with exactly two tiers.
+    #[serde(default)]
+    pub top_tier_cpu_pct: Option<f64>,
     /// Cumulative user + system CPU time.
     pub cpu_time_ns: Option<u64>,
+    /// Cumulative time on the fastest tier.
+    #[serde(default)]
+    pub top_tier_time_ns: Option<u64>,
+    /// The QoS class that used the most CPU this tick, or over the process's
+    /// life if it was idle.
+    #[serde(default)]
+    pub qos: Option<QosClass>,
+    /// Cumulative CPU time per QoS class.
+    #[serde(default)]
+    pub qos_times: Option<QosTimes>,
     pub footprint_bytes: Option<u64>,
     /// Cumulative bytes.
     pub disk_read: Option<u64>,
@@ -273,6 +382,12 @@ pub fn build_snapshot(
         ids.filter_map(|i| core_map.cores.get(i).copied().flatten())
             .collect()
     };
+    let capacity = |members: &mut dyn Iterator<Item = &CoreSample>| {
+        capacity_pct(members.filter_map(|c| {
+            let act = core_map.cores.get(c.logical_id as usize)?.as_ref()?;
+            Some((c.total_pct, act))
+        }))
+    };
 
     let cores: Vec<CoreSample> = topology
         .cpus
@@ -319,11 +434,9 @@ pub fn build_snapshot(
                     &mut cores.iter().filter(|c| c.tier == t.index),
                 ),
                 freq_mhz: active_weighted_mhz(&act),
-                active_pct: if act.is_empty() {
-                    None
-                } else {
-                    mean_active_pct(&act)
-                },
+                active_pct: mean_active_pct(&act),
+                max_freq_mhz: core_map.tier_max_mhz.get(t.index).copied().flatten(),
+                capacity_pct: capacity(&mut cores.iter().filter(|c| c.tier == t.index)),
             }
         })
         .collect();
@@ -345,15 +458,13 @@ pub fn build_snapshot(
                 logical_ids: members.iter().map(|c| c.logical_id).collect(),
                 load_pct: mean(&|c| c.total_pct, &mut members.iter().copied()),
                 freq_mhz: active_weighted_mhz(&act),
-                active_pct: if act.is_empty() {
-                    None
-                } else {
-                    mean_active_pct(&act)
-                },
+                active_pct: mean_active_pct(&act),
+                capacity_pct: capacity(&mut members.iter().copied()),
             }
         })
         .collect();
 
+    let cpu_total_pct = mean(&|c| c.total_pct, &mut cores.iter());
     let sample = match power {
         PowerReading::Available(s) => Some(s),
         PowerReading::Unavailable(_) => None,
@@ -371,7 +482,7 @@ pub fn build_snapshot(
                 .filter(|b| same_process(b, p));
             let born_in_interval =
                 before.is_none() && start_time_us(p).is_some_and(|s| s >= prev.taken_at_ms * 1000);
-            process_row(p, before, born_in_interval, dt_ns)
+            process_row(p, before, born_in_interval, dt_ns, topology.tiers.len())
         })
         .collect();
     processes.sort_by_key(|p| p.pid);
@@ -389,7 +500,9 @@ pub fn build_snapshot(
         },
         power_note: core_map.note.clone(),
         power: sample.map(|s| PowerInfo {
-            cpu_w: s.cpu_w,
+            cpu_w: (s.cpu_w > 0.0 || cpu_total_pct < BUSY_PCT).then_some(s.cpu_w),
+            cpu_source: s.cpu_source,
+            cpu_age_ms: 0,
             gpu_w: s.gpu_w,
             ane_w: s.ane_w,
             ram_w: s.ram_w,
@@ -404,6 +517,7 @@ pub fn build_snapshot(
             cpu_c: s.cpu_temp_c,
             gpu_c: s.gpu_temp_c,
         }),
+        fans: sample.map(|s| s.fans.clone()).unwrap_or_default(),
         memory: sample.map(|s| MemoryInfo {
             ram_total: s.ram_total,
             ram_used: s.ram_used,
@@ -414,7 +528,7 @@ pub fn build_snapshot(
         clusters,
         cpu_user_pct: mean(&|c| c.user_pct, &mut cores.iter()),
         cpu_system_pct: mean(&|c| c.system_pct, &mut cores.iter()),
-        cpu_total_pct: mean(&|c| c.total_pct, &mut cores.iter()),
+        cpu_total_pct,
         process_count: processes.len(),
         thread_count: processes
             .iter()
@@ -470,6 +584,7 @@ fn process_row(
     prev: Option<&RawProcess>,
     born_in_interval: bool,
     dt_ns: u64,
+    tier_count: usize,
 ) -> ProcessRow {
     let mut failed = Vec::new();
     let mut note = |source, r: Option<i32>| {
@@ -509,6 +624,21 @@ fn process_row(
     let prev_wakeups = prev_ru.map(|r| r.pkg_idle_wakeups + r.interrupt_wakeups);
     let energy = ru.and_then(|r| r.energy_nj);
 
+    // `ri_*_ptime` counts time on "P" cores. With two tiers that is the
+    // fastest one (checked on M5 Pro); with three, which one is unverified.
+    let on_top_tier = |r: &RawRusage| r.top_tier_ns.filter(|_| tier_count == 2);
+    let top_tier_time = ru.and_then(on_top_tier);
+    let top_tier_cpu_pct = rate(top_tier_time, prev_ru.and_then(on_top_tier), 100.0)
+        .map(|v| cpu_pct.map_or(v, |cpu| v.min(cpu)));
+
+    let qos_times = ru.and_then(|r| r.qos);
+    let qos = qos_times.and_then(|now| {
+        prev_ru
+            .and_then(|r| r.qos)
+            .and_then(|before| now.since(&before).dominant())
+            .or_else(|| now.dominant())
+    });
+
     ProcessRow {
         pid: p.pid,
         ppid: bsd.map(|b| b.ppid),
@@ -521,7 +651,11 @@ fn process_row(
         threads: task.map(|t| t.threads),
         cpu_pct,
         cpu_avg_pct: cpu_pct,
+        top_tier_cpu_pct,
         cpu_time_ns: cpu_time,
+        top_tier_time_ns: top_tier_time,
+        qos,
+        qos_times,
         footprint_bytes: ru.map(|r| r.phys_footprint),
         disk_read: ru.map(|r| r.disk_read),
         disk_written: ru.map(|r| r.disk_written),

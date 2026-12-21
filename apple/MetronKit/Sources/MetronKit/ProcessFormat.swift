@@ -16,11 +16,13 @@ public enum ProcessFormat {
         case .threads: r.threads.map(String.init) ?? missing
         case .cpu: r.cpuPct.map(percent) ?? missing
         case .cpuAvg: r.cpuAvgPct.map(percent) ?? missing
+        case .topTier: r.topTierCpuPct.map(percent) ?? missing
         case .cpuTime: r.cpuTimeNs.map(cpuTime) ?? missing
         case .footprint: r.footprintBytes.map(bytes) ?? missing
         case .diskIO: diskPerSecond(r).map(bytesPerSecond) ?? missing
         case .wakeups: r.wakeupsPerS.map { String(Int($0.rounded())) } ?? missing
         case .energy: r.powerW.map(power) ?? missing
+        case .qos: r.qos?.name ?? missing
         case .nice: r.nice.map(String.init) ?? missing
         case .demoted: r.demoted.map { $0 ? "Yes" : "" } ?? missing
         }
@@ -121,12 +123,72 @@ public enum ProcessFormat {
         w < 1 ? String(format: "%.0f mW", w * 1000) : String(format: "%.2f W", w)
     }
 
+    /// The share of the process's CPU time spent on the fastest tier, 0–1.
+    public static func topTierShare(_ r: ProcessRow) -> Double? {
+        guard let top = r.topTierTimeNs, let total = r.cpuTimeNs, total > 0 else { return nil }
+        return min(Double(top) / Double(total), 1)
+    }
+
+    /// CPU watts for the tiles: "6.7 W", "≈6.7 W" when macOS doesn't expose
+    /// the counter and the figure is an estimate, "—" when it is missing.
+    public static func cpuWatts(_ p: PowerInfo) -> String {
+        guard let w = p.cpuW else { return missing }
+        let text = String(format: w < 10 ? "%.1f W" : "%.0f W", w)
+        return p.cpuSource == .estimated ? "≈" + text : text
+    }
+
+    /// Why the CPU watts need care, or nil when they are a fresh measurement.
+    public static func cpuPowerNote(_ p: PowerInfo) -> String? {
+        var parts: [String] = []
+        if p.cpuSource == .estimated {
+            parts.append("CPU power is an estimate on this Mac: macOS hides its energy counter. "
+                + "It can read up to about 1.5 W high at light load.")
+        }
+        if p.cpuW == nil {
+            parts.append("The CPU energy counter reads zero while cores are busy, so it is missing or frozen.")
+        }
+        if p.cpuAgeMs >= staleMs {
+            parts.append("The last new CPU power reading is \(p.cpuAgeMs / 1000) s old.")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// A live power figure changes every tick, so one this old is stuck.
+    static let staleMs: UInt64 = 3000
+
     static func source(_ s: FieldSource) -> String {
         switch s {
         case .bsdInfo: "BSD info"
         case .taskInfo: "task info"
         case .rusage: "resource usage"
         case .darwinBg: "background flag"
+        }
+    }
+}
+
+extension QosClass {
+    public var name: String {
+        switch self {
+        case .userInteractive: "Interactive"
+        case .userInitiated: "Initiated"
+        case .default: "Default"
+        case .utility: "Utility"
+        case .background: "Background"
+        case .maintenance: "Maintenance"
+        case .unspecified: "Unspecified"
+        }
+    }
+
+    /// 0 is the most urgent; "Unspecified" goes last.
+    public var rank: Int {
+        switch self {
+        case .userInteractive: 0
+        case .userInitiated: 1
+        case .default: 2
+        case .utility: 3
+        case .background: 4
+        case .maintenance: 5
+        case .unspecified: 6
         }
     }
 }

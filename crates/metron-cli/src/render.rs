@@ -2,7 +2,10 @@
 
 use std::fmt::Write;
 
-use metron_sampler::{ClusterSample, ProcessRow, Snapshot, SourceStatus, Topology, TopologySource};
+use metron_sampler::{
+    ClusterSample, CpuPowerSource, PowerInfo, ProcessRow, QosClass, Snapshot, SourceStatus,
+    Topology, TopologySource,
+};
 
 const BAR_WIDTH: usize = 30;
 const NAME_WIDTH: usize = 24;
@@ -67,8 +70,12 @@ fn power_lines(out: &mut String, s: &Snapshot) {
     }
     if let Some(p) = &s.power {
         let mut line = format!(
-            "Power   CPU {:.2} W · GPU {:.2} W · ANE {:.2} W · DRAM {:.2} W · chip {:.2} W",
-            p.cpu_w, p.gpu_w, p.ane_w, p.ram_w, p.chip_w
+            "Power   CPU {} · GPU {:.2} W · ANE {:.2} W · DRAM {:.2} W · chip {:.2} W",
+            cpu_watts(p),
+            p.gpu_w,
+            p.ane_w,
+            p.ram_w,
+            p.chip_w
         );
         if let Some(w) = p.system_w {
             let _ = write!(line, " · system {w:.1} W");
@@ -86,6 +93,10 @@ fn power_lines(out: &mut String, s: &Snapshot) {
             opt(t.cpu_c, |c| format!("{c:.0}°C")),
             opt(t.gpu_c, |c| format!("{c:.0}°C"))
         );
+    }
+    if !s.fans.is_empty() {
+        let rpm: Vec<String> = s.fans.iter().map(|f| f.rpm.to_string()).collect();
+        let _ = write!(line, "  ·  fan {} rpm", rpm.join("/"));
     }
     if let Some(m) = &s.memory {
         let _ = write!(
@@ -105,14 +116,39 @@ fn power_lines(out: &mut String, s: &Snapshot) {
     }
 }
 
+/// `1.36 W`, plus "estimated" and the reading's age when they matter.
+fn cpu_watts(p: &PowerInfo) -> String {
+    let mut s = opt(p.cpu_w, |w| format!("{w:.2} W"));
+    let mut notes = Vec::new();
+    if p.cpu_source == CpuPowerSource::Estimated {
+        notes.push("estimated".to_owned());
+    }
+    // A live figure changes every tick; a stuck one is worth flagging.
+    if p.cpu_age_ms >= 3_000 {
+        notes.push(format!("{} s old", p.cpu_age_ms / 1000));
+    }
+    if !notes.is_empty() {
+        let _ = write!(s, " ({})", notes.join(", "));
+    }
+    s
+}
+
 fn mhz(v: Option<u32>) -> String {
     opt(v, |m| format!("{m} MHz"))
 }
 
-fn activity(load_pct: f64, freq: Option<u32>, active: Option<f64>) -> String {
+fn activity(
+    load_pct: f64,
+    freq: Option<u32>,
+    active: Option<f64>,
+    capacity: Option<f64>,
+) -> String {
     let mut s = format!("load {load_pct:.0}%");
     if let Some(a) = active {
         let _ = write!(s, " · active {a:.0}% · {}", mhz(freq));
+    }
+    if let Some(c) = capacity {
+        let _ = write!(s, " · {c:.0}% of capacity");
     }
     s
 }
@@ -126,7 +162,12 @@ fn cores(out: &mut String, s: &Snapshot) {
             "{} — {} cores — {}",
             tier.name,
             tier.core_count,
-            activity(tier.load_pct, tier.freq_mhz, tier.active_pct)
+            activity(
+                tier.load_pct,
+                tier.freq_mhz,
+                tier.active_pct,
+                tier.capacity_pct
+            )
         );
         for cluster in clusters {
             if tier.cluster_ids.len() > 1 {
@@ -134,7 +175,12 @@ fn cores(out: &mut String, s: &Snapshot) {
                     out,
                     "  cluster {} — {}",
                     cluster.cluster_id,
-                    activity(cluster.load_pct, cluster.freq_mhz, cluster.active_pct)
+                    activity(
+                        cluster.load_pct,
+                        cluster.freq_mhz,
+                        cluster.active_pct,
+                        cluster.capacity_pct
+                    )
                 );
             }
             for core in s
@@ -167,21 +213,39 @@ fn processes(out: &mut String, s: &Snapshot, count: usize) {
         kb.0.total_cmp(&ka.0).then(kb.1.cmp(&ka.1))
     });
 
+    // "SUPER%", "PERFO%": the part of CPU % on the fastest tier.
+    let top = s.tiers.first().map_or("TOP%".to_owned(), |t| {
+        let name: String = t.name.chars().take(5).collect();
+        format!("{}%", name.to_uppercase())
+    });
     let _ = writeln!(
         out,
-        "{:>6} {:<NAME_WIDTH$} {:<16} {:>4} {:>6} {:>6} {:>11} {:>9} {:>7} {:>7}  R",
-        "PID", "NAME", "USER", "THR", "CPU%", "AVG%", "CPU TIME", "FOOTPRNT", "WAKE/s", "POWER"
+        "{:>6} {:<NAME_WIDTH$} {:<16} {:>4} {:>6} {:>6} {:>6} {:<7} {:>11} {:>9} {:>7} {:>7}  R",
+        "PID",
+        "NAME",
+        "USER",
+        "THR",
+        "CPU%",
+        "AVG%",
+        top,
+        "QOS",
+        "CPU TIME",
+        "FOOTPRNT",
+        "WAKE/s",
+        "POWER"
     );
     for p in rows.into_iter().take(count) {
         let _ = writeln!(
             out,
-            "{:>6} {:<NAME_WIDTH$} {:<16} {:>4} {:>6} {:>6} {:>11} {:>9} {:>7} {:>7}  {}",
+            "{:>6} {:<NAME_WIDTH$} {:<16} {:>4} {:>6} {:>6} {:>6} {:<7} {:>11} {:>9} {:>7} {:>7}  {}",
             p.pid,
             truncate(&p.name, NAME_WIDTH),
             truncate(p.user.as_deref().unwrap_or(DASH), 16),
             opt(p.threads, |t| t.to_string()),
             opt(p.cpu_pct, |v| format!("{v:.1}")),
             opt(p.cpu_avg_pct, |v| format!("{v:.1}")),
+            opt(p.top_tier_cpu_pct, |v| format!("{v:.1}")),
+            opt(p.qos, |q| qos(q).to_owned()),
             opt(p.cpu_time_ns, cpu_time),
             opt(p.footprint_bytes, bytes),
             opt(p.wakeups_per_s, |v| format!("{v:.0}")),
@@ -193,6 +257,18 @@ fn processes(out: &mut String, s: &Snapshot, count: usize) {
         out,
         "\n* restricted: some fields unreadable without root (shown as {DASH})"
     );
+}
+
+fn qos(q: QosClass) -> &'static str {
+    match q {
+        QosClass::UserInteractive => "interac",
+        QosClass::UserInitiated => "initiat",
+        QosClass::Default => "default",
+        QosClass::Utility => "utility",
+        QosClass::Background => "backgr",
+        QosClass::Maintenance => "mainten",
+        QosClass::Unspecified => "unspec",
+    }
 }
 
 fn opt<T>(v: Option<T>, f: impl FnOnce(T) -> String) -> String {

@@ -4,6 +4,13 @@ import MetronKit
 /// tens of milliseconds (process table + IOReport), so it never runs on the
 /// main actor.
 actor SamplerActor {
+    struct Tick: Sendable {
+        let snapshot: Snapshot
+        let duration: Duration
+        let recording: RecordingStatus?
+        let qosTimes: [QosTime]
+    }
+
     private let sampler: Sampler
 
     init(power: Bool = true) throws {
@@ -11,10 +18,14 @@ actor SamplerActor {
     }
 
     /// The next snapshot, how long the Rust tick plus FFI conversion took,
-    /// and the recording's state after this tick was written.
-    func tick() throws -> (Snapshot, Duration, RecordingStatus?) {
+    /// and the recording's state after this tick was written. `inspecting` is
+    /// the process whose QoS split is wanted.
+    func tick(inspecting pid: Int32?) throws -> Tick {
         let (snapshot, duration) = try Perf.timed("tick") { try sampler.tick() }
-        return (snapshot, duration, sampler.recordingStatus())
+        return Tick(
+            snapshot: snapshot, duration: duration, recording: sampler.recordingStatus(),
+            qosTimes: pid.map(sampler.qosTimes) ?? []
+        )
     }
 
     func topology() -> Topology {

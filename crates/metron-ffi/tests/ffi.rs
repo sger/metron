@@ -1,7 +1,8 @@
 //! The FFI records carry every field across, and the exported object works.
 
 use metron_ffi::{
-    LoadAverage, MetronError, ProcessStatus, Sampler, Snapshot, SourceStatus, TopologySource,
+    CpuPowerSource, LoadAverage, MetronError, ProcessStatus, QosClass, Sampler, Snapshot,
+    SourceStatus, TopologySource,
 };
 use metron_sampler as ms;
 use metron_sampler::raw::{PowerReading, RawSample, RawTopologyInput};
@@ -87,6 +88,51 @@ fn path_status_load_and_boot_time_cross() {
     assert_eq!(f.processes[0].status, Some(ProcessStatus::Stopped));
     assert_eq!(f.processes[1].status, Some(ProcessStatus::Zombie));
     assert_eq!(f.processes[1].path, None);
+}
+
+#[test]
+fn tier_qos_capacity_and_fans_cross() {
+    let mut s = fixture_snapshot();
+    s.tiers[0].capacity_pct = Some(21.5);
+    s.tiers[0].max_freq_mhz = Some(4608);
+    s.clusters[2].capacity_pct = Some(21.5);
+    s.processes[0].top_tier_cpu_pct = Some(12.5);
+    s.processes[0].top_tier_time_ns = Some(77);
+    s.processes[0].qos = Some(ms::QosClass::Utility);
+    let power = s.power.as_mut().unwrap();
+    power.cpu_w = None;
+    power.cpu_source = ms::CpuPowerSource::Estimated;
+    power.cpu_age_ms = 4_000;
+    s.fans = vec![ms::FanInfo {
+        name: "fan0".into(),
+        rpm: 1000,
+        max_rpm: Some(4900),
+    }];
+    let f: Snapshot = s.into();
+    assert_eq!(f.tiers[0].capacity_pct, Some(21.5));
+    assert_eq!(f.tiers[0].max_freq_mhz, Some(4608));
+    assert_eq!(f.clusters[2].capacity_pct, Some(21.5));
+    assert_eq!(f.processes[0].top_tier_cpu_pct, Some(12.5));
+    assert_eq!(f.processes[0].top_tier_time_ns, Some(77));
+    assert_eq!(f.processes[0].qos, Some(QosClass::Utility));
+    let power = f.power.unwrap();
+    assert_eq!(power.cpu_w, None);
+    assert_eq!(power.cpu_source, CpuPowerSource::Estimated);
+    assert_eq!(power.cpu_age_ms, 4_000);
+    assert_eq!((f.fans[0].rpm, f.fans[0].max_rpm), (1000, Some(4900)));
+}
+
+#[test]
+fn qos_times_are_read_per_process() {
+    let sampler = Sampler::new(false).expect("sampler starts");
+    let me = std::process::id() as i32;
+    assert!(sampler.qos_times(me).is_empty(), "no tick yet");
+    sampler.tick().expect("tick");
+    let times = sampler.qos_times(me);
+    assert_eq!(times.len(), 7);
+    assert!(times.iter().any(|t| t.cpu_ns > 0));
+    // launchd belongs to root.
+    assert!(sampler.qos_times(1).is_empty());
 }
 
 #[test]

@@ -1,5 +1,13 @@
 // Conveniences over the generated UniFFI types (Generated/metron_ffi.swift).
 
+extension Topology {
+    /// The fastest tier's name on Macs with exactly two tiers, where macOS's
+    /// per-process "P-core" time says how much ran on it; nil otherwise.
+    public var splitTierName: String? {
+        tiers.count == 2 ? tiers.first?.name : nil
+    }
+}
+
 extension Snapshot {
     /// The cores of one tier, in logical-id order.
     public func cores(inTier tier: TierInfo) -> [CoreSample] {

@@ -62,7 +62,7 @@ fn real_sampler_returns_data() {
     match &snap.power_status {
         SourceStatus::Available => {
             let p = snap.power.as_ref().expect("power present when available");
-            assert!(p.cpu_w >= 0.0 && p.chip_w >= 0.0);
+            assert!(p.cpu_w.is_none_or(|w| w >= 0.0) && p.chip_w >= 0.0);
             assert!(snap.memory.as_ref().is_some_and(|m| m.ram_total > 0));
         }
         SourceStatus::Unavailable { reason } => {

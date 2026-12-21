@@ -8,7 +8,7 @@ use std::mem;
 
 use super::errno;
 use super::time::Timebase;
-use crate::raw::{RawBsdInfo, RawRusage, RawTaskInfo};
+use crate::raw::{QosTimes, RawBsdInfo, RawRusage, RawTaskInfo};
 use crate::{Error, Result};
 
 /// All pids currently on the system.
@@ -211,6 +211,17 @@ pub(super) fn rusage(pid: i32, tb: &Timebase) -> Result<RawRusage, i32> {
             pkg_idle_wakeups: r.ri_pkg_idle_wkups,
             interrupt_wakeups: r.ri_interrupt_wkups,
             energy_nj: Some(r.ri_energy_nj),
+            // Mach units like the totals, and part of them.
+            top_tier_ns: Some(tb.to_ns(r.ri_user_ptime) + tb.to_ns(r.ri_system_ptime)),
+            qos: Some(QosTimes {
+                user_interactive: tb.to_ns(r.ri_cpu_time_qos_user_interactive),
+                user_initiated: tb.to_ns(r.ri_cpu_time_qos_user_initiated),
+                default: tb.to_ns(r.ri_cpu_time_qos_default),
+                utility: tb.to_ns(r.ri_cpu_time_qos_utility),
+                background: tb.to_ns(r.ri_cpu_time_qos_background),
+                maintenance: tb.to_ns(r.ri_cpu_time_qos_maintenance),
+                unspecified: tb.to_ns(r.ri_cpu_time_qos_legacy),
+            }),
         }),
         // An older kernel rejects the flavor with EINVAL; anything else
         // (EPERM, ESRCH) would fail the same way for V4.
@@ -226,6 +237,8 @@ pub(super) fn rusage(pid: i32, tb: &Timebase) -> Result<RawRusage, i32> {
                 pkg_idle_wakeups: r.ri_pkg_idle_wkups,
                 interrupt_wakeups: r.ri_interrupt_wkups,
                 energy_nj: None,
+                top_tier_ns: None,
+                qos: None,
             })
         }
         Err(e) => Err(e),

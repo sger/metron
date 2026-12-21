@@ -9,7 +9,8 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
-use crate::snapshot::{ProcessRow, Snapshot};
+use crate::raw::CpuPowerSource;
+use crate::snapshot::{ProcessRow, QosClass, Snapshot};
 
 /// Wide per-tick system CSV.
 pub struct SystemCsv<W: Write> {
@@ -76,6 +77,10 @@ impl<W: Write> SystemCsv<W> {
             ]
             .map(String::from),
         );
+        // Added in 0.2.0. New columns go last, so readers that count on
+        // positions keep working.
+        h.extend(tiers.iter().map(|t| format!("{t}_capacity_pct")));
+        h.extend(["cpu_w_source", "cpu_w_age_ms", "fan_rpm"].map(String::from));
         writeln!(out, "{}", h.join(","))?;
         Ok(Self {
             out,
@@ -117,7 +122,7 @@ impl<W: Write> SystemCsv<W> {
             r.opt(c.and_then(|c| c.active_pct), 2);
         }
         let p = s.power.as_ref();
-        r.opt(p.map(|p| p.cpu_w), 3);
+        r.opt(p.and_then(|p| p.cpu_w), 3);
         r.opt(p.map(|p| p.gpu_w), 3);
         r.opt(p.map(|p| p.ane_w), 3);
         r.opt(p.map(|p| p.ram_w), 3);
@@ -133,6 +138,17 @@ impl<W: Write> SystemCsv<W> {
         r.int(s.process_count);
         r.int(s.thread_count);
         r.int(s.restricted_count);
+        for i in 0..self.tiers.len() {
+            r.opt(s.tiers.get(i).and_then(|t| t.capacity_pct), 2);
+        }
+        r.text(p.map_or("", |p| match p.cpu_source {
+            CpuPowerSource::Measured => "measured",
+            CpuPowerSource::Estimated => "estimated",
+            CpuPowerSource::Unknown => "unknown",
+        }));
+        r.opt_int(p.map(|p| p.cpu_age_ms));
+        // The fastest fan: the one you hear.
+        r.opt_int(s.fans.iter().map(|f| f.rpm).max());
         writeln!(self.out, "{}", r.finish())?;
         self.out.flush()
     }
@@ -155,7 +171,8 @@ impl<W: Write> ProcessCsv<W> {
         writeln!(
             out,
             "t_ms,elapsed_s,pid,ppid,name,user,cpu_pct,cpu_avg_pct,cpu_time_ns,footprint_bytes,threads,\
-             disk_read_per_s,disk_written_per_s,wakeups_per_s,power_w,demoted"
+             disk_read_per_s,disk_written_per_s,wakeups_per_s,power_w,demoted,\
+             top_tier_cpu_pct,qos"
         )?;
         Ok(Self {
             out,
@@ -201,6 +218,8 @@ impl<W: Write> ProcessCsv<W> {
                 Some(false) => "0",
                 None => "",
             });
+            r.opt(p.top_tier_cpu_pct, 2);
+            r.text(p.qos.map_or("", QosClass::name));
             writeln!(self.out, "{}", r.finish())?;
         }
         self.out.flush()?;

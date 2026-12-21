@@ -31,6 +31,8 @@ private struct TileHeader: View {
     let color: Color
     let title: String
     let detail: String
+    /// A second detail line.
+    var note: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
@@ -43,6 +45,13 @@ private struct TileHeader: View {
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
                 .lineLimit(1)
+            if let note {
+                Text(note)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
         }
     }
 }
@@ -65,7 +74,8 @@ private struct ClusterTile: View {
             TileHeader(
                 color: color,
                 title: numbered ? "\(tier.name) \(cluster.clusterId)" : tier.name,
-                detail: "\(Format.percent(cluster.loadPct)) · \(Format.clock(cluster.freqMhz, active: nil))"
+                detail: "\(Format.percent(cluster.loadPct)) · \(Format.clock(cluster.freqMhz, active: nil))",
+                note: cluster.capacityPct.map { "\(Format.percent($0)) of capacity" }
             )
             HStack(alignment: .bottom, spacing: Self.gap) {
                 ForEach(cores, id: \.logicalId) { core in
@@ -78,7 +88,12 @@ private struct ClusterTile: View {
         .tile()
         .help("\(tier.name), cluster \(cluster.clusterId): load \(Format.percent(cluster.loadPct))"
             + (cluster.activePct.map { ", active \(Format.percent($0))" } ?? "")
-            + ", \(Format.mhz(cluster.freqMhz))")
+            + ", \(Format.mhz(cluster.freqMhz))"
+            + (tier.maxFreqMhz.map { " of \($0) MHz" } ?? "")
+            + (cluster.capacityPct.map {
+                "\nCapacity used: \(Format.percent($0)). That is load × frequency ÷ top frequency, "
+                    + "so a core busy at half speed counts as half."
+            } ?? ""))
     }
 }
 
@@ -235,7 +250,7 @@ private struct PowerTile: View {
             TileHeader(
                 color: .orange,
                 title: "Power",
-                detail: power == nil ? "unavailable" : "chip"
+                detail: power == nil ? "unavailable" : (["chip"] + fanText).joined(separator: " · ")
             )
             if let p = power {
                 Text(Format.watts(p.chipW))
@@ -245,7 +260,8 @@ private struct PowerTile: View {
                     .frame(maxHeight: .infinity)
                 Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 0) {
                     GridRow {
-                        Text("CPU \(Format.watts(p.cpuW))")
+                        Text("CPU \(ProcessFormat.cpuWatts(p))")
+                            .foregroundStyle(ProcessFormat.cpuPowerNote(p) == nil ? Color.secondary : Color.orange)
                         Text("GPU \(Format.watts(p.gpuW))")
                     }
                     GridRow {
@@ -265,8 +281,17 @@ private struct PowerTile: View {
             var text = "Chip \(Format.watts(p.chipW))"
             if let s = p.systemW { text += " · whole system \(Format.watts(s))" }
             if let t = snapshot.temps?.cpuC { text += String(format: " · CPU %.0f °C", t) }
+            for fan in snapshot.fans {
+                text += " · \(fan.name) \(fan.rpm)" + (fan.maxRpm.map { " of \($0)" } ?? "") + " rpm"
+            }
+            if let note = ProcessFormat.cpuPowerNote(p) { text += "\n" + note }
             return text
         } ?? (snapshot.powerUnavailableReason ?? ""))
+    }
+
+    /// The fastest fan (the one you hear), or nothing on fanless Macs.
+    private var fanText: [String] {
+        snapshot.fans.map(\.rpm).max().map { ["fan \($0) rpm"] } ?? []
     }
 }
 

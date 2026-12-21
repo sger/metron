@@ -31,7 +31,11 @@ final class MetronModel {
 
     /// The selected process, shown in the inspector.
     var selectedPid: Int32? {
-        didSet { if selectedPid != oldValue { updateInspected() } }
+        didSet {
+            guard selectedPid != oldValue else { return }
+            inspectedQos = []
+            updateInspected()
+        }
     }
 
     /// The inspected process's latest row. It outlives the process, so the
@@ -39,6 +43,10 @@ final class MetronModel {
     private(set) var inspected: ProcessRow?
     /// True once the inspected process has exited.
     private(set) var inspectedExited = false
+
+    /// The inspected process's CPU time per QoS class, most urgent first.
+    /// Empty until the tick after it is selected, and when macOS hides it.
+    private(set) var inspectedQos: [QosTime] = []
 
     /// Five minutes of system figures for the graphs.
     private(set) var systemHistory = SystemHistory()
@@ -121,8 +129,10 @@ final class MetronModel {
                 return // cancelled
             }
             do {
-                let (snapshot, duration, recording) = try await sampler.tick()
-                PerfStats.shared.record("tick", duration)
+                let inspecting = selectedPid
+                let tick = try await sampler.tick(inspecting: inspecting)
+                let (snapshot, recording) = (tick.snapshot, tick.recording)
+                PerfStats.shared.record("tick", tick.duration)
                 if self.snapshot == nil {
                     // Once per launch, in every build: shows a release build
                     // is sampling (and whether IOReport works) without Debug logging.
@@ -133,6 +143,8 @@ final class MetronModel {
                 }
                 self.snapshot = snapshot
                 error = nil
+                // An exited process keeps its last split, like its last row.
+                if inspecting == selectedPid, !tick.qosTimes.isEmpty { inspectedQos = tick.qosTimes }
                 rearrange()
                 let (_, historyDuration) = Perf.timed("history") { record(snapshot, recording: recording) }
                 PerfStats.shared.record("history", historyDuration)
