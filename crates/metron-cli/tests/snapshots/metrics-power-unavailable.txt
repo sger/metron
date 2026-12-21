@@ -1,0 +1,66 @@
+# HELP metron_info Always 1; the labels say which Metron and which chip.
+# TYPE metron_info gauge
+metron_info{version="1.2.3",chip="Apple M5 Pro"} 1
+# HELP metron_sample_interval_seconds The time the figures cover: since the sample before this one.
+# TYPE metron_sample_interval_seconds gauge
+metron_sample_interval_seconds 1.013198541
+# HELP metron_cpu_usage_ratio Load over all cores. Add the modes up for the total.
+# TYPE metron_cpu_usage_ratio gauge
+metron_cpu_usage_ratio{mode="user"} 0.024326
+metron_cpu_usage_ratio{mode="system"} 0.134022
+# HELP metron_tier_cores Cores in the tier.
+# TYPE metron_tier_cores gauge
+metron_tier_cores{tier="Super"} 5
+metron_tier_cores{tier="Performance"} 10
+# HELP metron_tier_usage_ratio Load over the tier's cores.
+# TYPE metron_tier_usage_ratio gauge
+metron_tier_usage_ratio{tier="Super"} 0.204718
+metron_tier_usage_ratio{tier="Performance"} 0.135164
+# HELP metron_cluster_usage_ratio Load over the cluster's cores.
+# TYPE metron_cluster_usage_ratio gauge
+metron_cluster_usage_ratio{tier="Performance",cluster="0"} 0.270328
+metron_cluster_usage_ratio{tier="Performance",cluster="1"} 0
+metron_cluster_usage_ratio{tier="Super",cluster="2"} 0.204718
+# HELP metron_core_usage_ratio Load of one core, by its logical CPU number.
+# TYPE metron_core_usage_ratio gauge
+metron_core_usage_ratio{tier="Performance",cluster="0",core="0"} 0.3
+metron_core_usage_ratio{tier="Performance",cluster="0",core="1"} 0.267327
+metron_core_usage_ratio{tier="Performance",cluster="0",core="2"} 0.333333
+metron_core_usage_ratio{tier="Performance",cluster="0",core="3"} 0.22549
+metron_core_usage_ratio{tier="Performance",cluster="0",core="4"} 0.22549
+metron_core_usage_ratio{tier="Performance",cluster="1",core="5"} 0
+metron_core_usage_ratio{tier="Performance",cluster="1",core="6"} 0
+metron_core_usage_ratio{tier="Performance",cluster="1",core="7"} 0
+metron_core_usage_ratio{tier="Performance",cluster="1",core="8"} 0
+metron_core_usage_ratio{tier="Performance",cluster="1",core="9"} 0
+metron_core_usage_ratio{tier="Super",cluster="2",core="10"} 0.205882
+metron_core_usage_ratio{tier="Super",cluster="2",core="11"} 0.205882
+metron_core_usage_ratio{tier="Super",cluster="2",core="12"} 0.205882
+metron_core_usage_ratio{tier="Super",cluster="2",core="13"} 0.207921
+metron_core_usage_ratio{tier="Super",cluster="2",core="14"} 0.19802
+# HELP metron_power_available 1 when frequency, power, temperatures and memory can be read, else 0.
+# TYPE metron_power_available gauge
+metron_power_available 0
+# HELP metron_load_average The system's load average.
+# TYPE metron_load_average gauge
+metron_load_average{minutes="1"} 4.64208984375
+metron_load_average{minutes="5"} 4.8798828125
+metron_load_average{minutes="15"} 5.05224609375
+# HELP metron_boot_time_seconds When this Mac started, in Unix time.
+# TYPE metron_boot_time_seconds gauge
+metron_boot_time_seconds 1797834868.111
+# HELP metron_processes Processes running.
+# TYPE metron_processes gauge
+metron_processes 3
+# HELP metron_restricted_processes Processes of root and other users, whose CPU and memory can't be read.
+# TYPE metron_restricted_processes gauge
+metron_restricted_processes 1
+# HELP metron_threads Threads of the processes that can be read.
+# TYPE metron_threads gauge
+metron_threads 2
+# HELP metron_process_cpu_cores Cores kept busy by all processes of this name (1 = one core). Only the 10 busiest names, without processes that ended before this sample.
+# TYPE metron_process_cpu_cores gauge
+metron_process_cpu_cores{name="yes"} 1.994905
+# HELP metron_process_memory_bytes Memory footprint of all processes of this name. Only the 10 busiest names.
+# TYPE metron_process_memory_bytes gauge
+metron_process_memory_bytes{name="yes"} 2245040

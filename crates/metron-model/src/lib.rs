@@ -13,12 +13,14 @@ pub mod alert;
 pub mod event;
 pub mod history;
 pub mod insights;
+pub mod report;
 
 use metron_sampler::{ProcessRow, Snapshot};
 
 pub use alert::{AlertEvaluator, AlertFiring, AlertRule};
 pub use event::{Event, EventDetector, EventKind};
 pub use insights::{InsightRow, Insights};
+pub use report::Report;
 
 /// One process: its pid plus start time, so a reused pid is a new process.
 /// Restricted rows have no start time and match on the pid alone.

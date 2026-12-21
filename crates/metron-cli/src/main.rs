@@ -2,9 +2,13 @@
 
 mod agent;
 mod launchd;
+mod metrics;
 mod probe;
 mod record;
 mod render;
+mod serve;
+#[cfg(test)]
+mod testing;
 
 use std::io::{self, Write};
 use std::thread;
@@ -12,6 +16,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
+use metron_model::Report;
 use metron_sampler::Sampler;
 
 #[derive(Parser)]
@@ -39,6 +44,11 @@ enum Command {
     /// Mac, in ~/Library/Application Support/Metron/history.
     #[command(subcommand)]
     Agent(agent::AgentCommand),
+    /// Serve metrics to Prometheus, on this Mac only.
+    ///
+    /// Runs until Ctrl-C and samples only when asked, at most once a second.
+    /// Other programs and users on this Mac can read it while it runs.
+    Serve(serve::ServeArgs),
     /// Report which per-process reads fail (EPERM etc.) and for whom.
     #[command(hide = true)]
     ProbePerms {
@@ -62,10 +72,13 @@ struct TopArgs {
     /// Print one frame after a 1 s warm-up sample, then exit.
     #[arg(long)]
     once: bool,
-    /// Print the Snapshot as JSON (one line per tick, or pretty with --once).
-    #[arg(long)]
+    /// Print JSON: one line per tick, or indented with --once.
+    #[arg(long, conflicts_with = "ndjson")]
     json: bool,
-    /// Number of processes to show.
+    /// Print JSON, always one object per line (docs/json.md lists the fields).
+    #[arg(long)]
+    ndjson: bool,
+    /// Number of processes to show. JSON always has all of them.
     #[arg(short = 'n', long, default_value_t = 20)]
     count: usize,
     /// Refresh interval in milliseconds.
@@ -84,6 +97,7 @@ fn main() -> Result<()> {
             std::process::exit(code)
         }
         Command::Agent(command) => agent::run(&command),
+        Command::Serve(args) => serve::run(&args),
         Command::ProbePerms { interval_ms } => probe::run(Duration::from_millis(interval_ms)),
         Command::RecordFixture { pids, interval_ms } => {
             record_fixture(&pids, Duration::from_millis(interval_ms))
@@ -105,12 +119,13 @@ fn top(args: &TopArgs) -> Result<()> {
         thread::sleep(interval);
         let snap = sampler.tick().context("sampling")?;
         let mut out = stdout.lock();
-        let written = if args.json {
+        let written = if args.json || args.ndjson {
+            let report = Report::new(env!("CARGO_PKG_VERSION"), &snap);
             // serde_json errors wrap io errors; convert so BrokenPipe is seen below.
-            if args.once {
-                serde_json::to_writer_pretty(&mut out, &snap)
+            if args.once && args.json {
+                serde_json::to_writer_pretty(&mut out, &report)
             } else {
-                serde_json::to_writer(&mut out, &snap)
+                serde_json::to_writer(&mut out, &report)
             }
             .map_err(io::Error::from)
             .and_then(|()| writeln!(out))

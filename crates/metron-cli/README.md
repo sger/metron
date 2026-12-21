@@ -6,9 +6,10 @@
 cargo install --git https://github.com/sger/metron metron-cli
 metron top            # refresh every second
 metron top --once     # one frame after a 1 s warm-up
-metron top --json     # Snapshot as JSON (one line per tick)
+metron top --ndjson   # JSON for scripts, one object per line
 metron record build.csv --procs procs.csv -- cargo build --release
 metron agent install  # record in the background from now on; `uninstall` stops it
+metron serve          # metrics for a Prometheus on this Mac
 ```
 
 `metron top` also shows MHz and active residency per tier, cluster and core, along with power, temperatures and memory. `metron record` writes one CSV row per second while a command runs, for `--duration`, or until Ctrl-C. `metron agent` keeps a 7-day history on your Mac, off until you install it.

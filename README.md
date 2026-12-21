@@ -88,7 +88,7 @@ Or from a clone: `cargo install --path crates/metron-cli`. The crates aren't pub
 ```sh
 metron top              # live view, refreshes every second
 metron top --once       # one frame after a 1 s warm-up, then exit
-metron top --json       # Snapshot as JSON, one line per tick
+metron top --ndjson     # JSON for scripts: one object per line, with a schema version
 metron top -n 40        # show 40 processes (default 20)
 metron top --no-power   # skip IOReport (frequency, power, temperatures)
 ```
@@ -122,13 +122,39 @@ metron agent uninstall   # stop; add --delete-history to delete the history too
 ```
 
 - **What it records:** every 2 seconds, each tier's and cluster's load, power, temperatures, fans, memory, thermal state and the 10 busiest processes, plus process starts, exits, CPU spikes and alerts. Every minute, a summary with the CPU time of each process name it can read.
-- **Where:** `~/Library/Application Support/Metron/history`, readable only by you. Nothing leaves your Mac, and it stores process names but no paths or arguments.
+- **Where:** `~/Library/Application Support/Metron/history`, readable only by you. Nothing leaves your Mac, and it stores process names and the account they belong to, but no paths or arguments.
 - **How much:** the last 7 days, up to 500 MB. On a Mac mini M5 Pro it writes about 50 MB a day when lightly loaded and about 80 MB during builds. If the limit is reached early, the 2-second files go first and the minute summaries stay.
 - **What it costs:** about 1.4% of one Performance core, 2.4 mW and 18 MB of memory, measured on the same Mac. It runs at background priority, so it stays off the Super cores.
-- **Files:** `samples-<date>T<hour>.ndjson` and `minutes-<date>.ndjson`, in UTC, one JSON object per line.
+- **Files:** `samples-<date>T<hour>.ndjson` and `minutes-<date>.ndjson`, in UTC, one JSON object per line. [docs/json.md](docs/json.md) describes them.
 - **After an update,** macOS may not let the new copy run until you approve the app. The recorder doesn't restart itself, so open Metron once and check Settings › Recording.
 
 Alerts you set up in the app are recorded too, but notifications need the app to be running: open, or in the menu bar.
+
+### Prometheus
+
+`metron serve` offers the current figures to a [Prometheus](https://prometheus.io) running on the same Mac. It runs until Ctrl-C.
+
+```sh
+metron serve                            # http://127.0.0.1:9470/metrics
+metron serve --listen 127.0.0.1:9999    # another port
+```
+
+```yaml
+scrape_configs:
+  - job_name: metron
+    static_configs:
+      - targets: ["localhost:9470"]
+```
+
+- **What it has:** load, capacity and frequency per tier and cluster, load per core, GPU, power, temperatures, fans, memory, thermal state, and CPU and memory of the 10 busiest process names.
+- **Who can read it:** programs and users on this Mac, while it runs. It refuses to listen on any other address, and it only answers requests addressed to `localhost` or a loopback address, so a web page can't read it either.
+- **What it costs:** nothing between scrapes. A scrape takes about 12 ms of CPU time on a Mac mini M5 Pro, and it samples at most once a second.
+- **What the figures cover:** the time since the previous scrape, so a second reader shortens the first one's interval. `metron_sample_interval_seconds` says how long it was.
+- **What it misses:** processes that start and end between two scrapes. Their work is in the load figures but has no name. For builds and other short-lived processes, use `metron record` or the background recorder.
+
+### JSON for scripts
+
+[docs/json.md](docs/json.md) describes every field of `metron top --json` and `--ndjson`, and the history files. Both have a schema version, and within a version fields are only added.
 
 ### Without root
 
