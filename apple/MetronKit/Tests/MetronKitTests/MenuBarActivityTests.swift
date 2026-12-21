@@ -49,7 +49,7 @@ struct MenuBarActivityTests {
 
     @Test func paceFollowsWhoIsLooking() {
         #expect(SamplingPace(liveWindows: true, menuBar: true, recording: true) == .live)
-        #expect(SamplingPace(liveWindows: false, menuBar: true, recording: false)?.seconds == 2)
+        #expect(SamplingPace(liveWindows: false, menuBar: true, recording: false)?.seconds == 3)
         #expect(SamplingPace(liveWindows: false, menuBar: true, recording: true)?.seconds == 1)
         #expect(SamplingPace(liveWindows: false, menuBar: false, recording: true)?.seconds == 1)
         #expect(SamplingPace(liveWindows: false, menuBar: false, recording: false) == nil)

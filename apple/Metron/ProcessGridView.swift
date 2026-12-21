@@ -25,6 +25,10 @@ struct ProcessGridView: NSViewRepresentable {
     let highlights: Bool
     /// Pids to tint as new.
     let fresh: Set<Int32>
+    /// Shade cells by how much the process uses.
+    let shades: Bool
+    /// The figures above the columns' names.
+    let columnTotals: [ProcessColumn: ColumnTotal]
     /// A process's CPU over the last 60 s, for the sparkline column.
     let history: ([ProcessRow]) -> [ProcessPoint]
     /// False on Macs without exactly two tiers, where the column is hidden.
@@ -101,6 +105,8 @@ struct ProcessGridView: NSViewRepresentable {
             chosen: Coordinator.savedWidths
         )
         private var stretch = 1.0
+        /// The selection is to be scrolled to as soon as the list has a size.
+        private var scrollsToSelection = false
         /// Set while the grid changes itself, so its own expand, select and
         /// sort notifications aren't taken for the user's.
         private var isUpdating = false
@@ -112,9 +118,10 @@ struct ProcessGridView: NSViewRepresentable {
             let outline = GridOutlineView()
             outline.onSpace = { [weak self] in self?.parent?.onHold() }
             outline.style = .fullWidth
-            outline.usesAlternatingRowBackgroundColors = true
-            outline.rowHeight = 18
-            outline.intercellSpacing = NSSize(width: 6, height: 0)
+            outline.rowHeight = 24
+            // Shaded cells touch each other; the room between the columns is
+            // part of them.
+            outline.intercellSpacing = .zero
             outline.allowsMultipleSelection = false
             outline.allowsColumnReordering = true
             outline.allowsColumnResizing = true
@@ -124,11 +131,14 @@ struct ProcessGridView: NSViewRepresentable {
 
             for column in ProcessColumn.allCases {
                 let c = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(column.rawValue))
+                let header = TotalHeaderCell()
+                (header.column, header.tableColumn) = (column, c)
+                c.headerCell = header
                 c.title = column.title(topTier: parent?.topTier)
-                c.headerToolTip = column.help(topTier: parent?.topTier)
-                c.minWidth = ColumnWidths.minimum[column] ?? ColumnWidths.defaultMinimum
+                header.help = column.help(topTier: parent?.topTier)
+                c.minWidth = (ColumnWidths.minimum[column] ?? ColumnWidths.defaultMinimum) + CellMetrics.gap
                 c.maxWidth = 1000
-                c.width = Self.width(column)
+                c.width = Self.width(column) + CellMetrics.gap
                 c.headerCell.alignment = column.isNumeric ? .right : .left
                 if column.isSortable {
                     c.sortDescriptorPrototype = NSSortDescriptor(
@@ -138,6 +148,7 @@ struct ProcessGridView: NSViewRepresentable {
                 outline.addTableColumn(c)
             }
             outline.outlineTableColumn = outline.tableColumns.first
+            outline.headerView = TotalsHeaderView(frame: NSRect(x: 0, y: 0, width: 0, height: TotalsHeaderView.height))
             outline.headerView?.menu = headerMenu()
             outline.menu = rowMenu()
             outline.dataSource = self
@@ -225,6 +236,11 @@ struct ProcessGridView: NSViewRepresentable {
         /// Sets every column's width for the room there is, but never while
         /// the user drags one.
         @objc private func fitColumns() {
+            if scrollsToSelection, let outline, let clip = outline.enclosingScrollView?.contentView,
+               clip.bounds.height > outline.rowHeight {
+                scrollsToSelection = false
+                if outline.selectedRow >= 0 { outline.scrollRowToVisible(outline.selectedRow) }
+            }
             guard
                 let outline, let clip = outline.enclosingScrollView?.contentView,
                 (outline.headerView?.resizedColumn ?? -1) < 0
@@ -232,11 +248,11 @@ struct ProcessGridView: NSViewRepresentable {
             let shown = outline.tableColumns.filter { !$0.isHidden }
                 .compactMap { ProcessColumn(rawValue: $0.identifier.rawValue) }
             stretch = widths.stretch(
-                shown, spacing: outline.intercellSpacing.width, available: clip.bounds.width
+                shown, spacing: CellMetrics.gap, available: clip.bounds.width
             )
             for c in outline.tableColumns {
                 guard let column = ProcessColumn(rawValue: c.identifier.rawValue) else { continue }
-                let width = widths.width(column, stretch: stretch)
+                let width = widths.width(column, stretch: stretch) + CellMetrics.gap
                 if c.width != width { c.width = width }
             }
         }
@@ -248,7 +264,7 @@ struct ProcessGridView: NSViewRepresentable {
                 let c = notification.userInfo?["NSTableColumn"] as? NSTableColumn,
                 c === outline.tableColumns[index], let column = ProcessColumn(rawValue: c.identifier.rawValue)
             else { return }
-            widths.choose(c.width, for: column, stretch: stretch)
+            widths.choose(c.width - CellMetrics.gap, for: column, stretch: stretch)
             let chosen = Dictionary(uniqueKeysWithValues: widths.chosen.map { ($0.key.rawValue, $0.value) })
             UserDefaults.standard.set(chosen, forKey: Self.widthsKey)
         }
@@ -257,7 +273,7 @@ struct ProcessGridView: NSViewRepresentable {
             switch column {
             case .name: 240
             case .user: 110
-            case .cpuTime, .diskIO, .network: 84
+            case .cpuTime, .diskIO, .network: 88
             case .footprint, .neural: 80
             case .energy: 72
             case .qos: 78
@@ -276,7 +292,7 @@ struct ProcessGridView: NSViewRepresentable {
             guard let column = outline.tableColumn(withIdentifier: id) else { return }
             shownTopTier = parent?.topTier
             column.title = ProcessColumn.topTier.title(topTier: shownTopTier)
-            column.headerToolTip = ProcessColumn.topTier.help(topTier: shownTopTier)
+            (column.headerCell as? TotalHeaderCell)?.help = ProcessColumn.topTier.help(topTier: shownTopTier)
             if parent?.canSplitByTier == false { column.isHidden = true }
             fitColumns()
         }
@@ -299,6 +315,7 @@ struct ProcessGridView: NSViewRepresentable {
         func update() {
             guard let parent, let outline else { return }
             if parent.topTier != shownTopTier { showTopTier(outline) }
+            (outline.headerView as? TotalsHeaderView)?.show(parent.columnTotals)
             if parent.version != shownVersion || parent.layout != shownLayout {
                 updateRows(outline, parent)
             }
@@ -462,8 +479,14 @@ struct ProcessGridView: NSViewRepresentable {
             let row = outline.row(forItem: item(pid))
             guard row >= 0 else { return }
             outline.selectRowIndexes([row], byExtendingSelection: false)
-            outline.scrollRowToVisible(row)
             selectedPid = pid
+            // Before the list has its size, this would scroll the first rows
+            // out of sight for nothing.
+            if (outline.enclosingScrollView?.contentView.bounds.height ?? 0) > outline.rowHeight {
+                outline.scrollRowToVisible(row)
+            } else {
+                scrollsToSelection = true
+            }
         }
 
         private func restoreSelection(_ outline: NSOutlineView) {
@@ -510,19 +533,25 @@ struct ProcessGridView: NSViewRepresentable {
             guard let row = arrangement.shown(pid) else { return }
             let exited = arrangement.exited.contains(pid)
             let dimmed = row.restricted || exited || arrangement.context.contains(pid)
+            let title = column == .name ? arrangement.title(of: pid) : nil
+            let text = title?.name ?? (exited && column == .status ? "Exited" : text(column, row))
             cell.show(
-                exited && column == .status ? "Exited" : text(column, row),
+                text,
+                title: title,
                 alignment: column.isNumeric ? .right : .left,
-                dimmed: dimmed,
+                dimmed: dimmed || column.isNumeric && ProcessFormat.isNothing(text),
                 tooltip: tooltip(column, row),
                 pinned: column == .name && arrangement.pinned.contains(pid),
                 icon: column == .name ? ProcessIcons.icon(forPath: row.path) : nil
             )
+            // Dimmed text on a shade is hard to read, and a green row is
+            // about being new.
+            let isPlain = !dimmed && parent?.shades == true && parent?.fresh.contains(pid) == false
+            cell.shade = isPlain ? Shade.of(column, row) : 0
         }
 
         private func text(_ column: ProcessColumn, _ row: ProcessRow) -> String {
             switch column {
-            case .name: arrangement.title(of: row.pid)
             // An app has no pid, and no single value for these.
             case .pid where row.pid < 0, .qos where row.pid < 0, .nice where row.pid < 0, .demoted where row.pid < 0: ""
             default: ProcessFormat.text(column, row)
@@ -786,10 +815,164 @@ private final class GridOutlineView: NSOutlineView {
     }
 }
 
+/// The header, with room for the totals above the columns' names.
+private final class TotalsHeaderView: NSTableHeaderView {
+    static let height: CGFloat = 44
+    private var totals: [ProcessColumn: ColumnTotal] = [:]
+
+    /// Draws only the columns whose text changed.
+    func show(_ new: [ProcessColumn: ColumnTotal]) {
+        let old = totals
+        totals = new
+        guard let tableView else { return }
+        for (index, column) in tableView.tableColumns.enumerated() {
+            guard
+                let kind = ProcessColumn(rawValue: column.identifier.rawValue), old[kind]?.text != new[kind]?.text,
+                let cell = column.headerCell as? TotalHeaderCell
+            else { continue }
+            cell.total = new[kind]?.text
+            if !column.isHidden { setNeedsDisplay(headerRect(ofColumn: index)) }
+        }
+    }
+
+    /// AppKit asks for this whenever columns move, change their width or
+    /// disappear. The tooltips are its own, because a column's `headerToolTip`
+    /// would have to be set again every tick.
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        removeAllToolTips()
+        guard let tableView else { return }
+        for (index, column) in tableView.tableColumns.enumerated() where !column.isHidden {
+            addToolTip(headerRect(ofColumn: index), owner: self, userData: nil)
+        }
+    }
+
+    /// What the column shows, and what its total adds up.
+    override func view(
+        _ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?
+    ) -> String {
+        let index = column(at: point)
+        guard
+            let tableView, tableView.tableColumns.indices.contains(index),
+            let kind = ProcessColumn(rawValue: tableView.tableColumns[index].identifier.rawValue)
+        else { return "" }
+        let help = (tableView.tableColumns[index].headerCell as? TotalHeaderCell)?.help
+        return [help, totals[kind]?.note].compactMap(\.self).joined(separator: "\n")
+    }
+}
+
+/// The sizes the header and the cells share, so that a column's name, its
+/// total and its figures end at the same edge.
+enum CellMetrics {
+    static let fontSize: CGFloat = 12
+    /// From a cell's edge to its text.
+    static let inset: CGFloat = 7
+    /// The part of a column's width that keeps it apart from the next one.
+    /// The widths the user chose are without it.
+    static let gap: CGFloat = 6
+    /// What a label leaves free before its text.
+    static let labelPadding: CGFloat = 2
+}
+
+/// A column's name with the sort arrow, and above it the total. It draws
+/// everything itself: AppKit's cell ends its text elsewhere than the rows do,
+/// and moves the name of the sorted column aside for the arrow.
+final class TotalHeaderCell: NSTableHeaderCell {
+    var column: ProcessColumn?
+    weak var tableColumn: NSTableColumn?
+    var total: String?
+    /// What the column shows.
+    var help: String?
+
+    private static let totalFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+    private static let nameFont = NSFont.systemFont(ofSize: 11)
+    private static let sortedFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+
+    override func draw(withFrame frame: NSRect, in view: NSView) {
+        NSColor.controlBackgroundColor.setFill()
+        frame.fill()
+        if isHighlighted {
+            NSColor.quaternaryLabelColor.setFill()
+            frame.fill()
+        }
+        NSColor.separatorColor.setFill()
+        NSRect(x: frame.minX, y: frame.maxY - 1, width: frame.width, height: 1).fill()
+        drawInterior(withFrame: frame, in: view)
+    }
+
+    override func drawInterior(withFrame frame: NSRect, in view: NSView) {
+        // AppKit fills the room beside the last column with a nameless copy.
+        guard let column, !stringValue.isEmpty else { return }
+        let sort = (view as? NSTableHeaderView)?.tableView?.sortDescriptors.first
+        let ascending = sort?.key == column.rawValue ? sort?.ascending : nil
+        let parts = layout(in: frame, isSorted: ascending != nil)
+        if let total { draw(total, Self.totalFont, .labelColor, in: parts.total) }
+        draw(
+            stringValue, ascending == nil ? Self.nameFont : Self.sortedFont,
+            ascending == nil ? .secondaryLabelColor : .labelColor, in: parts.name
+        )
+        if let ascending {
+            let arrow = NSImage(systemSymbolName: ascending ? "chevron.up" : "chevron.down", accessibilityDescription: nil)?
+                .withSymbolConfiguration(
+                    .init(pointSize: 8, weight: .semibold).applying(.init(paletteColors: [.secondaryLabelColor]))
+                )
+            if let arrow {
+                let size = arrow.size
+                arrow.draw(in: NSRect(
+                    x: parts.arrow.midX - size.width / 2, y: parts.arrow.midY - size.height / 2,
+                    width: size.width, height: size.height
+                ), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            }
+        }
+    }
+
+    /// Where the texts go: exactly as wide as they are, unless the column is
+    /// narrower. The arrow stands where it moves nothing.
+    func layout(in frame: NSRect, isSorted: Bool) -> (total: NSRect, name: NSRect, arrow: NSRect) {
+        let isRight = column?.isNumeric == true
+        // The last header is a little wider than its column.
+        let width = min(frame.width, tableColumn?.width ?? frame.width)
+        let room = NSRect(
+            x: frame.minX + CellMetrics.inset, y: frame.minY,
+            width: max(0, width - 2 * CellMetrics.inset), height: frame.height
+        )
+        func place(_ text: String, _ font: NSFont, y: CGFloat, height: CGFloat, room: NSRect) -> NSRect {
+            let width = min(ceil((text as NSString).size(withAttributes: [.font: font]).width), room.width)
+            return NSRect(x: isRight ? room.maxX - width : room.minX, y: frame.minY + y, width: width, height: height)
+        }
+        let arrowRoom: CGFloat = 12
+        var nameRoom = room
+        if isSorted {
+            nameRoom.size.width = max(0, room.width - arrowRoom)
+            if isRight { nameRoom.origin.x += arrowRoom }
+        }
+        let total = place(total ?? "", Self.totalFont, y: 6, height: 16, room: room)
+        let name = place(stringValue, isSorted ? Self.sortedFont : Self.nameFont, y: 23, height: 14, room: nameRoom)
+        let arrow = NSRect(x: isRight ? name.minX - arrowRoom : name.maxX, y: name.minY, width: arrowRoom, height: name.height)
+        return (total, name, arrow)
+    }
+
+    private func draw(_ text: String, _ font: NSFont, _ color: NSColor, in rect: NSRect) {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        (text as NSString).draw(in: rect, withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
+    }
+
+    override func accessibilityValue() -> Any? { total }
+}
+
 /// A row with an optional tint over its usual background.
 final class ProcessRowView: NSTableRowView {
     var tint: NSColor? {
         didSet { if tint != oldValue { needsDisplay = true } }
+    }
+
+    /// The selection's colour replaces the shades.
+    override var isSelected: Bool {
+        didSet {
+            guard isSelected != oldValue else { return }
+            for case let cell as ProcessCell in subviews { cell.updateShade() }
+        }
     }
 
     override func drawBackground(in dirtyRect: NSRect) {
@@ -867,7 +1050,7 @@ final class SparklineCell: NSTableCellView, NSViewToolTipOwner {
     }
 
     private func redraw() {
-        let box = bounds.insetBy(dx: 2, dy: 2)
+        let box = bounds.insetBy(dx: CellMetrics.inset, dy: 4)
         line.frame = box
         guard let end = points.last?.time else {
             line.path = nil
@@ -885,21 +1068,30 @@ final class SparklineCell: NSTableCellView, NSViewToolTipOwner {
 /// One cell: a label, plus an icon and a pin in name cells, laid out by
 /// frame (no Auto Layout), since a tick can bring a few dozen rows into view.
 final class ProcessCell: NSTableCellView {
-    private static let font = NSFont.monospacedDigitSystemFont(
-        ofSize: NSFont.smallSystemFontSize, weight: .regular
-    )
+    private static let font = NSFont.monospacedDigitSystemFont(ofSize: CellMetrics.fontSize, weight: .regular)
+    private static let nameFont = NSFont.systemFont(ofSize: CellMetrics.fontSize, weight: .medium)
     private static let lineHeight = ceil(font.ascender - font.descender + font.leading) + 1
 
-    private let label = NSTextField(labelWithString: "")
+    private let label = CellLabel(labelWithString: "")
+    /// Only rows that add up several processes have one.
+    private var badge: BadgeLabel?
+    /// Only interpreters have one: their script.
+    private var detail: NSTextField?
     /// Only name cells of pinned rows have one.
     private var pin: NSImageView?
     /// Only name cells have one.
     private var iconView: NSImageView?
+    /// 0 to `Shade.strongest`.
+    var shade = 0 {
+        didSet { if shade != oldValue { updateShade() } }
+    }
+    /// The shade on screen.
+    private var shown = 0
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
         self.identifier = identifier
-        label.font = Self.font
+        label.font = identifier.rawValue == "cell." + ProcessColumn.name.rawValue ? Self.nameFont : Self.font
         label.lineBreakMode = .byTruncatingTail
         label.cell?.truncatesLastVisibleLine = true
         addSubview(label)
@@ -911,25 +1103,81 @@ final class ProcessCell: NSTableCellView {
         fatalError("not used")
     }
 
+    /// A label a point too narrow already cuts its text off.
+    private static func width(of name: String) -> CGFloat {
+        ceil((name as NSString).size(withAttributes: [.font: nameFont]).width) + 2 * CellMetrics.labelPadding + 1
+    }
+
+    /// Amber: neither the selection's colour nor that of the lines. Black
+    /// and white text keep a contrast of 4.9 or more on the strongest.
+    private static func color(_ shade: Int, isDark: Bool) -> NSColor {
+        isDark
+            ? NSColor(srgbRed: 0.84, green: 0.62, blue: 0.28, alpha: [0, 0.1, 0.18, 0.27, 0.38, 0.5][shade])
+            : NSColor(srgbRed: 1, green: 0.67, blue: 0.16, alpha: [0, 0.14, 0.24, 0.35, 0.47, 0.6][shade])
+    }
+
+    /// A colour of the cell's layer: nothing is drawn again for it, so a tick
+    /// costs nothing for the many cells that keep their shade.
+    func updateShade(force: Bool = false) {
+        let wanted = (superview as? NSTableRowView)?.isSelected == true ? 0 : shade
+        guard wanted != shown || force && shown != 0 else { return }
+        shown = wanted
+        wantsLayer = true
+        let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        layer?.backgroundColor = wanted == 0 ? nil : Self.color(wanted, isDark: isDark).cgColor
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        updateShade()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateShade(force: true)
+    }
+
     override func layout() {
         super.layout()
         let h = Self.lineHeight
-        var x: CGFloat = 2
+        let isName = iconView != nil
+        var x = isName ? 2 : CellMetrics.inset - CellMetrics.labelPadding
         if let iconView {
             iconView.frame = NSRect(x: x, y: ((bounds.height - 16) / 2).rounded(), width: 16, height: 16)
-            x += 19
+            x += 20
         }
         if let pin, !pin.isHidden {
             pin.frame = NSRect(x: x - 1, y: ((bounds.height - 12) / 2).rounded(), width: 12, height: 12)
             x += 13
         }
-        label.frame = NSRect(x: x, y: ((bounds.height - h) / 2).rounded(), width: max(0, bounds.width - x - 2), height: h)
+        let y = ((bounds.height - h) / 2).rounded()
+        let end = bounds.width - CellMetrics.inset + CellMetrics.labelPadding
+        var room = max(0, end - x)
+        let badge = badge.flatMap { $0.isHidden ? nil : $0 }
+        let detail = detail.flatMap { $0.isHidden ? nil : $0 }
+        if badge != nil || detail != nil {
+            // The badge always shows, then as much of the name as there is
+            // room for, then the rest.
+            let badgeWidth = badge.map { $0.wantedWidth + 4 } ?? 0
+            room = min(room, max(0, end - x - badgeWidth), Self.width(of: label.stringValue))
+            var next = x + room + 4
+            if let badge {
+                badge.frame = NSRect(
+                    x: next, y: ((bounds.height - BadgeLabel.height) / 2).rounded(), width: badge.wantedWidth,
+                    height: BadgeLabel.height
+                )
+                next += badgeWidth
+            }
+            detail?.frame = NSRect(x: next, y: y, width: end - next < 20 ? 0 : end - next, height: h)
+        }
+        label.frame = NSRect(x: x, y: y, width: room, height: h)
     }
 
     func show(
-        _ text: String, alignment: NSTextAlignment, dimmed: Bool, tooltip: String?, pinned: Bool,
+        _ text: String, title: RowTitle?, alignment: NSTextAlignment, dimmed: Bool, tooltip: String?, pinned: Bool,
         icon: NSImage?
     ) {
+        if let title { show(title) }
         if let icon {
             if iconView == nil {
                 let view = NSImageView()
@@ -952,11 +1200,78 @@ final class ProcessCell: NSTableCellView {
             pin.isHidden = !pinned
             needsLayout = true
         }
-        if label.stringValue != text { label.stringValue = text }
+        if label.stringValue != text {
+            label.stringValue = text
+            if badge != nil || detail != nil { needsLayout = true }
+        }
         if label.alignment != alignment { label.alignment = alignment }
         let color: NSColor = dimmed ? .secondaryLabelColor : .labelColor
         if label.textColor != color { label.textColor = color }
         if toolTip != tooltip { toolTip = tooltip }
+    }
+
+    /// The badge and the grey text beside the name.
+    private func show(_ title: RowTitle) {
+        label.spoken = title.spoken
+        if title.badge != nil, badge == nil {
+            let new = BadgeLabel(labelWithString: "")
+            new.setAccessibilityElement(false) // the name says it
+            addSubview(new)
+            badge = new
+        }
+        if let badge, badge.isHidden != (title.badge == nil) || badge.stringValue != title.badge ?? "" {
+            badge.stringValue = title.badge ?? ""
+            badge.isHidden = title.badge == nil
+            needsLayout = true
+        }
+        if title.detail != nil, detail == nil {
+            let new = NSTextField(labelWithString: "")
+            new.font = .systemFont(ofSize: CellMetrics.fontSize)
+            new.textColor = .secondaryLabelColor
+            new.lineBreakMode = .byTruncatingTail
+            new.setAccessibilityElement(false)
+            addSubview(new)
+            detail = new
+        }
+        if let detail, detail.isHidden != (title.detail == nil) || detail.stringValue != title.detail ?? "" {
+            detail.stringValue = title.detail ?? ""
+            detail.isHidden = title.detail == nil
+            needsLayout = true
+        }
+    }
+}
+
+/// A name whose badge and grey text are read out with it.
+private final class CellLabel: NSTextField {
+    var spoken: String?
+    override func accessibilityValue() -> String? { spoken ?? stringValue }
+}
+
+/// A count in a small grey capsule.
+private final class BadgeLabel: NSTextField {
+    static let height: CGFloat = 14
+    /// With room at both ends.
+    var wantedWidth: CGFloat { max(ceil(intrinsicContentSize.width) + 6, Self.height + 3) }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+        textColor = .secondaryLabelColor
+        alignment = .center
+        wantsLayer = true
+        layer?.cornerRadius = Self.height / 2
+        updateColor()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColor()
+    }
+
+    private func updateColor() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
+        }
     }
 }
 

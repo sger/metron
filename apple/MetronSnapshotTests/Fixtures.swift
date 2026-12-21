@@ -241,6 +241,7 @@ enum Fixture {
     ) -> MetronModel {
         let model = MetronModel(thermal: .nominal)
         model.highlightChanges = true
+        model.shadesCells = true
         model.alertRules = []
         model.query = ProcessQuery(scope: .all, layout: layout, filter: "", sort: .cpuAvg, ascending: false, pinned: pinned)
         model.apply(topology: topology)

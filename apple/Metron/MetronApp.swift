@@ -38,6 +38,7 @@ struct MetronApp: App {
             }
             CommandGroup(after: .toolbar) {
                 Toggle("Highlight New and Exited Processes", isOn: $model.highlightChanges)
+                Toggle("Shade Busy Cells", isOn: $model.shadesCells)
                 Toggle("Hold Order", isOn: $model.holdsOrder)
                 Menu("Tiles") { TileToggles(model: model) }
             }

@@ -236,6 +236,8 @@ private struct ProcessSection: View {
             topTier: model.topology?.splitTierName,
             highlights: model.highlightChanges,
             fresh: model.freshPids,
+            shades: model.shadesCells,
+            columnTotals: model.columnTotals,
             history: { model.processHistory.points(for: $0.map(ProcessKey.init)) },
             canSplitByTier: model.topology.map { $0.splitTierName != nil } ?? true,
             onSort: { column, ascending in

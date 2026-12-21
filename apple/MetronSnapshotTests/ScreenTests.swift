@@ -137,6 +137,8 @@ import Testing
             arrangement: model.arrangement, version: model.arrangementVersion, layout: model.query.layout,
             sort: model.query.sort, ascending: model.query.ascending,
             selectedPid: model.selectedPid, topTier: "Super", highlights: true, fresh: model.freshPids,
+            shades: model.shadesCells,
+            columnTotals: model.columnTotals,
             history: { model.processHistory.points(for: $0.map(ProcessKey.init)) }, canSplitByTier: true,
             onSort: { _, _ in }, onSelect: { _ in }, onTogglePin: { _ in }, onActivate: { _ in },
             collapsed: model.collapsed
@@ -162,6 +164,13 @@ import Testing
     @Test func gridClosed() {
         let model = Fixture.model(pinned: [], closed: [3305])
         expectPicture(grid(model), "grid-closed", .light, width: 1000, height: 340)
+    }
+
+    /// The arrow stands beside the name and doesn't move it.
+    @Test(arguments: Look.allCases) func gridSorted(_ look: Look) {
+        let model = Fixture.model(inspecting: nil, pinned: [], layout: .flat)
+        (model.query.sort, model.query.ascending) = (.footprint, false)
+        expectPicture(grid(model), "grid-sorted", look, width: 1000, height: 220)
     }
 
     /// Name shrank with the window, and the narrow column was saved.
@@ -192,7 +201,7 @@ import Testing
 
         let first = try open([1520])
         #expect(first >= 240)
-        #expect(try open([1520, 700, 1520, 500]) == 240)
+        #expect(try open([1520, 700, 1520, 500]) == 240 + CellMetrics.gap)
         // What 0.1.0 and earlier builds of 0.2.0 left behind.
         #expect(try open([1520]) { $0.minWidth = 36; $0.width = 72 } == first)
         let saved = UserDefaults.standard.dictionaryRepresentation().filter { $0.key.contains("ProcessGrid.v3") }

@@ -62,7 +62,8 @@ import Testing
             guard let row = row(pid) else { return nil }
             let index = outline.column(withIdentifier: .init(column.rawValue))
             let cell = outline.view(atColumn: index, row: row, makeIfNecessary: true) as? NSTableCellView
-            return cell?.textField?.stringValue
+            // A name together with its badge and the grey text.
+            return column == .name ? cell?.textField?.accessibilityValue() : cell?.textField?.stringValue
         }
 
         func isOpen(_ pid: Int32) -> Bool {
@@ -127,7 +128,7 @@ import Testing
     @Test func appsStartClosedAndOpenOnDemand() async throws {
         let screen = try Screen(Fixture.model(pinned: [], layout: .apps))
         defer { screen.close() }
-        #expect(screen.text(Fixture.orbit, .name) == "Orbit (4)")
+        #expect(screen.text(Fixture.orbit, .name) == "Orbit, 4 processes")
         #expect(!screen.isOpen(Fixture.orbit) && screen.row(Fixture.renderer) == nil)
 
         // The inspector's list of processes selects one.
@@ -158,29 +159,100 @@ import Testing
         let screen = try Screen(Fixture.model(pinned: []))
         defer { screen.close() }
         let build: Int32 = 3305
-        #expect(screen.text(build, .name) == "build · build.py")
+        #expect(screen.text(build, .name) == "build, build.py")
         screen.outline.collapseItem(screen.outline.item(atRow: try #require(screen.row(build))))
         await screen.settle()
-        #expect(screen.text(build, .name) == "build · build.py (Σ 3)")
+        #expect(screen.text(build, .name) == "build, build.py, and 3 processes below it")
         let sum = try #require(screen.model.arrangement.shown(build)?.cpuPct)
         #expect(sum > 300 && screen.text(build, .cpu) == ProcessFormat.percent(sum))
 
         // A search opens it, and afterwards it is closed again.
         screen.model.query.filter = "compiler"
         await screen.settle()
-        #expect(screen.isOpen(build) && screen.text(build, .name) == "build · build.py")
+        #expect(screen.isOpen(build) && screen.text(build, .name) == "build, build.py")
         screen.model.query.filter = ""
         await screen.settle()
-        #expect(!screen.isOpen(build) && screen.text(build, .name) == "build · build.py (Σ 3)")
+        #expect(!screen.isOpen(build) && screen.text(build, .name) == "build, build.py, and 3 processes below it")
 
         // Another window starts where this one was.
         let again = try Screen(screen.model)
-        #expect(!again.isOpen(build) && again.text(build, .name) == "build · build.py (Σ 3)")
+        #expect(!again.isOpen(build) && again.text(build, .name) == "build, build.py, and 3 processes below it")
         again.window.contentView = nil
 
         screen.outline.expandItem(screen.outline.item(atRow: try #require(screen.row(build))))
         await screen.settle()
-        #expect(screen.text(build, .name) == "build · build.py" && screen.model.collapsed.isEmpty)
+        #expect(screen.text(build, .name) == "build, build.py" && screen.model.collapsed.isEmpty)
+    }
+
+    // MARK: Totals
+
+    @Test func theHeaderExplainsItsTotals() async throws {
+        let screen = try Screen(Fixture.model(pinned: []))
+        defer { screen.close() }
+        let header = try #require(screen.outline.headerView)
+        func tooltip(_ column: ProcessColumn) -> String {
+            let rect = header.headerRect(ofColumn: screen.outline.column(withIdentifier: .init(column.rawValue)))
+            return header.view(header, stringForToolTip: 0, point: NSPoint(x: rect.midX, y: rect.midY), userData: nil)
+        }
+        #expect(tooltip(.cpu).hasPrefix("Share of one core") && tooltip(.cpu).contains("of 15 cores busy"))
+        #expect(tooltip(.footprint).hasPrefix("This Mac: memory in use, of 48.0 GB."))
+        #expect(tooltip(.name).contains("processes run on this Mac"))
+        screen.model.query.filter = "orbit"
+        await screen.settle()
+        #expect(tooltip(.cpu).hasSuffix("The 4 processes found, added up."))
+    }
+
+    /// Names, totals and figures end at the same edge, sorted or not, also in
+    /// the last column.
+    @Test(arguments: [ColumnPreset.essential, .everything]) func columnsLineUp(_ preset: ColumnPreset) async throws {
+        let screen = try Screen(Fixture.model(pinned: [], layout: .flat))
+        defer { screen.close() }
+        try await screen.choose(preset.title)
+        let (outline, header) = (screen.outline, try #require(screen.outline.headerView))
+        for (index, tableColumn) in outline.tableColumns.enumerated() where !tableColumn.isHidden {
+            let column = try #require(ProcessColumn(rawValue: tableColumn.identifier.rawValue))
+            guard column != .name, column != .history else { continue }
+            let head = try #require(tableColumn.headerCell as? TotalHeaderCell)
+            let cell = try #require(outline.view(atColumn: index, row: 0, makeIfNecessary: true) as? ProcessCell)
+            cell.layoutSubtreeIfNeeded()
+            let label = try #require(cell.textField)
+            let text = label.convert(label.bounds, to: outline).insetBy(dx: CellMetrics.labelPadding, dy: 0)
+            for isSorted in [false, true] {
+                let parts = head.layout(in: header.headerRect(ofColumn: index), isSorted: isSorted)
+                let isRight = column.isNumeric
+                #expect((isRight ? parts.name.maxX : parts.name.minX) == (isRight ? text.maxX : text.minX), "\(column)")
+                #expect(!isRight || parts.total.maxX == text.maxX, "\(column)")
+                #expect(isRight ? parts.arrow.maxX <= parts.name.minX : parts.arrow.minX >= parts.name.maxX)
+            }
+        }
+    }
+
+    // MARK: Shades
+
+    @Test func busyCellsAreShadedUnlessTheRowHasItsOwnColour() async throws {
+        let screen = try Screen(Fixture.model(pinned: [], layout: .flat, exits: [Fixture.compiler]))
+        defer { screen.close() }
+        func shade(_ pid: Int32) throws -> CGColor? {
+            let row = try #require(screen.row(pid))
+            let index = screen.outline.column(withIdentifier: .init(ProcessColumn.cpu.rawValue))
+            return screen.outline.view(atColumn: index, row: row, makeIfNecessary: true)?.layer?.backgroundColor
+        }
+        let model = screen.model
+        let busy = try #require(model.arrangement.roots.first {
+            Shade.of(.cpu, model.arrangement.rows[$0]!) > 1 && !model.arrangement.exited.contains($0)
+                && !model.freshPids.contains($0)
+        })
+        #expect(try shade(busy) != nil)
+        #expect(try shade(Fixture.compiler) == nil) // red: it has ended
+        model.selectedPid = busy
+        await screen.settle()
+        #expect(try shade(busy) == nil)
+        model.selectedPid = nil
+        await screen.settle()
+        #expect(try shade(busy) != nil)
+        model.shadesCells = false
+        await screen.settle()
+        #expect(try shade(busy) == nil)
     }
 
     // MARK: Order

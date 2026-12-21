@@ -67,6 +67,7 @@ The macOS app adds:
 
 - **A graph** of the last five minutes: total CPU, each tier's load, memory pressure and pinned processes, with current values in its legend. CPU spikes and alerts are marked and recordings are shaded. Hover anywhere for that second's figures and its three busiest names; while the background recorder runs, a click opens the moment in the Timeline. ⌥⌘G hides it.
 - **Tiles** beside it: one per cluster with per-core bars, then GPU, memory, network, disk with drive health, battery on a MacBook, and power. Click one for its last five minutes and the five processes behind it. View › Tiles hides the ones you don't need.
+- **The process list** as a tree, by app or flat. Above the column names stands what the whole Mac uses, or what a search found. The more a process uses, the stronger its cells are shaded, always on the same scale; View › Shade Busy Cells turns that off.
 - **An inspector** that opens when you select a process: its CPU % next to each tier's load over the last 60 s, its path, status and run time, every counter Metron reads for it, and its parent chain. It shows the command line only when you ask.
 - **An event log:** process starts and exits, CPU spikes (≥ 80 % after a quiet minute), alerts, thermal state changes and switches of the frontmost app. When a build starts dozens of processes a second, they are summarised in one line.
 - **Insights** (⇧⌘I): CPU time, peak CPU, spikes, starts and exits per process name since launch.
@@ -75,7 +76,7 @@ The macOS app adds:
   - **Zoom** around the pointer with ⌘-scroll or a pinch.
   - **From an alert to its cause:** a click on a notification, a spike or an alert opens that moment with its processes drawn.
   - **What a gap means:** up to 3 hours, lines come from records that list the ten busiest processes. When a process wasn't among them and may have used more than 1% of a core, its line has a gap, not a 0. Longer views use the summary of every minute, which lists every process that used at least 0.01 s of CPU time.
-- **Menu bar** (Settings › General, off by default): the CPU load at a glance, orange after a spike and red after an alert. Its panel has load and frequency per tier and the five busiest apps. With only the menu-bar item, Metron samples every 2 seconds and uses about 1.5% of one core, against 5–7% with its window open.
+- **Menu bar** (Settings › General, off by default): the CPU load at a glance, orange after a spike and red after an alert. Its panel has load and frequency per tier and the five busiest apps. With only the menu-bar item, Metron samples every 3 seconds and uses 1–2% of one core, against 5–7% with its window open.
 - **Alerts** (Settings): "processes named `cargo*` above 300 % for 10 s" logs an event, marks the graph and can post a notification. Alerts only watch.
 - **Pinning:** pin a process name (right-click a row) to keep it at the top of the grid and draw it on the graph.
 - **Recording:** the Record button writes the same CSV files as `metron record --procs` to `~/Documents/Metron`.

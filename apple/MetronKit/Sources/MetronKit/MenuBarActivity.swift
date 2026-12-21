@@ -62,7 +62,7 @@ public enum SamplingPace: Equatable, Sendable {
         } else if recording {
             self = .background(seconds: 1)
         } else if menuBar {
-            self = .background(seconds: 2)
+            self = .background(seconds: 3)
         } else {
             return nil
         }

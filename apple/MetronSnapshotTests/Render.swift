@@ -77,7 +77,7 @@ private final class RetinaWindow: NSWindow {
 /// Settings the views save; a leftover one would change the next picture.
 @MainActor func forgetSavedState() {
     for key in UserDefaults.standard.dictionaryRepresentation().keys
-    where key.contains("ProcessGrid") || ["showGraph", "showEvents", "showMenuBarItem", "hiddenTiles"].contains(key) {
+    where key.contains("ProcessGrid") || ["showGraph", "showEvents", "showMenuBarItem", "hiddenTiles", "shadesCells"].contains(key) {
         UserDefaults.standard.removeObject(forKey: key)
     }
 }

@@ -164,6 +164,18 @@ public struct AppGroup: Equatable, Sendable {
     public var isWhole = true
 }
 
+/// What stands in a row's Name cell.
+public struct RowTitle: Equatable, Sendable {
+    public var name: String
+    /// How many processes its figures add up: `12` for an app, `Σ 5` when
+    /// five more are added in.
+    public var badge: String?
+    /// The script an interpreter runs.
+    public var detail: String?
+    /// All of it in words, for VoiceOver.
+    public var spoken: String
+}
+
 /// What the grid shows: an ordered forest of pids. In the Apps layout an
 /// app's row has a negative one (`AppInfo.rowId`).
 public struct ProcessArrangement: Sendable {
@@ -217,13 +229,19 @@ public struct ProcessArrangement: Sendable {
         ([pid] + (totals[pid]?.below ?? [])).compactMap { rows[$0] }
     }
 
-    /// `Safari (12)` for an app, `python3 · train.py` for a script,
-    /// `make (Σ 5)` when five more processes are added in.
-    public func title(of pid: Int32) -> String {
-        guard let row = rows[pid] else { return "" }
-        if let app = groups[pid] { return "\(row.name) (\(app.count))" }
-        let name = row.script.map { "\(row.name) · \($0)" } ?? row.name
-        return totals[pid].map { "\(name) (Σ \($0.below.count))" } ?? name
+    public func title(of pid: Int32) -> RowTitle {
+        guard let row = rows[pid] else { return RowTitle(name: "", spoken: "") }
+        func processes(_ n: Int) -> String { n == 1 ? "1 process" : "\(n) processes" }
+        var title = RowTitle(name: row.name, detail: row.script, spoken: row.name)
+        if let script = row.script { title.spoken += ", \(script)" }
+        if let app = groups[pid] {
+            title.badge = String(app.count)
+            title.spoken += ", \(processes(app.count))"
+        } else if let below = totals[pid]?.below.count {
+            title.badge = "Σ \(below)"
+            title.spoken += ", and \(processes(below)) below it"
+        }
+        return title
     }
 
     /// Why a row's figures are more than one process's, for its tooltip.

@@ -38,7 +38,8 @@ import Testing
         #expect(total.cpuPct == 45 && total.footprintBytes == 307 && total.gpuPct == 3)
         #expect(total.user == "dev" && total.path == "/Applications/Orbit.app" && !total.restricted)
         #expect(total.netInPerS == nil)
-        #expect(a.title(of: orbit) == "Orbit (3)" && a.title(of: 11) == "Orbit Helper")
+        #expect(a.title(of: orbit) == RowTitle(name: "Orbit", badge: "3", spoken: "Orbit, 3 processes"))
+        #expect(a.title(of: 11) == RowTitle(name: "Orbit Helper", spoken: "Orbit Helper"))
         #expect(a.totalsNote(for: orbit)?.contains("3 processes") == true)
         #expect(a.matchedCount == 5) // processes, not rows
     }
@@ -47,7 +48,7 @@ import Testing
         let active = byApp(scope: .active)
         #expect(active.roots == [orbit, 20])
         #expect(active.children(of: orbit) == [11, 10])
-        #expect(active.title(of: orbit) == "Orbit (3)")
+        #expect(active.title(of: orbit).badge == "3")
         #expect(active.shown(orbit)?.footprintBytes == 307)
         #expect(active.groups[orbit]?.isWhole == false)
     }
@@ -70,7 +71,7 @@ import Testing
         // One of its processes moves out, and still counts for the app.
         let one = byApp(pinned: ["crashpad"])
         #expect(one.roots == [12, orbit, 20, 1])
-        #expect(one.children(of: orbit) == [11, 10] && one.title(of: orbit) == "Orbit (3)")
+        #expect(one.children(of: orbit) == [11, 10] && one.title(of: orbit).badge == "3")
     }
 
     @Test func anAppThatQuits() {
@@ -111,13 +112,13 @@ import Testing
         #expect(closed.children(of: 1) == [10, 20])
         #expect(closed.shown(10)?.cpuPct == 45 && closed.rows[10]?.cpuPct == 5)
         #expect(closed.shown(10)?.name == "Orbit")
-        #expect(closed.title(of: 10) == "Orbit (Σ 2)")
+        #expect(closed.title(of: 10) == RowTitle(name: "Orbit", badge: "Σ 2", spoken: "Orbit, and 2 processes below it"))
         #expect(closed.totals.keys.sorted() == [10]) // 20 has nothing below it
         #expect(closed.processes(in: 10).count == 3 && closed.processes(in: 10).first?.pid == 10)
         #expect(closed.processes(in: 20).map(\.pid) == [20])
         // The whole subtree, and what the scope hides.
         let root = arrange(rows, query: ProcessQuery(scope: .active), collapsed: [1])
-        #expect(root.shown(1)?.cpuPct == 65 && root.title(of: 1) == "launchd (Σ 4)")
+        #expect(root.shown(1)?.cpuPct == 65 && root.title(of: 1).badge == "Σ 4")
     }
 
     @Test func searchingOpensEverything() {
@@ -162,7 +163,7 @@ import Testing
 
     @Test func names() {
         let a = arrange([row(7, "python3", script: "train.py")], query: ProcessQuery())
-        #expect(a.title(of: 7) == "python3 · train.py")
-        #expect(a.totalsNote(for: 7) == nil && a.title(of: 8) == "")
+        #expect(a.title(of: 7) == RowTitle(name: "python3", detail: "train.py", spoken: "python3, train.py"))
+        #expect(a.totalsNote(for: 7) == nil && a.title(of: 8).name == "")
     }
 }

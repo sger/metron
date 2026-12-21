@@ -5,22 +5,22 @@ public struct ProcessTotals: Sendable, Equatable {
     public private(set) var cpuPct: Double?
     public private(set) var footprintBytes: UInt64?
     private var cpuAvgPct: Double?
-    private var topTierCpuPct: Double?
+    private(set) var topTierCpuPct: Double?
     private var cpuTimeNs: UInt64?
     private var topTierTimeNs: UInt64?
     private var threads: UInt32?
     private var neuralBytes: UInt64?
-    private var gpuPct: Double?
-    private var netInPerS: Double?
-    private var netOutPerS: Double?
+    private(set) var gpuPct: Double?
+    private(set) var netInPerS: Double?
+    private(set) var netOutPerS: Double?
     private var diskRead: UInt64?
     private var diskWritten: UInt64?
-    private var diskReadPerS: Double?
-    private var diskWrittenPerS: Double?
+    private(set) var diskReadPerS: Double?
+    private(set) var diskWrittenPerS: Double?
     private var wakeups: UInt64?
     private var wakeupsPerS: Double?
     private var energyNj: UInt64?
-    private var powerW: Double?
+    private(set) var powerW: Double?
 
     public init() {}
 

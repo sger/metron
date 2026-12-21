@@ -32,6 +32,12 @@ public enum ProcessFormat {
         }
     }
 
+    /// A figure that is zero as shown, or missing: the grid greys it out, so
+    /// the others stand out.
+    public static func isNothing(_ text: String) -> Bool {
+        ["0", "0.0", "0 mW", "0 B", "0:00.00", missing].contains(text)
+    }
+
     /// Hover text with detail the cell leaves out, if any.
     public static func tooltip(_ column: ProcessColumn, _ r: ProcessRow) -> String? {
         switch column {

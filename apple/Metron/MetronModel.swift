@@ -22,12 +22,26 @@ final class MetronModel {
             rearrange()
         }
     }
+    /// Shade the grid's cells by how much a process uses (View menu, saved
+    /// across launches).
+    var shadesCells: Bool {
+        didSet {
+            guard shadesCells != oldValue else { return }
+            UserDefaults.standard.set(shadesCells, forKey: "shadesCells")
+            rearrange()
+        }
+    }
     @ObservationIgnored private var linger = RowLinger()
     /// Pids the grid tints as new.
     var freshPids: Set<Int32> { highlightChanges ? linger.fresh : [] }
 
     /// The process grid's rows for the current snapshot and query.
     private(set) var arrangement = ProcessArrangement()
+    /// The figures above the grid's columns.
+    var columnTotals: [ProcessColumn: ColumnTotal] {
+        guard let snapshot else { return [:] }
+        return MetronKit.columnTotals(snapshot, listed: arrangement.matchedCount, matched: arrangement.matched)
+    }
     /// Bumped on every re-arrange, so the grid skips redundant updates.
     private(set) var arrangementVersion = 0
     /// When the rows were last put in order.
@@ -187,6 +201,7 @@ final class MetronModel {
         query = QueryDefaults.load()
         hiddenTiles = Set((UserDefaults.standard.stringArray(forKey: "hiddenTiles") ?? []).compactMap(TileKind.init))
         highlightChanges = UserDefaults.standard.object(forKey: "highlightChanges") as? Bool ?? true
+        shadesCells = UserDefaults.standard.object(forKey: "shadesCells") as? Bool ?? true
         alertRules = AlertDefaults.load()
         if alertRules.contains(where: { $0.enabled && $0.notify }) { Notifier.shared.requestPermission() }
     }
