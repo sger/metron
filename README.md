@@ -23,6 +23,7 @@ The macOS app adds:
 - **An event log:** process starts and exits, CPU spikes (≥ 80 % after a quiet minute), alerts, thermal state changes and switches of the frontmost app. When a build starts dozens of processes a second, they are summarised in one line.
 - **Insights** (⇧⌘I): CPU time, peak CPU, spikes, starts and exits per process name since launch.
 - **Timeline** (⇧⌘T): what happened while you weren't looking. It shows the last hour, 24 hours or 7 days of [background recording](#recording-in-the-background); click a moment for its processes, drag across a stretch for totals per process name.
+- **Menu bar** (Settings › General, off by default): the CPU load at a glance, orange after a spike and red after an alert. With only the menu-bar item, Metron samples every 2 seconds and uses about 1% of one core, against about 15% with its window open.
 - **Alerts** (Settings): "processes named `cargo*` above 300 % for 10 s" logs an event, marks the graph and can post a notification. Alerts only watch.
 - **Pinning:** pin a process name (right-click a row) to keep it at the top of the grid and draw it on the graph.
 - **Recording:** the Record button writes the same CSV files as `metron record --procs` to `~/Documents/Metron`.
@@ -127,7 +128,7 @@ metron agent uninstall   # stop; add --delete-history to delete the history too
 - **Files:** `samples-<date>T<hour>.ndjson` and `minutes-<date>.ndjson`, in UTC, one JSON object per line.
 - **After an update,** macOS may not let the new copy run until you approve the app. The recorder doesn't restart itself, so open Metron once and check Settings › Recording.
 
-Alerts you set up in the app are recorded too, but notifications need the app to be open.
+Alerts you set up in the app are recorded too, but notifications need the app to be running: open, or in the menu bar.
 
 ### Without root
 
@@ -189,7 +190,11 @@ The tests use [swift-snapshot-testing](https://github.com/pointfreeco/swift-snap
 
 1. Bump `version` in `Cargo.toml` and `MARKETING_VERSION` in `apple/project.yml` (the packaging script refuses mismatches), and add a `CHANGELOG.md` entry.
 2. `scripts/package-app.sh` builds the Release app and signs it ad hoc with the hardened runtime. It writes `dist/Metron-<version>.dmg`, its `.sha256` and `dist/release-notes.md`. Releases aren't notarized.
-3. Publish: tag `v<version>` and attach the DMG and checksum to a GitHub release, with `release-notes.md` as its notes. The crates aren't published to crates.io.
+3. Check by hand what the tests can't, in the app from the DMG:
+   - Timeline: click a moment, step with ← and →, drag across a stretch and zoom into it.
+   - Menu bar: turn the item on in Settings › General and close every window. The Dock icon goes, the item stays. Click it and choose Open Metron: the window and the Dock icon come back.
+   - Turn the item off and close the window: Metron quits.
+4. Publish: tag `v<version>` and attach the DMG and checksum to a GitHub release, with `release-notes.md` as its notes. The crates aren't published to crates.io.
 
 `swift scripts/make-icon.swift` redraws the app icon into `apple/Metron/Assets.xcassets`.
 

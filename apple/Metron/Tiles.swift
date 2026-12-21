@@ -7,8 +7,19 @@ struct TilesRow: View {
     let snapshot: Snapshot
     let history: SystemHistory
 
+    private static let spacing: CGFloat = 8
+
+    /// How wide the row is: every tile has a fixed width.
+    static func width(for snapshot: Snapshot) -> CGFloat {
+        let clusters = snapshot.tiers.flatMap { snapshot.clusters(inTier: $0) }
+            .map { ClusterTile.width(cores: snapshot.cores(inCluster: $0).count) }
+        let tiles = (clusters + [GpuTile.width, MemoryTile.width, PowerTile.width])
+            .map { $0 + 2 * TileBackground.padding }
+        return tiles.reduce(0, +) + CGFloat(tiles.count - 1) * spacing
+    }
+
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Self.spacing) {
             ForEach(snapshot.tiers, id: \.index) { tier in
                 let clusters = snapshot.clusters(inTier: tier)
                 ForEach(clusters, id: \.clusterId) { cluster in
@@ -65,10 +76,13 @@ private struct ClusterTile: View {
     private static let barWidth: CGFloat = 16
     private static let gap: CGFloat = 4
 
+    static func width(cores: Int) -> CGFloat {
+        max(CGFloat(cores) * barWidth + CGFloat(max(cores - 1, 0)) * gap, 96)
+    }
+
     var body: some View {
         let cores = snapshot.cores(inCluster: cluster)
         let color = TierStyle.color(tier.index)
-        let barsWidth = CGFloat(cores.count) * Self.barWidth + CGFloat(max(cores.count - 1, 0)) * Self.gap
         VStack(alignment: .leading, spacing: 6) {
             TileHeader(
                 color: color,
@@ -85,7 +99,7 @@ private struct ClusterTile: View {
             }
             .frame(maxHeight: .infinity)
         }
-        .frame(width: max(barsWidth, 96), alignment: .leading)
+        .frame(width: Self.width(cores: cores.count), alignment: .leading)
         .tile()
         .help("\(tier.name), cluster \(cluster.clusterId): load \(Format.percent(cluster.loadPct))"
             + (cluster.activePct.map { ", active \(Format.percent($0))" } ?? "")
@@ -131,6 +145,7 @@ private struct CoreBar: View {
 
 /// GPU active residency as one bar, with its clock, power and temperature.
 private struct GpuTile: View {
+    static let width: CGFloat = 72
     let snapshot: Snapshot
 
     var body: some View {
@@ -161,7 +176,7 @@ private struct GpuTile: View {
                 Spacer()
             }
         }
-        .frame(width: 72, alignment: .leading)
+        .frame(width: Self.width, alignment: .leading)
         .tile()
         .help(gpu.map { g in
             var text = "GPU active \(Format.percent(g.activePct)) · \(Format.mhz(g.freqMhz))"
@@ -174,6 +189,7 @@ private struct GpuTile: View {
 
 /// RAM and swap use as two bars, with memory pressure as the headline.
 private struct MemoryTile: View {
+    static let width: CGFloat = 84
     let memory: MemoryInfo?
 
     var body: some View {
@@ -193,7 +209,7 @@ private struct MemoryTile: View {
                 Spacer()
             }
         }
-        .frame(width: 84, alignment: .leading)
+        .frame(width: Self.width, alignment: .leading)
         .tile()
         .help(memory.map {
             "RAM \(Format.gigabytes($0.ramUsed)) of \(Format.gigabytes($0.ramTotal)) · "
@@ -242,6 +258,7 @@ private struct LevelBar: View {
 
 /// Chip power: the headline, a five-minute sparkline and the breakdown.
 private struct PowerTile: View {
+    static let width: CGFloat = 124
     let snapshot: Snapshot
     let history: SystemHistory
 
@@ -276,7 +293,7 @@ private struct PowerTile: View {
                 Spacer()
             }
         }
-        .frame(width: 124, alignment: .leading)
+        .frame(width: Self.width, alignment: .leading)
         .tile()
         .help(power.map { p in
             var text = "Chip \(Format.watts(p.chipW))"

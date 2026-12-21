@@ -3,22 +3,25 @@ import SwiftUI
 
 @main
 struct MetronApp: App {
+    @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var model = MetronModel()
     @State private var recorder = BackgroundRecorder()
     @State private var timeline = TimelineModel()
+    @AppStorage(MenuBarItem.key) private var showsMenuBarItem = false
 
     var body: some Scene {
         Window("Metron", id: "main") {
             ContentView(model: model)
                 .frame(minWidth: 900, minHeight: 640)
-                // Runs the sampling loop; cancelled when the window closes.
-                .task { await model.run() }
+                .samples(model, for: .main)
                 .task {
                     await recorder.refresh()
                     if recorder.problem != nil { model.reportStoppedRecorder() }
                 }
         }
         .windowResizability(.contentMinSize)
+        // Wide enough for the graph and every tile.
+        .defaultSize(width: 1280, height: 800)
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") {
@@ -33,6 +36,7 @@ struct MetronApp: App {
         Window("Insights", id: "insights") {
             InsightsView(model: model)
                 .frame(minWidth: 560, minHeight: 300)
+                .samples(model, for: .insights)
         }
         .defaultSize(width: 760, height: 460)
         // Window › Insights.
@@ -41,6 +45,7 @@ struct MetronApp: App {
         Window("Timeline", id: "timeline") {
             TimelineScreen(model: timeline)
                 .frame(minWidth: 760, minHeight: 480)
+                .onAppear { AppDelegate.showInDock() }
         }
         .defaultSize(width: 1040, height: 680)
         // Window › Timeline.
@@ -48,7 +53,31 @@ struct MetronApp: App {
 
         Settings {
             SettingsView(model: model, recorder: recorder)
+                .onAppear { AppDelegate.showInDock() }
+        }
+
+        MenuBarExtra(isInserted: $showsMenuBarItem) {
+            MenuBarPanel(model: model, recorder: recorder)
+        } label: {
+            MenuBarLabel(model: model)
+        }
+        .menuBarExtraStyle(.window)
+        .onChange(of: showsMenuBarItem, initial: true) { _, isOn in
+            model.menuBar = isOn
+            // Dragged out of the menu bar while no window was open: nothing
+            // would be left to click.
+            if !isOn, NSApp.activationPolicy() == .accessory, !AppDelegate.hasWindows { NSApp.terminate(nil) }
         }
     }
 }
 
+extension View {
+    /// Keeps the figures coming while this window is open.
+    fileprivate func samples(_ model: MetronModel, for window: MetronModel.LiveWindow) -> some View {
+        onAppear {
+            AppDelegate.showInDock()
+            model.opened(window)
+        }
+        .onDisappear { model.closed(window) }
+    }
+}

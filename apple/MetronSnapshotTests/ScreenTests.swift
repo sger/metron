@@ -18,6 +18,16 @@ import Testing
         expectPicture(ContentView(model: Fixture.model()), "window", look, width: 1280, height: 720)
     }
 
+    /// At its smallest the window must not cut anything off at its left.
+    @Test func windowAtMinimumSize() {
+        expectPicture(ContentView(model: Fixture.model()), "window-minimum", .light, width: 900, height: 640)
+    }
+
+    /// The room that is left next to an open inspector.
+    @Test func windowNextToInspector() {
+        expectPicture(ContentView(model: Fixture.model()), "window-beside-inspector", .light, width: 620, height: 640)
+    }
+
     // MARK: Tiles
 
     private func tiles(_ power: Fixture.Power = .measured) -> some View {
@@ -137,6 +147,39 @@ import Testing
     @Test func insightsEmpty() {
         let model = MetronModel(thermal: .nominal)
         expectPicture(InsightsView(model: model), "insights-empty", .light, width: 760, height: 300)
+    }
+
+    // MARK: Menu bar
+
+    private let recorderOn = AgentStatus(state: .recording, installed: true, programExists: true, history: "/history")
+
+    @Test(arguments: Look.allCases) func menuBarPanel(_ look: Look) {
+        func ago(_ minutes: Double) -> Date { Fixture.now.addingTimeInterval(-60 * minutes) }
+        let recent = [
+            MetronEvent(time: ago(1), kind: .spike, name: "syncd", detail: "140% CPU"),
+            MetronEvent(time: ago(12), kind: .alert, name: "compiler", detail: "≥ 400% CPU for 30 s"),
+            MetronEvent(time: ago(47), kind: .spike, name: "Orbit Helper (Renderer) with a long name", detail: "95% CPU"),
+        ]
+        let panel = MenuBarPanelContent(snapshot: Fixture.snapshot(), recent: recent, recorder: recorderOn)
+        expectPicture(panel, "menu-bar-panel", look, width: 290, height: 276)
+    }
+
+    @Test func menuBarPanelQuiet() {
+        let panel = MenuBarPanelContent(snapshot: Fixture.snapshot(power: .unavailable), recent: [], recorder: nil)
+        expectPicture(panel, "menu-bar-panel-quiet", .light, width: 290, height: 196)
+    }
+
+    @Test(arguments: Look.allCases) func menuBarIcons(_ look: Look) {
+        let icons = HStack(spacing: 16) {
+            ForEach([nil, .spike, .alert] as [MenuBarActivity.Attention?], id: \.self) {
+                Image(nsImage: MenuBarLabel.icon($0))
+            }
+        }
+        expectPicture(icons, "menu-bar-icons", look, width: 110, height: 30)
+    }
+
+    @Test func settingsGeneral() {
+        expectPicture(GeneralSettings(), "settings-general", .light, width: 620, height: 360)
     }
 
     // MARK: Timeline

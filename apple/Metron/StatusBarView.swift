@@ -18,53 +18,11 @@ struct StatusBarView: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            if let s = snapshot {
-                item("CPU", String(format: "%.0f%%", s.cpuTotalPct))
-                if showTiers {
-                    ForEach(s.tiers, id: \.index) { tier in
-                        item(tier.name, Format.percent(tier.loadPct))
-                            .help("Load of the \(tier.coreCount) \(tier.name) cores")
-                    }
-                }
-                if let load = s.loadAvg {
-                    item("Load", ProcessFormat.loadAverage(load))
-                        .help("Load average over 1, 5 and 15 minutes: runnable threads, "
-                            + "averaged (\(s.cores.count) cores)")
-                }
-                if let power = s.power {
-                    item("Chip", String(format: "%.1f W", power.chipW))
-                } else {
-                    Label("Power unavailable", systemImage: "bolt.slash")
-                        .help(s.powerUnavailableReason ?? "")
-                }
-                if let temp = s.temps?.cpuC {
-                    item("CPU temp", String(format: "%.0f °C", temp))
-                }
-                if let m = s.memory {
-                    item("RAM", String(format: "%.1f / %.1f GB", Double(m.ramUsed) / 1_073_741_824, Double(m.ramTotal) / 1_073_741_824))
-                        .help("Memory in use of the installed total; swap \(Format.gigabytes(m.swapUsed))")
-                    if let pressure = m.pressurePct {
-                        item("Pressure", "\(pressure)%")
-                            .help("Memory pressure, as Activity Monitor reports it")
-                    }
-                }
-                item("Processes", "\(s.processCount)")
-                if let shown, shown != s.processCount {
-                    item("Shown", "\(shown)")
-                }
-                item("Threads", "\(s.threadCount)")
-                if let boot = s.bootTimeMs {
-                    item("Uptime", ProcessFormat.uptime(ms: s.takenAtMs &- min(boot, s.takenAtMs)))
-                        .help("Since \(Date(timeIntervalSince1970: Double(boot) / 1000).formatted())")
-                }
+            // Scrolls when the window is too narrow for all of it.
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 16) { figures }.fixedSize()
             }
-            HStack(spacing: 4) {
-                Text("Thermal").foregroundStyle(.secondary)
-                Text(thermal.name)
-                    .foregroundStyle(thermal == .serious || thermal == .critical ? .red : .primary)
-            }
-            .help("macOS thermal state (ProcessInfo.thermalState)")
-            Spacer()
+            .fixedSize(horizontal: false, vertical: true)
             if let own, let cpu = own.cpuAvgPct {
                 item(
                     "Metron",
@@ -91,6 +49,55 @@ struct StatusBarView: View {
         .padding(.horizontal)
         .padding(.vertical, 6)
         .background(.bar)
+    }
+
+    @ViewBuilder private var figures: some View {
+        if let s = snapshot {
+            item("CPU", String(format: "%.0f%%", s.cpuTotalPct))
+            if showTiers {
+                ForEach(s.tiers, id: \.index) { tier in
+                    item(tier.name, Format.percent(tier.loadPct))
+                        .help("Load of the \(tier.coreCount) \(tier.name) cores")
+                }
+            }
+            if let load = s.loadAvg {
+                item("Load", ProcessFormat.loadAverage(load))
+                    .help("Load average over 1, 5 and 15 minutes: runnable threads, "
+                        + "averaged (\(s.cores.count) cores)")
+            }
+            if let power = s.power {
+                item("Chip", String(format: "%.1f W", power.chipW))
+            } else {
+                Label("Power unavailable", systemImage: "bolt.slash")
+                    .help(s.powerUnavailableReason ?? "")
+            }
+            if let temp = s.temps?.cpuC {
+                item("CPU temp", String(format: "%.0f °C", temp))
+            }
+            if let m = s.memory {
+                item("RAM", String(format: "%.1f / %.1f GB", Double(m.ramUsed) / 1_073_741_824, Double(m.ramTotal) / 1_073_741_824))
+                    .help("Memory in use of the installed total; swap \(Format.gigabytes(m.swapUsed))")
+                if let pressure = m.pressurePct {
+                    item("Pressure", "\(pressure)%")
+                        .help("Memory pressure, as Activity Monitor reports it")
+                }
+            }
+            item("Processes", "\(s.processCount)")
+            if let shown, shown != s.processCount {
+                item("Shown", "\(shown)")
+            }
+            item("Threads", "\(s.threadCount)")
+            if let boot = s.bootTimeMs {
+                item("Uptime", ProcessFormat.uptime(ms: s.takenAtMs &- min(boot, s.takenAtMs)))
+                    .help("Since \(Date(timeIntervalSince1970: Double(boot) / 1000).formatted())")
+            }
+        }
+        HStack(spacing: 4) {
+            Text("Thermal").foregroundStyle(.secondary)
+            Text(thermal.name)
+                .foregroundStyle(thermal == .serious || thermal == .critical ? .red : .primary)
+        }
+        .help("macOS thermal state (ProcessInfo.thermalState)")
     }
 
     private func item(_ label: String, _ value: String) -> some View {

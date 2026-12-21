@@ -55,9 +55,11 @@ enum TierStyle {
 
 /// The rounded container every tile in the top band uses.
 struct TileBackground: ViewModifier {
+    static let padding: CGFloat = 8
+
     func body(content: Content) -> some View {
         content
-            .padding(8)
+            .padding(Self.padding)
             .frame(maxHeight: .infinity, alignment: .top)
             .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 8))
     }

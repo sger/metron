@@ -47,10 +47,14 @@ extension Date {
 /// Where the background recorder writes. `-history <folder>` on the command
 /// line shows another one, for tests and made-up histories.
 enum HistoryFolder {
+    private static var argument: String? {
+        UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["history"] as? String
+    }
+
+    static var isElsewhere: Bool { argument != nil }
+
     static var url: URL {
-        if let path = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["history"] as? String {
-            return URL(filePath: path, directoryHint: .isDirectory)
-        }
+        if let argument { return URL(filePath: argument, directoryHint: .isDirectory) }
         return .applicationSupportDirectory.appending(path: "Metron/history", directoryHint: .isDirectory)
     }
 }

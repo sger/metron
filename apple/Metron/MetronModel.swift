@@ -5,9 +5,9 @@ import Observation
 import os
 import UserNotifications
 
-/// UI state. The view layer only reads it; `run()` pulls one snapshot per
-/// second from the sampler actor (pull, not push: nothing calls back across
-/// the FFI).
+/// UI state. The view layer only reads it; `run()` pulls snapshots from the
+/// sampler actor (pull, not push: nothing calls back across the FFI), once a
+/// second for a window and every two for the menu-bar item alone.
 @MainActor @Observable
 final class MetronModel {
     private(set) var snapshot: Snapshot?
@@ -101,8 +101,33 @@ final class MetronModel {
         }
     }
 
+    // MARK: Menu bar
+
+    /// The menu-bar item is on.
+    @ObservationIgnored var menuBar = false {
+        didSet { if menuBar != oldValue { updateSampling() } }
+    }
+    /// The last spikes and alerts, for its panel.
+    private(set) var activity = MenuBarActivity()
+    /// What its icon's colour says.
+    private(set) var attention: MenuBarActivity.Attention?
+    /// Total CPU as it shows it. Set only when the number changes, so most
+    /// ticks leave the menu bar alone.
+    private(set) var menuBarCpu: Int?
+
+    // MARK: Who is looking
+
+    /// Windows that show live figures.
+    enum LiveWindow { case main, insights }
+    @ObservationIgnored private var liveWindows: Set<LiveWindow> = []
+    @ObservationIgnored private var sampling: Task<Void, Never>?
+
     @ObservationIgnored private var sampler: SamplerActor?
     @ObservationIgnored private var recordingFiles: [URL] = []
+
+    private var pace: SamplingPace? {
+        SamplingPace(liveWindows: !liveWindows.isEmpty, menuBar: menuBar, recording: isRecording)
+    }
 
     private static let eventLogger = Logger(subsystem: Perf.subsystem, category: "events")
 
@@ -138,7 +163,41 @@ final class MetronModel {
         if !insightsResetPending { self.insights = insights }
     }
 
-    func run() async {
+    func opened(_ window: LiveWindow) {
+        if liveWindows.isEmpty {
+            // Without a window the grid and the per-process histories stood
+            // still. Start them again instead of showing the time between
+            // as a burst of new and exited processes.
+            linger = RowLinger()
+            processHistory = ProcessHistory()
+            rearrange()
+        }
+        liveWindows.insert(window)
+        updateSampling()
+    }
+
+    func closed(_ window: LiveWindow) {
+        liveWindows.remove(window)
+        updateSampling()
+    }
+
+    /// Starts sampling when someone is looking and stops it when nobody is.
+    private func updateSampling() {
+        if pace == nil {
+            sampling?.cancel()
+            sampling = nil
+            sampler = nil
+        } else if sampling == nil {
+            sampling = Task {
+                await run()
+                // It couldn't start, or nobody is looking any more. The next
+                // window starts it again.
+                if !Task.isCancelled { (sampling, self.sampler) = (nil, nil) }
+            }
+        }
+    }
+
+    private func run() async {
         let sampler: SamplerActor
         do {
             // Creating the sampler reads the topology and starts IOReport
@@ -148,31 +207,38 @@ final class MetronModel {
             self.error = String(describing: error)
             return
         }
+        if Task.isCancelled { return }
         self.sampler = sampler
         AlertDefaults.share(alertRules)
         apply(topology: await sampler.topology())
         let frontmost = Task { await watchFrontmostApp() }
         defer { frontmost.cancel() }
 
-        // Tick on a fixed 1 s grid so the interval doesn't drift by the time
-        // each sample takes.
+        // Tick on a fixed grid so the interval doesn't drift by the time each
+        // sample takes.
         let clock = ContinuousClock()
         var next = clock.now
-        while !Task.isCancelled {
-            next += .seconds(1)
+        while !Task.isCancelled, let pace {
+            next += .seconds(pace.seconds)
             do {
                 try await Task.sleep(until: next, clock: clock)
             } catch {
                 return // cancelled
             }
             do {
+                let isLive = !liveWindows.isEmpty
                 let request = SamplerActor.Request(
-                    inspecting: selectedPid, alertRules: alertRules,
+                    inspecting: isLive ? selectedPid : nil, alertRules: alertRules,
                     resetInsights: insightsResetPending, insights: insightsOpen
                 )
                 insightsResetPending = false
                 let tick = try await sampler.tick(request)
-                apply(tick, inspecting: request.inspecting, thermal: ProcessInfo.processInfo.thermalState)
+                // Stopped meanwhile; a new loop may already be running.
+                if Task.isCancelled { return }
+                apply(
+                    tick, inspecting: request.inspecting, thermal: ProcessInfo.processInfo.thermalState,
+                    live: !liveWindows.isEmpty
+                )
             } catch {
                 self.error = String(describing: error)
             }
@@ -189,8 +255,11 @@ final class MetronModel {
     /// Everything one tick changes. `run()` calls it with live samples and
     /// the snapshot tests with made-up ones, so it reads no clock and no
     /// system state itself. `inspecting` is the process that
-    /// `tick.qosTimes` belongs to.
-    func apply(_ tick: SamplerActor.Tick, inspecting: Int32?, thermal: ProcessInfo.ThermalState) {
+    /// `tick.qosTimes` belongs to. Without a window (`live` false) only the
+    /// figures, events and alerts are kept: no grid, no process histories.
+    func apply(
+        _ tick: SamplerActor.Tick, inspecting: Int32?, thermal: ProcessInfo.ThermalState, live: Bool = true
+    ) {
         let snapshot = tick.snapshot
         PerfStats.shared.record("tick", tick.duration)
         if self.snapshot == nil {
@@ -202,13 +271,19 @@ final class MetronModel {
             )
         }
         self.snapshot = snapshot
+        if error != nil { error = nil }
+        let cpu = Int(snapshot.cpuTotalPct.rounded())
+        if cpu != menuBarCpu { menuBarCpu = cpu }
+        guard live else {
+            record(tick, thermal: thermal, live: false)
+            return
+        }
         linger.ingest(snapshot)
-        error = nil
         // An exited process keeps its last split, like its last row.
         if inspecting == selectedPid, !tick.qosTimes.isEmpty { inspectedQos = tick.qosTimes }
         rearrange()
         let (_, historyDuration) = Perf.timed("history") {
-            record(tick, thermal: thermal)
+            record(tick, thermal: thermal, live: true)
         }
         PerfStats.shared.record("history", historyDuration)
         PerfStats.shared.tickDone(
@@ -218,10 +293,10 @@ final class MetronModel {
     }
 
     /// Histories, events, thermal state, recording and the inspected row.
-    private func record(_ tick: SamplerActor.Tick, thermal: ProcessInfo.ThermalState) {
+    private func record(_ tick: SamplerActor.Tick, thermal: ProcessInfo.ThermalState, live: Bool) {
         let (snapshot, recording) = (tick.snapshot, tick.recording)
         systemHistory.append(snapshot, pinned: query.pinned)
-        processHistory.append(snapshot)
+        if live { processHistory.append(snapshot) }
 
         var events = tick.events
         if thermal != thermalState {
@@ -245,7 +320,19 @@ final class MetronModel {
         }
         if let insights = tick.insights { show(insights) }
         log(events)
-        updateInspected()
+        if activity.note(events) || attention != nil { updateAttention(at: snapshot.date) }
+        if live { updateInspected() }
+    }
+
+    /// The panel opened or closed: whatever happened has been seen.
+    func markActivitySeen() {
+        activity.markSeen()
+        if attention != nil { attention = nil }
+    }
+
+    private func updateAttention(at now: Date) {
+        let attention = activity.attention(at: now)
+        if attention != self.attention { self.attention = attention }
     }
 
     /// The background recorder is installed but needs the user's help.
@@ -384,6 +471,7 @@ final class MetronModel {
             NSWorkspace.shared.activateFileViewerSelecting(recordingFiles)
         }
         recordingFiles = []
+        updateSampling()
     }
 
     private func endRecordingSpan() {
@@ -429,6 +517,7 @@ private enum AlertDefaults {
     /// Copies the rules to where the background recorder looks for them. It
     /// reads the file again whenever it changes.
     static func share(_ rules: [AlertRule]) {
+        if HistoryFolder.isElsewhere { return } // a trial run, not the user's recorder
         let file = URL.applicationSupportDirectory.appending(path: "Metron/alert-rules.json")
         let files = FileManager.default
         guard !rules.isEmpty || files.fileExists(atPath: file.path) else { return }

@@ -97,7 +97,6 @@ private struct TimelineBar: View {
             Text(model.range.label(now: model.now))
                 .monospacedDigit()
                 .lineLimit(1)
-                .accessibilityIdentifier("timeline-range")
             Button("Later", systemImage: "chevron.right") { run { await model.move(1) } }
                 .labelStyle(.iconOnly)
                 .disabled(!model.canMoveLater)
@@ -156,7 +155,7 @@ private struct TimelineError: View {
 
 private struct NothingRecorded: View {
     @Environment(\.openSettings) private var openSettings
-    @AppStorage(SettingsTab.key) private var tab = SettingsTab.alerts
+    @AppStorage(SettingsTab.key) private var tab = SettingsTab.general
 
     var body: some View {
         ContentUnavailableView {
@@ -241,7 +240,6 @@ private struct LoadChart<Overlay: View>: View {
         .modifier(TimelineAxes(data: data, unit: "%", values: [50, 100], showsTimes: data.power.isEmpty))
         .chartOverlay { overlay($0) }
         .accessibilityLabel("Recorded CPU, tier load and memory pressure")
-        .accessibilityIdentifier("timeline-graph")
     }
 }
 

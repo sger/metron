@@ -4,16 +4,19 @@ import SwiftUI
 enum SettingsTab: String {
     /// Saved, so that a button elsewhere can choose the tab to open.
     static let key = "settingsTab"
-    case alerts, recording
+    case general, alerts, recording
 }
 
 struct SettingsView: View {
     @Bindable var model: MetronModel
     let recorder: BackgroundRecorder
-    @AppStorage(SettingsTab.key) private var tab = SettingsTab.alerts
+    @AppStorage(SettingsTab.key) private var tab = SettingsTab.general
 
     var body: some View {
         TabView(selection: $tab) {
+            GeneralSettings()
+                .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(SettingsTab.general)
             AlertsSettings(rules: $model.alertRules)
                 .tabItem { Label("Alerts", systemImage: "bell") }
                 .tag(SettingsTab.alerts)
@@ -22,6 +25,20 @@ struct SettingsView: View {
                 .tag(SettingsTab.recording)
         }
         .frame(width: 620, height: 360)
+    }
+}
+
+struct GeneralSettings: View {
+    @AppStorage(MenuBarItem.key) private var showsMenuBarItem = false
+
+    var body: some View {
+        Form {
+            Toggle(isOn: $showsMenuBarItem) {
+                Text("Show Metron in the menu bar")
+                Text("Shows the CPU load, and turns orange after a spike and red after an alert. Metron then keeps running when you close its windows, without a Dock icon, and alert notifications still arrive.")
+            }
+        }
+        .formStyle(.grouped)
     }
 }
 

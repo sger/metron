@@ -156,22 +156,32 @@ private struct RecordButton: View {
 }
 
 /// The history graph and, to its right, the cluster, memory and power tiles.
+/// When there isn't room for both, the tiles scroll sideways: the band must
+/// never be wider than the window, or everything in it is cut off.
 private struct OverviewSection: View {
     let model: MetronModel
+
+    private static let gap: CGFloat = 10
+    /// The least room the graph gets while the tiles still fit.
+    private static let graphWidth: CGFloat = 360
 
     var body: some View {
         Group {
             if let snapshot = model.snapshot {
-                HStack(spacing: 10) {
-                    HistoryGraph(
-                        history: model.systemHistory,
-                        pinned: model.query.pinned,
-                        events: model.eventLog,
-                        recordings: model.recordingSpans
-                    )
-                        .frame(minWidth: 360)
-                    TilesRow(snapshot: snapshot, history: model.systemHistory)
+                GeometryReader { geo in
+                    let tiles = TilesRow(snapshot: snapshot, history: model.systemHistory)
                         .fixedSize(horizontal: true, vertical: false)
+                    let fits = geo.size.width - Self.gap - TilesRow.width(for: snapshot) >= Self.graphWidth
+                    HStack(spacing: Self.gap) {
+                        HistoryGraph(
+                            history: model.systemHistory,
+                            pinned: model.query.pinned,
+                            events: model.eventLog,
+                            recordings: model.recordingSpans
+                        )
+                        .frame(width: fits ? nil : min(Self.graphWidth, geo.size.width / 2))
+                        if fits { tiles } else { ScrollView(.horizontal) { tiles } }
+                    }
                 }
             } else if let error = model.error {
                 ContentUnavailableView(

@@ -49,6 +49,17 @@ import Testing
         #expect(h.points.first?.time == Date(timeIntervalSince1970: 10))
     }
 
+    /// At a tick every two seconds, as with only the menu-bar item.
+    @Test func systemHistoryHoldsFiveMinutesOfSlowTicks() {
+        var h = SystemHistory()
+        for s in 0..<UInt64(400) { h.append(snapshot(second: s * 2, []), pinned: []) }
+        #expect(h.points.count == 151)
+        #expect(h.points.first?.time == Date(timeIntervalSince1970: 498))
+        // After a pause nothing old is left.
+        h.append(snapshot(second: 5000, []), pinned: [])
+        #expect(h.points.count == 1)
+    }
+
     @Test func processHistoryPrunesExitsAndResetsReusedPids() {
         var h = ProcessHistory()
         let a = row(7, "a", cpu: 10, start: 100)

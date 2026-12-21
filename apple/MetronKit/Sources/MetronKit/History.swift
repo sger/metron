@@ -73,11 +73,14 @@ public struct SystemPoint: Sendable, Equatable {
     public var pinnedCpuPct: [String: Double]
 }
 
-/// The last five minutes of system figures (one point per tick).
+/// The last five minutes of system figures, one point per tick. Ticks come
+/// every second, or every two while only the menu-bar item is there.
 public struct SystemHistory: Sendable {
+    /// Seconds, and points at one a second.
     public static let capacity = 300
 
-    public private(set) var points = RingBuffer<SystemPoint>(capacity: SystemHistory.capacity)
+    /// Oldest first.
+    public private(set) var points: [SystemPoint] = []
     /// Tier names from the newest snapshot, indexed like `tierLoadPct`.
     public private(set) var tierNames: [String] = []
 
@@ -100,6 +103,9 @@ public struct SystemHistory: Sendable {
             chipW: s.power?.chipW,
             pinnedCpuPct: pinnedCpu
         ))
+        let start = s.date.addingTimeInterval(-Double(Self.capacity))
+        let old = max(points.prefix { $0.time < start }.count, points.count - Self.capacity)
+        if old > 0 { points.removeFirst(old) }
     }
 }
 

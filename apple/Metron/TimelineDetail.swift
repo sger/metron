@@ -30,7 +30,6 @@ struct TimelineDetail: View {
                 Text(TimelineRange.label(shown, seconds: model.moment?.isMinute != true, now: model.now))
                     .fontWeight(.semibold)
                     .monospacedDigit()
-                    .accessibilityIdentifier("timeline-moment")
                 if model.moment?.isMinute == true {
                     Text("average of this minute; the 2-second records are already deleted")
                         .foregroundStyle(.secondary)
@@ -39,7 +38,6 @@ struct TimelineDetail: View {
                 clear
             case let .range(part):
                 Text(TimelineRange.label(part.lowerBound, part.upperBound, now: model.now)).fontWeight(.semibold)
-                    .accessibilityIdentifier("timeline-selection")
                 note
                 Spacer()
                 Button("Zoom to Selection") { Task { await model.zoomToSelection() } }
