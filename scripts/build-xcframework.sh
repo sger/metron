@@ -53,7 +53,8 @@ echo "==> cargo build -p metron-ffi ($PROFILE, $TARGET)"
 cargo build "${CARGO_FLAGS[@]}" -p metron-ffi --lib --target "$TARGET"
 
 STAMP="$KIT/.ffi-stamp"
-if [[ -d "$XCFRAMEWORK" && -f "$GENERATED/metron_ffi.swift" && -f "$STAMP" && ! "$LIB" -nt "$STAMP" ]]; then
+if [[ -d "$XCFRAMEWORK" && -f "$GENERATED/metron_ffi.swift" && -f "$STAMP" && ! "$LIB" -nt "$STAMP" \
+    && ! "$ROOT/scripts/patch-bindings.py" -nt "$STAMP" ]]; then
     echo "==> MetronFFI.xcframework is up to date"
     exit 0
 fi
@@ -64,6 +65,8 @@ trap 'rm -rf "$TMP"' EXIT
 echo "==> uniffi-bindgen generate (swift)"
 cargo run -q "${CARGO_FLAGS[@]}" -p metron-ffi --features bindgen --bin uniffi-bindgen -- \
     generate --library "$LIB" --language swift --out-dir "$TMP/out"
+
+python3 "$ROOT/scripts/patch-bindings.py" "$TMP/out/metron_ffi.swift"
 
 mkdir -p "$TMP/include"
 cp "$TMP/out/metron_ffiFFI.h" "$TMP/include/"

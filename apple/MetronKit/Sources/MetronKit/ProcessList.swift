@@ -17,7 +17,7 @@ public enum ProcessLayout: String, CaseIterable, Sendable {
 
 /// The process grid's columns, in their default order.
 public enum ProcessColumn: String, CaseIterable, Sendable {
-    case name, pid, user, status, threads, cpu, cpuAvg, topTier, cpuTime, footprint, diskIO, wakeups, energy, qos, nice, demoted
+    case name, pid, user, status, threads, cpu, cpuAvg, history, topTier, cpuTime, footprint, diskIO, wakeups, energy, qos, nice, demoted
 
     public var title: String {
         switch self {
@@ -28,6 +28,7 @@ public enum ProcessColumn: String, CaseIterable, Sendable {
         case .threads: "Threads"
         case .cpu: "CPU %"
         case .cpuAvg: "CPU avg"
+        case .history: "CPU, 60 s"
         case .topTier: "Fast tier"
         case .cpuTime: "CPU time"
         case .footprint: "Memory"
@@ -53,6 +54,8 @@ public enum ProcessColumn: String, CaseIterable, Sendable {
             "Share of one core over the last tick: 200% is two busy cores."
         case .cpuAvg:
             "Share of one core, averaged over the last 60 s."
+        case .history:
+            "CPU % over the last 60 s, each line scaled to its own peak (at least 10%)."
         case .topTier:
             "The part of CPU % that ran on \(topTier ?? "the fastest tier's") cores. "
                 + "The rest ran on the other tier."
@@ -66,6 +69,10 @@ public enum ProcessColumn: String, CaseIterable, Sendable {
         }
     }
 
+    /// The sparkline has no single value to sort by; "CPU avg" covers the
+    /// same 60 s.
+    public var isSortable: Bool { self != .history }
+
     /// Text columns sort A–Z first; numbers sort biggest first.
     public var defaultAscending: Bool {
         switch self {
@@ -76,7 +83,7 @@ public enum ProcessColumn: String, CaseIterable, Sendable {
 
     public var isNumeric: Bool {
         switch self {
-        case .name, .user, .status, .qos, .demoted: false
+        case .name, .user, .status, .history, .qos, .demoted: false
         default: true
         }
     }
@@ -126,6 +133,10 @@ public struct ProcessArrangement: Sendable {
     public var rows: [Int32: ProcessRow] = [:]
     /// Shown rows whose name is pinned.
     public var pinned: Set<Int32> = []
+    /// The rows of processes that have already exited.
+    public var exited: Set<Int32> = []
+    /// Exited rows that match the scope and filter.
+    var exitedCount = 0
 
     public init() {}
 
@@ -136,11 +147,12 @@ public struct ProcessArrangement: Sendable {
         shape.children[pid] ?? []
     }
 
-    /// Rows that match the scope and filter (context ancestors excluded).
+    /// Running processes that match the scope and filter (context ancestors
+    /// excluded).
     public var matchedCount: Int {
         var count = shape.roots.count
         for list in shape.children.values { count += list.count }
-        return count - shape.context.count
+        return count - shape.context.count - exitedCount
     }
 }
 
@@ -159,9 +171,18 @@ public func matches(_ row: ProcessRow, filter: String) -> Bool {
     return needle.allSatisfy(\.isASCIIDigit) && String(row.pid).hasPrefix(needle)
 }
 
-public func arrange(_ rows: [ProcessRow], query: ProcessQuery) -> ProcessArrangement {
+/// Arranges `rows` for the grid. `exited` are last rows of processes that are
+/// gone (see `RowLinger`); they follow the scope, filter and sort like any
+/// other, but a running process with the same pid wins.
+public func arrange(
+    _ rows: [ProcessRow], exited: [ProcessRow] = [], query: ProcessQuery
+) -> ProcessArrangement {
     var result = ProcessArrangement()
     result.rows = Dictionary(rows.map { ($0.pid, $0) }, uniquingKeysWith: { _, last in last })
+    for row in exited where result.rows[row.pid] == nil {
+        result.rows[row.pid] = row
+        result.exited.insert(row.pid)
+    }
 
     if !query.pinned.isEmpty {
         result.pinned = Set(result.rows.values.lazy.filter { query.pinned.contains($0.name) }.map(\.pid))
@@ -171,6 +192,8 @@ public func arrange(_ rows: [ProcessRow], query: ProcessQuery) -> ProcessArrange
         pinned.contains($0.pid)
             || ((query.scope == .all || isActive($0)) && matches($0, filter: query.filter))
     }.map(\.pid)
+
+    result.exitedCount = result.exited.intersection(included).count
 
     let order = SortOrder(rows: result.rows, column: query.sort, ascending: query.ascending)
     /// Pinned pids first, each group in sort order.
@@ -316,6 +339,7 @@ struct SortOrder {
         case .threads: return num(r.threads)
         case .cpu: return num(r.cpuPct)
         case .cpuAvg: return num(r.cpuAvgPct)
+        case .history: return nil
         case .topTier: return num(r.topTierCpuPct)
         case .cpuTime: return num(r.cpuTimeNs)
         case .footprint: return num(r.footprintBytes)

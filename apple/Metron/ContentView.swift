@@ -196,6 +196,8 @@ private struct ProcessSection: View {
             ascending: model.query.ascending,
             selectedPid: model.selectedPid,
             topTier: model.topology?.splitTierName,
+            fresh: model.freshPids,
+            history: { model.processHistory.points(for: ProcessKey($0)) },
             canSplitByTier: model.topology.map { $0.splitTierName != nil } ?? true,
             onSort: { column, ascending in
                 model.query.sort = column
@@ -220,10 +222,14 @@ private struct EventSection: View {
 
 private struct StatusSection: View {
     let model: MetronModel
+    @AppStorage("showGraph") private var showGraph = true
 
     var body: some View {
         StatusBarView(
             snapshot: model.snapshot,
+            // The tiles already show the tiers.
+            showTiers: !showGraph,
+            own: model.arrangement.rows[ProcessInfo.processInfo.processIdentifier],
             shown: model.snapshot == nil ? nil : model.arrangement.matchedCount,
             thermal: model.thermalState,
             recording: model.recording,

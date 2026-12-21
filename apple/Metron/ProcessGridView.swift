@@ -23,6 +23,10 @@ struct ProcessGridView: NSViewRepresentable {
     let selectedPid: Int32?
     /// The fastest tier's name, once known.
     let topTier: String?
+    /// Pids to tint as new.
+    let fresh: Set<Int32>
+    /// A process's CPU over the last 60 s, for the sparkline column.
+    let history: (ProcessRow) -> [ProcessPoint]
     /// False on Macs without exactly two tiers, where the column is hidden.
     let canSplitByTier: Bool
     let onSort: (ProcessColumn, Bool) -> Void
@@ -94,9 +98,11 @@ struct ProcessGridView: NSViewRepresentable {
                 c.minWidth = 36
                 c.maxWidth = column == .name ? 420 : 160
                 c.headerCell.alignment = column.isNumeric ? .right : .left
-                c.sortDescriptorPrototype = NSSortDescriptor(
-                    key: column.rawValue, ascending: column.defaultAscending
-                )
+                if column.isSortable {
+                    c.sortDescriptorPrototype = NSSortDescriptor(
+                        key: column.rawValue, ascending: column.defaultAscending
+                    )
+                }
                 outline.addTableColumn(c)
             }
             outline.outlineTableColumn = outline.tableColumns.first
@@ -136,6 +142,7 @@ struct ProcessGridView: NSViewRepresentable {
             case .energy: 72
             case .qos: 78
             case .topTier: 72
+            case .history: 90
             case .pid, .status, .threads, .cpu, .cpuAvg, .wakeups, .demoted: 64
             case .nice: 44
             }
@@ -327,12 +334,15 @@ struct ProcessGridView: NSViewRepresentable {
             let columns = outline.tableColumns
             for row in rows.lowerBound..<rows.upperBound {
                 guard let item = outline.item(atRow: row) as? PidItem else { continue }
+                (outline.rowView(atRow: row, makeIfNecessary: false) as? ProcessRowView)?.tint = tint(item.pid)
                 for (index, tableColumn) in columns.enumerated() where !tableColumn.isHidden {
-                    guard
-                        let cell = outline.view(atColumn: index, row: row, makeIfNecessary: false) as? ProcessCell,
-                        let column = ProcessColumn(rawValue: tableColumn.identifier.rawValue)
-                    else { continue }
-                    configure(cell, column, item.pid)
+                    let view = outline.view(atColumn: index, row: row, makeIfNecessary: false)
+                    if let cell = view as? SparklineCell {
+                        configure(cell, item.pid)
+                    } else if let cell = view as? ProcessCell,
+                              let column = ProcessColumn(rawValue: tableColumn.identifier.rawValue) {
+                        configure(cell, column, item.pid)
+                    }
                 }
             }
         }
@@ -346,15 +356,26 @@ struct ProcessGridView: NSViewRepresentable {
 
         private func configure(_ cell: ProcessCell, _ column: ProcessColumn, _ pid: Int32) {
             guard let row = arrangement.rows[pid] else { return }
-            let dimmed = row.restricted || arrangement.context.contains(pid)
+            let exited = arrangement.exited.contains(pid)
+            let dimmed = row.restricted || exited || arrangement.context.contains(pid)
             cell.show(
-                ProcessFormat.text(column, row),
+                exited && column == .status ? "Exited" : ProcessFormat.text(column, row),
                 alignment: column.isNumeric ? .right : .left,
                 dimmed: dimmed,
                 tooltip: column == .name ? nameTooltip(row) : ProcessFormat.tooltip(column, row),
                 pinned: column == .name && arrangement.pinned.contains(pid),
                 icon: column == .name ? ProcessIcons.icon(forPath: row.path) : nil
             )
+        }
+
+        private func configure(_ cell: SparklineCell, _ pid: Int32) {
+            cell.show(arrangement.rows[pid].flatMap { parent?.history($0) } ?? [])
+        }
+
+        /// Green for a process that just started, red for one that just exited.
+        private func tint(_ pid: Int32) -> NSColor? {
+            if arrangement.exited.contains(pid) { return .systemRed }
+            return parent?.fresh.contains(pid) == true ? .systemGreen : nil
         }
 
         /// The path, then why the row is restricted, if it is.
@@ -382,6 +403,14 @@ struct ProcessGridView: NSViewRepresentable {
 
         // MARK: Delegate
 
+        func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+            let id = NSUserInterfaceItemIdentifier("row")
+            let view = outlineView.makeView(withIdentifier: id, owner: nil) as? ProcessRowView ?? ProcessRowView()
+            view.identifier = id
+            view.tint = (item as? PidItem).flatMap { tint($0.pid) }
+            return view
+        }
+
         func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
             guard
                 let tableColumn,
@@ -389,6 +418,12 @@ struct ProcessGridView: NSViewRepresentable {
                 let item = item as? PidItem
             else { return nil }
             let id = NSUserInterfaceItemIdentifier("cell." + column.rawValue)
+            if column == .history {
+                let cell = outlineView.makeView(withIdentifier: id, owner: nil) as? SparklineCell
+                    ?? SparklineCell(identifier: id)
+                configure(cell, item.pid)
+                return cell
+            }
             let cell = outlineView.makeView(withIdentifier: id, owner: nil) as? ProcessCell
                 ?? ProcessCell(identifier: id)
             configure(cell, column, item.pid)
@@ -512,6 +547,102 @@ struct ProcessGridView: NSViewRepresentable {
             else { return }
             column.isHidden.toggle()
         }
+    }
+}
+
+/// A row with an optional tint over its usual background.
+final class ProcessRowView: NSTableRowView {
+    var tint: NSColor? {
+        didSet { if tint != oldValue { needsDisplay = true } }
+    }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+        guard let tint else { return }
+        tint.withAlphaComponent(0.22).setFill()
+        dirtyRect.fill(using: .sourceOver)
+    }
+}
+
+/// One process's CPU over the last 60 s as a line. The line is a shape layer
+/// whose path changes once per tick: no text, no backing store to redraw.
+final class SparklineCell: NSTableCellView, NSViewToolTipOwner {
+    private let line = CAShapeLayer()
+    private var points: [ProcessPoint] = []
+    private var peak: Double?
+
+    init(identifier: NSUserInterfaceItemIdentifier) {
+        super.init(frame: .zero)
+        self.identifier = identifier
+        wantsLayer = true
+        line.fillColor = nil
+        line.lineWidth = 1
+        line.lineJoin = .round
+        // Implicit animations would morph the path between ticks.
+        line.actions = ["path": NSNull(), "strokeColor": NSNull(), "position": NSNull(), "bounds": NSNull()]
+        layer?.addSublayer(line)
+        updateColor()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("not used")
+    }
+
+    func show(_ points: [ProcessPoint]) {
+        let newPeak = points.lazy.map(\.cpuPct).max()
+        // Most processes are idle: their flat line looks the same every tick.
+        let unchanged = newPeak == 0 && peak == 0 && points.count == self.points.count
+        self.points = points
+        peak = newPeak
+        if !unchanged { redraw() }
+    }
+
+    override func layout() {
+        super.layout()
+        // Setting `toolTip` every tick is slow, so the text is made on hover.
+        removeAllToolTips()
+        addToolTip(bounds, owner: self, userData: nil)
+        redraw()
+    }
+
+    private var summary: String {
+        peak.map { "Peak \(ProcessFormat.percent($0))% in the last 60 s" } ?? "No CPU history"
+    }
+
+    func view(
+        _ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
+        userData data: UnsafeMutableRawPointer?
+    ) -> String {
+        summary
+    }
+
+    override func accessibilityLabel() -> String? { summary }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColor()
+    }
+
+    private func updateColor() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            line.strokeColor = NSColor.controlAccentColor.cgColor
+        }
+    }
+
+    private func redraw() {
+        let box = bounds.insetBy(dx: 2, dy: 2)
+        line.frame = box
+        guard let end = points.last?.time else {
+            line.path = nil
+            return
+        }
+        let path = CGMutablePath()
+        path.addLines(between: SparklineShape.points(
+            points.map { ($0.time, $0.cpuPct) }, end: end, window: Double(ProcessHistory.capacity),
+            top: SparklineShape.cpuTop(points), size: box.size
+        ))
+        line.path = path
     }
 }
 

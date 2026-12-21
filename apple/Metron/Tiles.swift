@@ -1,4 +1,3 @@
-import Charts
 import MetronKit
 import SwiftUI
 
@@ -295,22 +294,29 @@ private struct PowerTile: View {
     }
 }
 
-/// Chip watts over the last five minutes, without axes.
+/// Chip watts over the last five minutes, from zero to the peak. Plain paths,
+/// because Swift Charts was the largest part of the app's main-thread time.
 private struct Sparkline: View {
     let history: SystemHistory
 
     var body: some View {
-        let points = history.points.compactMap { p in p.chipW.map { (p.time, $0) } }
-        Chart(points.indices, id: \.self) { i in
-            AreaMark(x: .value("Time", points[i].0), y: .value("W", points[i].1))
-                .foregroundStyle(.orange.opacity(0.18))
-            LineMark(x: .value("Time", points[i].0), y: .value("W", points[i].1))
-                .foregroundStyle(.orange)
-                .lineStyle(StrokeStyle(lineWidth: 1.2))
+        Canvas { context, size in
+            let values = history.points.compactMap { p in p.chipW.map { (time: p.time, value: $0) } }
+            guard let end = history.points.last?.time else { return }
+            let points = SparklineShape.points(
+                values, end: end, window: Double(SystemHistory.capacity),
+                top: (values.map(\.value).max() ?? 0) * 1.05, size: size
+            ).map { CGPoint(x: $0.x, y: size.height - $0.y) } // y grows downwards here
+            guard let first = points.first, let last = points.last else { return }
+            var line = Path()
+            line.addLines(points)
+            var area = line
+            area.addLine(to: CGPoint(x: last.x, y: size.height))
+            area.addLine(to: CGPoint(x: first.x, y: size.height))
+            area.closeSubpath()
+            context.fill(area, with: .color(.orange.opacity(0.18)))
+            context.stroke(line, with: .color(.orange), lineWidth: 1.2)
         }
-        .chartXAxis(.hidden)
-        .chartYAxis(.hidden)
-        .chartLegend(.hidden)
-        .transaction { $0.animation = nil }
+        .accessibilityHidden(true)
     }
 }

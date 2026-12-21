@@ -19,6 +19,9 @@ struct MetronApp: App {
                     NSWorkspace.shared.open(URL(string: "https://github.com/sger/metron/releases")!)
                 }
             }
+            CommandGroup(after: .toolbar) {
+                Toggle("Highlight New and Exited Processes", isOn: $model.highlightChanges)
+            }
         }
 
         Window("Insights", id: "insights") {

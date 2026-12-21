@@ -5,6 +5,10 @@ import SwiftUI
 /// counts, uptime and the recording indicator.
 struct StatusBarView: View {
     let snapshot: Snapshot?
+    /// Add each tier's load.
+    let showTiers: Bool
+    /// Metron's own process.
+    let own: ProcessRow?
     /// Processes matching the grid's scope and filter.
     let shown: Int?
     let thermal: ProcessInfo.ThermalState
@@ -16,6 +20,12 @@ struct StatusBarView: View {
         HStack(spacing: 16) {
             if let s = snapshot {
                 item("CPU", String(format: "%.0f%%", s.cpuTotalPct))
+                if showTiers {
+                    ForEach(s.tiers, id: \.index) { tier in
+                        item(tier.name, Format.percent(tier.loadPct))
+                            .help("Load of the \(tier.coreCount) \(tier.name) cores")
+                    }
+                }
                 if let load = s.loadAvg {
                     item("Load", ProcessFormat.loadAverage(load))
                         .help("Load average over 1, 5 and 15 minutes: runnable threads, "
@@ -55,6 +65,14 @@ struct StatusBarView: View {
             }
             .help("macOS thermal state (ProcessInfo.thermalState)")
             Spacer()
+            if let own, let cpu = own.cpuAvgPct {
+                item(
+                    "Metron",
+                    "\(ProcessFormat.percent(cpu))%"
+                        + (own.footprintBytes.map { " · \(ProcessFormat.bytes($0))" } ?? "")
+                )
+                .help("What Metron itself uses: CPU as % of one core over the last 60 s, and memory")
+            }
             if let recording {
                 RecordingIndicator(status: recording)
             } else if let recordingError {

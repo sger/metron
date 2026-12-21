@@ -16,6 +16,7 @@ public enum ProcessFormat {
         case .threads: r.threads.map(String.init) ?? missing
         case .cpu: r.cpuPct.map(percent) ?? missing
         case .cpuAvg: r.cpuAvgPct.map(percent) ?? missing
+        case .history: ""
         case .topTier: r.topTierCpuPct.map(percent) ?? missing
         case .cpuTime: r.cpuTimeNs.map(cpuTime) ?? missing
         case .footprint: r.footprintBytes.map(bytes) ?? missing

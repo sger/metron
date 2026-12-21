@@ -14,6 +14,19 @@ final class MetronModel {
     private(set) var topology: Topology?
     private(set) var error: String?
 
+    /// Tint new processes and keep exited ones in the grid for a moment
+    /// (View menu, saved across launches).
+    var highlightChanges: Bool {
+        didSet {
+            guard highlightChanges != oldValue else { return }
+            UserDefaults.standard.set(highlightChanges, forKey: "highlightChanges")
+            rearrange()
+        }
+    }
+    @ObservationIgnored private var linger = RowLinger()
+    /// Pids the grid tints as new.
+    var freshPids: Set<Int32> { highlightChanges ? linger.fresh : [] }
+
     /// The process grid's rows for the current snapshot and query.
     private(set) var arrangement = ProcessArrangement()
     /// Bumped on every re-arrange, so the grid skips redundant updates.
@@ -93,6 +106,7 @@ final class MetronModel {
 
     init() {
         query = QueryDefaults.load()
+        highlightChanges = UserDefaults.standard.object(forKey: "highlightChanges") as? Bool ?? true
         alertRules = AlertDefaults.load()
         if alertRules.contains(where: { $0.enabled && $0.notify }) { Notifier.shared.requestPermission() }
     }
@@ -142,6 +156,7 @@ final class MetronModel {
                     )
                 }
                 self.snapshot = snapshot
+                linger.ingest(snapshot)
                 error = nil
                 // An exited process keeps its last split, like its last row.
                 if inspecting == selectedPid, !tick.qosTimes.isEmpty { inspectedQos = tick.qosTimes }
@@ -211,7 +226,8 @@ final class MetronModel {
             inspectedExited = false
             return
         }
-        if let row = arrangement.rows[pid] {
+        let row = arrangement.rows[pid]
+        if let row, !arrangement.exited.contains(pid) {
             if let old = inspected, old.pid == pid, old.startTimeMs != row.startTimeMs {
                 inspectedExited = true // the pid now belongs to another process
             } else {
@@ -219,6 +235,10 @@ final class MetronModel {
                 inspectedExited = false
             }
         } else if inspected?.pid == pid {
+            inspectedExited = true
+        } else if let row {
+            // Selected while its last row is still in the grid.
+            inspected = row
             inspectedExited = true
         } else {
             inspected = nil
@@ -228,7 +248,9 @@ final class MetronModel {
 
     private func rearrange() {
         let rows = snapshot?.processes ?? []
-        let (result, duration) = Perf.timed("arrange") { arrange(rows, query: query) }
+        let (result, duration) = Perf.timed("arrange") {
+            arrange(rows, exited: highlightChanges ? linger.exited : [], query: query)
+        }
         PerfStats.shared.record("arrange", duration)
         arrangement = result
         arrangementVersion &+= 1
