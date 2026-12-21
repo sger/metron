@@ -8,6 +8,8 @@ What happened while you weren't looking: Metron can now record in the background
 
 - Background recording, off by default: `metron agent install`, or Settings › Recording in the app. It keeps the last 7 days (up to 500 MB) of load, power, temperatures, the busiest processes, spikes and alerts on your Mac, and a summary per minute. The app now contains the `metron` command.
 - Timeline window (⇧⌘T): the recorded hour, 24 hours or 7 days as a graph, with the time the Mac slept shaded. Click a moment to see what ran then, or drag across a stretch for its totals per process name. It also opens the CSV files Metron writes.
+- Lines for single processes in the Timeline: click up to five names in its table to see their CPU, GPU or network use over the hour, day or week. "Show in Timeline" is in the process list, the inspector, Insights and the event log. ⌘-scroll or pinch to zoom.
+- A click on an alert's notification, or on a spike or an alert anywhere, opens the Timeline at that moment with the processes behind it drawn.
 - Menu-bar item, off by default (Settings › General): the CPU load, with an icon that turns orange after a spike and red after an alert, and a panel with the tiers, power and the last spikes and alerts. Metron then keeps running without a Dock icon when its windows are closed, and alert notifications still arrive.
 - `metron top --ndjson`: one JSON object per line for scripts. It and `--json` now carry a `schema` version and the Metron version, and [docs/json.md](docs/json.md) describes every field and the history files.
 - `metron serve`: metrics for a Prometheus on the same Mac. It only listens on loopback addresses and samples only when asked.

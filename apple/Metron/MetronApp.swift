@@ -8,13 +8,16 @@ struct MetronApp: App {
     @State private var model = MetronModel()
     @State private var recorder = BackgroundRecorder()
     @State private var timeline = TimelineModel()
+    @State private var notifier = Notifier.shared
     @AppStorage(MenuBarItem.key) private var showsMenuBarItem = false
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         Window("Metron", id: "main") {
-            ContentView(model: model, timeline: recorder.status?.state == .recording ? timeline : nil)
+            ContentView(model: model, recordsInBackground: recorder.status?.state == .recording)
                 .frame(minWidth: 900, minHeight: 640)
                 .samples(model, for: .main)
+                .opensTimeline(timeline)
                 .task {
                     await recorder.refresh()
                     if recorder.problem != nil { model.reportStoppedRecorder() }
@@ -45,6 +48,7 @@ struct MetronApp: App {
             InsightsView(model: model)
                 .frame(minWidth: 560, minHeight: 300)
                 .samples(model, for: .insights)
+                .opensTimeline(timeline)
         }
         .defaultSize(width: 760, height: 460)
         // Window › Insights.
@@ -65,7 +69,7 @@ struct MetronApp: App {
         }
 
         MenuBarExtra(isInserted: $showsMenuBarItem) {
-            MenuBarPanel(model: model, recorder: recorder)
+            MenuBarPanel(model: model, recorder: recorder).opensTimeline(timeline)
         } label: {
             MenuBarLabel(model: model)
         }
@@ -76,6 +80,24 @@ struct MetronApp: App {
             // would be left to click.
             if !isOn, NSApp.activationPolicy() == .accessory, !AppDelegate.hasWindows { NSApp.terminate(nil) }
         }
+        .onChange(of: notifier.clicked, initial: true) { _, alert in
+            guard let alert else { return }
+            notifier.clicked = nil
+            Task { await open(alert) }
+        }
+    }
+
+    /// A click on an alert's notification: its moment, if that was recorded.
+    private func open(_ alert: MetronEvent) async {
+        await recorder.refresh()
+        AppDelegate.showInDock()
+        if recorder.status?.state == .recording {
+            openWindow(id: "timeline")
+            await timeline.show(.moment(alert.time, about: alert.processNames))
+        } else {
+            openWindow(id: "main")
+        }
+        NSApp.activate()
     }
 }
 

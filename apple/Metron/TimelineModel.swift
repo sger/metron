@@ -22,8 +22,21 @@ actor TimelineActor {
         try timeline.extent().map { Date(ms: $0.fromMs)...Date(ms: $0.toMs) }
     }
 
-    func view(_ range: TimelineRange) throws -> HistoryView {
-        try timeline.view(fromMs: range.from.ms, toMs: range.to.ms, points: 600)
+    /// The graph, and a line in it for each of `names`.
+    func view(
+        _ range: TimelineRange, names: [String], figure: Figure
+    ) throws -> (graph: HistoryView, lines: [ProcessLine]) {
+        let (from, to, points) = (range.from.ms, range.to.ms, UInt32(600))
+        let graph = try timeline.view(fromMs: from, toMs: to, points: points)
+        let lines = names.isEmpty ? [] : try timeline.processLines(
+            names: names, figure: figure, fromMs: from, toMs: to, points: points
+        )
+        return (graph, lines)
+    }
+
+    /// The names an alert's pattern, or a plain name, stood for at `time`.
+    func names(_ pattern: String, at time: Date) throws -> [String] {
+        try timeline.namesMatching(pattern: pattern, timeMs: time.ms)
     }
 
     func moment(_ time: Date) throws -> HistoryMoment? {
@@ -68,10 +81,21 @@ final class TimelineModel {
         case range(ClosedRange<Date>)
     }
 
+    struct Lines: Equatable {
+        var figure = Figure.cpu
+        var all: [ProcessLine] = []
+    }
+
     private(set) var range: TimelineRange
     /// The part `graph` was read for; it trails `range` while loading.
     private(set) var shownRange: TimelineRange
     private(set) var graph: HistoryView?
+    /// Process names drawn as lines.
+    private(set) var drawn = DrawnNames()
+    /// What the graph shows of them.
+    private(set) var figure = Figure.cpu
+    /// Their lines. Like `graph` they trail what was asked for.
+    private(set) var lines = Lines()
     private(set) var selection = Selection.nothing
     /// The selected moment's record; nil also when nothing was recorded.
     private(set) var moment: HistoryMoment?
@@ -96,6 +120,10 @@ final class TimelineModel {
     /// Answers to older questions are dropped.
     @ObservationIgnored private var question = 0
     @ObservationIgnored private var selectionQuestion = 0
+    /// Zooming asks for a new graph many times a second; it reads one after
+    /// the other and skips those that are already out of date.
+    @ObservationIgnored private var isZooming = false
+    @ObservationIgnored private var zoomedAgain = false
 
     init(folder: URL = HistoryFolder.url, clock: @escaping @MainActor () -> Date = { .now }) {
         self.folder = folder
@@ -145,6 +173,22 @@ final class TimelineModel {
         await go(TimelineRange(from: part.lowerBound, to: min(part.upperBound, limit)))
     }
 
+    /// Shows `factor` times as much time. The moment at `share` of the
+    /// graph's width stays where it is.
+    func zoom(by factor: Double, at share: Double) async {
+        let next = range.zoomed(by: factor, at: share, limit: limit, earliest: recordingExtent?.lowerBound)
+        guard next != range else { return }
+        range = next
+        zoomedAgain = true
+        if isZooming { return }
+        isZooming = true
+        while zoomedAgain {
+            zoomedAgain = false
+            await load()
+        }
+        isZooming = false
+    }
+
     private func go(_ next: TimelineRange) async {
         range = next
         await load()
@@ -160,9 +204,22 @@ final class TimelineModel {
         }
     }
 
-    /// Shows the hour around `moment` with it selected, for the live window.
-    func open(_ moment: Date) async {
+    /// What was clicked in another window.
+    func show(_ subject: ShowInTimeline.Subject) async {
+        switch subject {
+        case let .moment(time, names): await open(time, about: names)
+        case let .processes(names):
+            if recording != nil { await closeRecording() }
+            drawn.draw(names)
+            await load()
+        }
+    }
+
+    /// Shows the hour around `moment` with it selected, and draws who it was
+    /// about.
+    func open(_ moment: Date, about names: [String] = []) async {
         if recording != nil { await closeRecording() }
+        await pass(names, at: moment)
         selection = .moment(moment)
         if now.timeIntervalSince(moment) < TimelineRange.Span.hour.seconds {
             await go(TimelineRange(.hour, endingAt: now))
@@ -204,6 +261,39 @@ final class TimelineModel {
         }
     }
 
+    /// A spike or an alert in the graph: its record, and its processes.
+    func select(_ mark: GraphMarker) async {
+        await pass(mark.names, at: mark.time)
+        await select(mark.time)
+        await load()
+    }
+
+    // MARK: Lines of processes
+
+    func toggle(_ name: String) async {
+        drawn.toggle(name)
+        await load()
+    }
+
+    func show(_ figure: Figure) async {
+        self.figure = figure
+        await load()
+    }
+
+    /// Spikes and alerts are about CPU. An alert's name is a pattern such as
+    /// `cargo*`; what it stood for then is in the history.
+    private func pass(_ names: [String], at time: Date) async {
+        guard !names.isEmpty else { return }
+        var found: [String] = []
+        for name in names {
+            let matching = (try? await reader.names(name, at: time)) ?? []
+            // Not a name that could be drawn unless it was one all along.
+            found += matching.isEmpty && !name.contains("*") ? [name] : matching
+        }
+        drawn.pass(found)
+        figure = .cpu
+    }
+
     // MARK: Files
 
     func open(recording url: URL) async {
@@ -213,6 +303,7 @@ final class TimelineModel {
                 throw MetronError.History(message: "“\(url.lastPathComponent)” has no records.")
             }
             (recording, recordingExtent, selection, error) = (url, extent, .nothing, nil)
+            drawn = DrawnNames()
             await showAll()
         } catch {
             // Keep showing what was there.
@@ -224,6 +315,7 @@ final class TimelineModel {
     func closeRecording() async {
         await reader.open(folder: folder)
         (recording, recordingExtent, selection, error) = (nil, nil, .nothing, nil)
+        drawn = DrawnNames()
         await go(TimelineRange(.hour, endingAt: now))
     }
 
@@ -233,9 +325,9 @@ final class TimelineModel {
 
     private func load() async {
         question += 1
-        let (asked, range) = (question, range)
+        let (asked, range, figure) = (question, range, figure)
         do {
-            let graph = try await reader.view(range)
+            let (graph, lines) = try await reader.view(range, names: drawn.names, figure: figure)
             guard asked == question else { return }
             if graph.points.isEmpty, recording == nil {
                 let extent = try await reader.extent()
@@ -244,7 +336,7 @@ final class TimelineModel {
             } else {
                 isEmpty = false
             }
-            (self.graph, shownRange) = (graph, range)
+            (self.graph, shownRange, self.lines) = (graph, range, Lines(figure: figure, all: lines))
         } catch {
             guard asked == question else { return }
             self.error = Self.text(error)

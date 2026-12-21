@@ -2,11 +2,14 @@ import MetronKit
 import SwiftUI
 
 /// Process starts and exits, CPU spikes, thermal, frontmost-app and
-/// recording events, newest first. Clicking a process event selects it.
+/// recording events, newest first. Clicking a process event selects it; the
+/// clock beside a spike or an alert, or the menu of any event, opens its
+/// moment in the Timeline.
 struct EventLogView: View {
     /// Newest first.
     let entries: [EventLog.Entry]
     let select: (Int32) -> Void
+    @Environment(\.showInTimeline) private var showInTimeline
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -30,6 +33,7 @@ struct EventLogView: View {
                         .onTapGesture {
                             if let pid = entry.event.pid, entry.event.kind != .exited, entry.event.kind != .quit { select(pid) }
                         }
+                        .contextMenu { Button("Show in Timeline") { showInTimeline(entry.event) } }
                 }
                 .listStyle(.plain)
                 .environment(\.defaultMinListRowHeight, 18)
@@ -40,6 +44,7 @@ struct EventLogView: View {
 
 private struct EventRow: View {
     let event: MetronEvent
+    @Environment(\.showInTimeline) private var showInTimeline
 
     var body: some View {
         HStack(spacing: 8) {
@@ -54,6 +59,13 @@ private struct EventRow: View {
                 Text(String(pid)).foregroundStyle(.secondary)
             }
             Text(event.detail).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+            if event.kind == .spike || event.kind == .alert {
+                Button("Show in Timeline", systemImage: "clock.arrow.circlepath") { showInTimeline(event) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Show in Timeline")
+            }
             Spacer(minLength: 0)
         }
         .font(.caption)

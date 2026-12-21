@@ -58,6 +58,26 @@ enum TierStyle {
     static let pinned: [Color] = [.orange, .pink, .mint, .brown, .indigo, .yellow]
 }
 
+/// The Timeline's lines of processes. Checked for colour blindness in this
+/// order, in light and dark; none is a tier's colour.
+enum LineStyle {
+    private static let palette: [(light: UInt32, dark: UInt32)] = [
+        (0x00B894, 0x00A888), (0xF2A600, 0xD28E05), (0x6A4CE2, 0x9887EF), (0xEE7FAC, 0xE24D8B), (0x008A17, 0x0AAC23),
+    ]
+    private static let colors: [Color] = palette.map { light, dark in
+        Color(nsColor: NSColor(name: nil) { look in
+            look.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? rgb(dark) : rgb(light)
+        })
+    }
+
+    static func color(_ slot: Int) -> Color { colors[slot % colors.count] }
+
+    private static func rgb(_ hex: UInt32) -> NSColor {
+        func part(_ shift: UInt32) -> CGFloat { CGFloat(hex >> shift & 0xFF) / 255 }
+        return NSColor(srgbRed: part(16), green: part(8), blue: part(0), alpha: 1)
+    }
+}
+
 /// The rounded container every tile in the top band uses.
 struct TileBackground: ViewModifier {
     static let padding: CGFloat = 8

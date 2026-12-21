@@ -61,6 +61,7 @@ struct MenuBarPanel: View {
     @State private var isOpen = false
     /// What a closed panel shows, so that it opens at its full size.
     @State private var held: Snapshot?
+    @Environment(\.showInTimeline) private var showInTimeline
 
     var body: some View {
         let snapshot = isOpen ? model.snapshot : held ?? model.snapshot
@@ -89,6 +90,7 @@ struct MenuBarPanel: View {
             openWindow(id: "main")
             model.select(app)
         case .timeline: openWindow(id: "timeline")
+        case .event(let event): showInTimeline(event)
         case .settings: openSettings()
         case .quit: break
         }
@@ -101,6 +103,8 @@ struct MenuBarPanelContent: View {
         case main, timeline, settings, quit
         /// The main window with this one selected.
         case app(BusyApp)
+        /// The Timeline at a spike or an alert.
+        case event(MetronEvent)
     }
 
     let snapshot: Snapshot?
@@ -204,17 +208,21 @@ struct MenuBarPanelContent: View {
             VStack(alignment: .leading, spacing: 3) {
                 ForEach(Array(recent.enumerated()), id: \.offset) { _, event in
                     let kind: GraphMarker.Kind = event.kind == .alert ? .alert : .spike
-                    HStack(spacing: 6) {
-                        Image(systemName: kind == .alert ? "bell.fill" : "bolt.fill")
-                            .foregroundStyle(kind.color)
-                            .frame(width: 12)
-                        Text(event.name).lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 8)
-                        Text(event.time, format: .dateTime.hour().minute())
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
+                    Button { open(.event(event)) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: kind == .alert ? "bell.fill" : "bolt.fill")
+                                .foregroundStyle(kind.color)
+                                .frame(width: 12)
+                            Text(event.name).lineLimit(1).truncationMode(.middle)
+                            Spacer(minLength: 8)
+                            Text(event.time, format: .dateTime.hour().minute())
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        .contentShape(.rect)
                     }
-                    .help(event.detail)
+                    .buttonStyle(.plain)
+                    .help("\(event.detail). Click to show it in the Timeline.")
                 }
             }
             .font(.callout)

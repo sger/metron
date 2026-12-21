@@ -3,7 +3,6 @@ import Foundation
 import MetronKit
 import Observation
 import os
-import UserNotifications
 
 /// UI state. The view layer only reads it; `run()` pulls snapshots from the
 /// sampler actor (pull, not push: nothing calls back across the FFI), once a
@@ -620,38 +619,6 @@ private enum AlertDefaults {
         } catch {
             Perf.log.error("can't share the alert rules: \(error)")
         }
-    }
-}
-
-/// Posts alert notifications, and shows them even while Metron is in front.
-final class Notifier: NSObject, UNUserNotificationCenterDelegate, Sendable {
-    static let shared = Notifier()
-
-    private override init() {
-        super.init()
-        UNUserNotificationCenter.current().delegate = self
-    }
-
-    /// Asks once; macOS remembers the answer.
-    func requestPermission() {
-        Task {
-            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
-        }
-    }
-
-    func post(_ alert: MetronEvent) {
-        let content = UNMutableNotificationContent()
-        content.title = "Metron alert: \(alert.name)"
-        content.body = alert.detail
-        content.sound = .default
-        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-        Task { try? await UNUserNotificationCenter.current().add(request) }
-    }
-
-    nonisolated func userNotificationCenter(
-        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
     }
 }
 

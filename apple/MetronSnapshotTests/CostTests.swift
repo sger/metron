@@ -57,6 +57,35 @@ import Testing
         ))
     }
 
+    /// The Timeline on the last hour reads and draws it again every five
+    /// seconds; zooming does so as fast as it can.
+    @Test(arguments: [0, 5]) func timeline(lines: Int) async {
+        let model = TimelineModel(folder: HistoryFixture.folder, clock: { Fixture.now })
+        await model.goToNow()
+        for name in ["compiler", "Quill Helper (Renderer)", "Quill", "Tuner", "syncd"].prefix(lines) {
+            await model.toggle(name)
+        }
+        let window = NSWindow(
+            contentRect: NSRect(x: 40, y: 40, width: 1040, height: 680), styleMask: .borderless, backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: TimelineScreen(model: model))
+        window.level = .floating
+        window.orderFrontRegardless()
+        defer { window.contentView = nil; window.close() }
+        try? await Task.sleep(for: .seconds(1))
+
+        let (start, clock, steps) = (instructions(), ContinuousClock.now, 20)
+        for step in 0..<steps {
+            await model.zoom(by: step % 2 == 0 ? 0.9 : 1 / 0.9, at: 0.5)
+            window.contentView?.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let time = (ContinuousClock.now - clock) / steps
+        print("UI-COST timeline with \(lines) lines: \((instructions() - start) / 1_000_000 / UInt64(steps)) M instructions and \(time) per redraw")
+    }
+
     private func instructions() -> UInt64 {
         var usage = rusage_info_v6()
         _ = withUnsafeMutablePointer(to: &usage) {

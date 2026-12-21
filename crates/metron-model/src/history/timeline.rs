@@ -6,10 +6,12 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use super::lines::{Figure, Lines, ProcessLine};
 use super::names::Kind;
 use super::read::{Shared, still_there};
 use super::record::{MeanBuilder, minute_of, rebuild};
 use super::{GAP_MS, HOUR_MS, Header, MINUTE_MS, Mean, Minute, Reader, Sample, csv};
+use crate::alert::name_matches;
 use crate::{Event, EventKind, InsightRow};
 
 /// Up to this length a view is drawn from samples, beyond it from minutes.
@@ -28,6 +30,9 @@ pub struct ViewPoint {
     pub tiers: Vec<Mean>,
     pub pressure_pct: Option<Mean>,
     pub chip_w: Option<Mean>,
+    pub gpu_pct: Option<Mean>,
+    /// Bytes per second, received and sent together.
+    pub traffic: Option<Mean>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -87,6 +92,8 @@ struct Stretch<'a> {
     tiers: &'a mut dyn Iterator<Item = Mean>,
     pressure: Option<Mean>,
     chip_w: Option<Mean>,
+    gpu: Option<Mean>,
+    traffic: Option<Mean>,
 }
 
 /// The history of this Mac, or one CSV recording.
@@ -151,6 +158,8 @@ impl Timeline {
                         .and_then(|m| m.pressure_pct)
                         .map(|p| Mean::of(f64::from(p))),
                     chip_w: s.watts.map(|w| Mean::of(w.chip)),
+                    gpu: s.gpu_pct.map(Mean::of),
+                    traffic: s.traffic.map(|t| Mean::of((t.received + t.sent) as f64)),
                 });
                 let marks = s.events.iter().filter(|e| is_mark(e.kind));
                 view.events.extend(marks.map(|e| e.event(s.time_ms)));
@@ -167,6 +176,13 @@ impl Timeline {
                     tiers: &mut m.tiers.iter().map(|t| t.load_pct),
                     pressure: m.pressure_pct,
                     chip_w: m.chip_w,
+                    gpu: m.gpu_pct,
+                    // The two may peak at different times; there is no closer
+                    // figure for both together.
+                    traffic: m.net_in.zip(m.net_out).map(|(received, sent)| Mean {
+                        avg: received.avg + sent.avg,
+                        max: received.max.max(sent.max).max(received.avg + sent.avg),
+                    }),
                 });
                 view.events
                     .extend(m.events.iter().map(|e| e.event(m.time_ms)));
@@ -180,6 +196,66 @@ impl Timeline {
             view.covered_from(next.time_ms.saturating_sub(next.interval_ms));
         }
         Ok(view.finish(header.map_or_else(Vec::new, |h| h.tiers)))
+    }
+
+    /// A line for each of `names` from `from_ms` to `to_ms`, in the same
+    /// buckets as [`Timeline::view`]. Up to three hours it comes from samples,
+    /// which list the ten busiest processes, beyond that from minutes.
+    pub fn process_lines(
+        &self,
+        names: &[String],
+        figure: Figure,
+        from_ms: u64,
+        to_ms: u64,
+        buckets: u32,
+    ) -> io::Result<Vec<ProcessLine>> {
+        let buckets = Buckets::new(from_ms, to_ms, buckets);
+        let mut lines = Lines::new(names, figure, buckets, self.least_listed());
+        if to_ms.saturating_sub(from_ms) <= SAMPLES_UP_TO_MS {
+            for s in &self.samples(from_ms + 1, to_ms + 1)?.1 {
+                lines.add_sample(s);
+            }
+        } else {
+            for m in &self.minutes(from_ms, to_ms)?.1 {
+                lines.add_minute(m);
+            }
+        }
+        Ok(lines.finish())
+    }
+
+    /// The least CPU % in a recording: it lists every process above that.
+    fn least_listed(&self) -> Option<f64> {
+        let Source::Recording { samples, .. } = &self.source else {
+            return None;
+        };
+        let listed = samples.iter().flat_map(|s| &s.processes);
+        let least = listed.filter_map(|p| p.cpu_pct).min_by(f64::total_cmp);
+        Some(least.unwrap_or(f64::INFINITY))
+    }
+
+    /// The names an alert's pattern meant at `time_ms`, busiest first.
+    pub fn names_matching(&self, pattern: &str, time_ms: u64) -> io::Result<Vec<String>> {
+        let mut found: Vec<(f64, String)> = Vec::new();
+        let mut add = |cpu: f64, name: &str| match found.iter_mut().find(|(_, n)| n == name) {
+            Some((total, _)) => *total += cpu,
+            None if name_matches(pattern, name) => found.push((cpu, name.to_owned())),
+            None => {}
+        };
+        match self.moment(time_ms)? {
+            Some(Moment::Sample(s)) => {
+                for p in &s.processes {
+                    add(p.cpu_pct.unwrap_or(0.0), &p.name);
+                }
+            }
+            Some(Moment::Minute(m)) => {
+                for p in &m.processes {
+                    add(p.cpu_seconds, &p.name);
+                }
+            }
+            None => {}
+        }
+        found.sort_by(|a, b| b.0.total_cmp(&a.0));
+        Ok(found.into_iter().map(|(_, name)| name).collect())
     }
 
     /// The record closest to `time_ms`; `None` inside a gap.
@@ -365,11 +441,34 @@ fn neighbour(samples: &[Sample], time_ms: u64, forward: bool) -> Option<u64> {
     }
 }
 
+/// A stretch of time in equal parts.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Buckets {
+    pub(super) from_ms: u64,
+    pub(super) to_ms: u64,
+    count: u64,
+}
+
+impl Buckets {
+    fn new(from_ms: u64, to_ms: u64, count: u32) -> Self {
+        Self {
+            from_ms,
+            to_ms,
+            count: u64::from(count.max(1)),
+        }
+    }
+
+    /// The part a record that ends at `end_ms` belongs to.
+    pub(super) fn index(&self, end_ms: u64) -> u64 {
+        let span = self.to_ms.saturating_sub(self.from_ms).max(1);
+        let last_ms = end_ms.saturating_sub(1).min(self.to_ms);
+        last_ms.saturating_sub(self.from_ms) * self.count / span
+    }
+}
+
 /// Puts records into buckets, starting a new one after every gap.
 struct ViewBuilder {
-    from_ms: u64,
-    to_ms: u64,
-    buckets: u64,
+    buckets: Buckets,
     segment: u32,
     /// The end of the last record.
     end_ms: u64,
@@ -389,14 +488,14 @@ struct Bucket {
     tiers: Vec<MeanBuilder>,
     pressure: MeanBuilder,
     chip_w: MeanBuilder,
+    gpu: MeanBuilder,
+    traffic: MeanBuilder,
 }
 
 impl ViewBuilder {
     fn new(from_ms: u64, to_ms: u64, buckets: u32) -> Self {
         Self {
-            from_ms,
-            to_ms,
-            buckets: u64::from(buckets.max(1)),
+            buckets: Buckets::new(from_ms, to_ms, buckets),
             segment: 0,
             end_ms: from_ms,
             open: None,
@@ -413,21 +512,19 @@ impl ViewBuilder {
         }
         self.end_ms = self.end_ms.max(s.end_ms);
 
-        let span = (self.to_ms - self.from_ms).max(1);
-        let last_ms = s.end_ms.saturating_sub(1).min(self.to_ms);
-        let index = last_ms.saturating_sub(self.from_ms) * self.buckets / span;
+        let index = self.buckets.index(s.end_ms);
         let same = |b: &Bucket| b.index == index && b.segment == self.segment;
         if !self.open.as_ref().is_some_and(same) {
             self.close();
             self.open = Some(Bucket {
                 index,
                 segment: self.segment,
-                start_ms: s.start_ms.max(self.from_ms),
+                start_ms: s.start_ms.max(self.buckets.from_ms),
                 ..Bucket::default()
             });
         }
         let b = self.open.as_mut().expect("opened above");
-        b.end_ms = s.end_ms.min(self.to_ms);
+        b.end_ms = s.end_ms.min(self.buckets.to_ms);
         b.cpu.add_mean(Some(s.cpu), s.weight);
         for (i, load) in s.tiers.enumerate() {
             if b.tiers.len() == i {
@@ -437,12 +534,14 @@ impl ViewBuilder {
         }
         b.pressure.add_mean(s.pressure, s.weight);
         b.chip_w.add_mean(s.chip_w, s.weight);
+        b.gpu.add_mean(s.gpu, s.weight);
+        b.traffic.add_mean(s.traffic, s.weight);
     }
 
     /// Something after the range covers it from `start_ms` on.
     fn covered_from(&mut self, start_ms: u64) {
         if start_ms <= self.end_ms + GAP_MS {
-            self.end_ms = self.to_ms.max(self.end_ms);
+            self.end_ms = self.buckets.to_ms.max(self.end_ms);
         }
     }
 
@@ -460,13 +559,15 @@ impl ViewBuilder {
                 .collect(),
             pressure_pct: b.pressure.finish(),
             chip_w: b.chip_w.finish(),
+            gpu_pct: b.gpu.finish(),
+            traffic: b.traffic.finish(),
         });
     }
 
     fn finish(mut self, tiers: Vec<String>) -> View {
         self.close();
-        if self.to_ms > self.end_ms + GAP_MS {
-            self.gaps.push((self.end_ms, self.to_ms));
+        if self.buckets.to_ms > self.end_ms + GAP_MS {
+            self.gaps.push((self.end_ms, self.buckets.to_ms));
         }
         self.events.sort_by_key(|e| e.time_ms);
         View {

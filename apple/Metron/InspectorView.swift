@@ -9,6 +9,7 @@ import SwiftUI
 /// with two), but not which cluster; the chart adds each tier's load.
 struct InspectorView: View {
     let model: MetronModel
+    @Environment(\.showInTimeline) private var showInTimeline
 
     var body: some View {
         if let row = model.inspected {
@@ -30,7 +31,12 @@ struct InspectorView: View {
                         name: row.pid < 0 ? "This app" : "This process",
                         restricted: row.cpuPct == nil,
                         // Redraw once per tick, when the snapshot changes.
-                        tick: model.snapshot?.takenAtMs ?? 0
+                        tick: model.snapshot?.takenAtMs ?? 0,
+                        showInTimeline: {
+                            // An exited one has left the list.
+                            let names = model.arrangement.historyNames(row.pid)
+                            showInTimeline(.processes(names.isEmpty || model.inspectedExited ? [row.name] : names))
+                        }
                     )
                     Details(row: row, app: appName(of: row), topTier: model.topology?.splitTierName)
                     if !model.inspectedQos.isEmpty { QosSection(times: model.inspectedQos) }
@@ -158,6 +164,7 @@ private struct CpuChart: View {
     let name: String
     let restricted: Bool
     let tick: UInt64
+    let showInTimeline: () -> Void
 
     private struct Point: Identifiable {
         let id: Int
@@ -189,7 +196,14 @@ private struct CpuChart: View {
         let colors: [Color] = [TierStyle.total] + system.tierNames.indices.map { TierStyle.color($0) }
 
         VStack(alignment: .leading, spacing: 4) {
-            Text("CPU, last 60 s").font(.headline)
+            HStack(alignment: .firstTextBaseline) {
+                Text("CPU, last 60 s").font(.headline)
+                Spacer()
+                Button("Show in Timeline", action: showInTimeline)
+                    .buttonStyle(.link)
+                    .font(.callout)
+                    .help("Draw \(name == "This app" ? "its busiest processes" : "its line") over the recorded hours and days")
+            }
             if restricted {
                 Text("macOS doesn't report CPU figures for this process without root.")
                     .font(.caption)

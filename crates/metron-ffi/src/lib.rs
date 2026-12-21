@@ -22,8 +22,8 @@ use metron_sampler::record::{Session, Summary};
 
 pub use model::{AlertFiring, AlertRule, EventKind, InsightRow, Insights, MetronEvent, Tick};
 pub use timeline::{
-    HistoryMoment, HistoryPoint, HistoryTotals, HistoryView, Mean, MomentProcess, MomentTier,
-    TimeSpan, Timeline,
+    Figure, HistoryMoment, HistoryPoint, HistoryTotals, HistoryView, LinePoint, Mean,
+    MomentProcess, MomentTier, ProcessLine, TimeSpan, Timeline,
 };
 
 uniffi::setup_scaffolding!();

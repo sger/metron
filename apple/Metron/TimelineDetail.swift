@@ -14,6 +14,11 @@ struct TimelineDetail: View {
             Divider()
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .onChange(of: model.figure, initial: true) { _, figure in order = TotalsTable.by(figure) }
+    }
+
+    private var drawing: TotalsTable.Drawing {
+        TotalsTable.Drawing(drawn: model.drawn) { name in Task { await model.toggle(name) } }
     }
 
     @ViewBuilder private var header: some View {
@@ -72,13 +77,15 @@ struct TimelineDetail: View {
     @ViewBuilder private var content: some View {
         if case .moment = model.selection {
             if let moment = model.moment {
-                MomentView(moment: moment, tiers: model.graph?.tiers ?? [])
+                MomentView(moment: moment, tiers: model.graph?.tiers ?? [], drawing: drawing)
             } else {
                 ContentUnavailableView("Nothing was recorded then", systemImage: "moon.zzz")
             }
         } else {
             let long = model.totalsRange.map { $0.upperBound.timeIntervalSince($0.lowerBound) > 86_400 } ?? false
-            TotalsTable(rows: model.totals?.rows ?? [], order: $order, showsDay: long)
+            TotalsTable(
+                rows: model.totals?.rows ?? [], order: $order, selection: .constant([]), drawing: drawing, showsDay: long
+            )
         }
     }
 }
@@ -86,6 +93,7 @@ struct TimelineDetail: View {
 private struct MomentView: View {
     let moment: HistoryMoment
     let tiers: [String]
+    let drawing: TotalsTable.Drawing
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -143,7 +151,10 @@ private struct MomentView: View {
         let rows = moment.processes.enumerated().map { Row(id: $0, process: $1) }
         let split = tiers.count == 2 ? tiers.first : nil
         Table(rows) {
-            TableColumn("Process") { Text($0.process.name).lineLimit(1).help($0.process.name) }
+            TableColumn("Process") { row in
+                let name = row.process.name
+                DrawnName(name: name, slot: drawing.drawn.slot(name)) { drawing.toggle(name) }
+            }
                 .width(min: 120, ideal: 190)
             TableColumn("PID") { trailing($0.process.pid.map { String($0) }) }.width(min: 40, ideal: 56)
             TableColumn("CPU %") { trailing(ProcessFormat.percent($0.process.cpuPct)) }.width(min: 50, ideal: 60)

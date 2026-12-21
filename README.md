@@ -79,6 +79,10 @@ The macOS app adds:
 - **An event log:** process starts and exits, CPU spikes (≥ 80 % after a quiet minute), alerts, thermal state changes and switches of the frontmost app. When a build starts dozens of processes a second, they are summarised in one line.
 - **Insights** (⇧⌘I): CPU time, peak CPU, spikes, starts and exits per process name since launch.
 - **Timeline** (⇧⌘T): what happened while you weren't looking. It shows the last hour, 24 hours or 7 days of [background recording](#recording-in-the-background); click a moment for its processes, drag across a stretch for totals per process name.
+  - **Lines for single processes:** click up to five names in the table to draw their CPU, GPU or network use over time. "Show in Timeline" in the process list, the inspector, Insights and the event log leads there too.
+  - **Zoom** around the pointer with ⌘-scroll or a pinch.
+  - **From an alert to its cause:** a click on a notification, a spike or an alert opens that moment with its processes drawn.
+  - **What a gap means:** up to 3 hours, lines come from records that list the ten busiest processes. When a process wasn't among them and may have used more than 1% of a core, its line has a gap, not a 0. Longer views use the summary of every minute, which lists every process that used at least 0.01 s of CPU time.
 - **Menu bar** (Settings › General, off by default): the CPU load at a glance, orange after a spike and red after an alert. Its panel has load and frequency per tier and the five busiest apps. With only the menu-bar item, Metron samples every 2 seconds and uses about 1% of one core, against about 5% with its window open.
 - **Alerts** (Settings): "processes named `cargo*` above 300 % for 10 s" logs an event, marks the graph and can post a notification. Alerts only watch.
 - **Pinning:** pin a process name (right-click a row) to keep it at the top of the grid and draw it on the graph.
@@ -266,10 +270,10 @@ cd apple && xcodegen && open Metron.xcodeproj
 
 `scripts/snapshot-tests.sh` draws each of the app's screens off screen from made-up data, in light and dark, and compares it with the saved picture in `apple/MetronSnapshotTests/__Snapshots__`. When a screen differs, `build/snapshot-failures` holds the saved picture, the new one and the difference.
 
-- **What the window costs:** `scripts/ui-cost.sh` counts the instructions one tick takes, with busy made-up data that is the same every time. Compare it with the commit before yours. It shows a window for a few seconds.
+- **What the window costs:** `scripts/ui-cost.sh` counts the instructions one tick takes, with busy made-up data that is the same every time. Compare it with the commit before yours. It also counts one redraw of the Timeline. It shows a window for a few seconds.
 - **After an intended change:** `scripts/snapshot-tests.sh --record`, then look at the changed pictures before you commit them.
 - **After a macOS update:** fonts and controls change, so the tests are skipped until you record again. Do that from a clean checkout.
-- **`TimelineTests.swift`** checks what the Timeline does rather than how it looks: moving, stepping, clicking and dragging. The clicks go to a window outside the screen, so your pointer stays yours.
+- **`TimelineTests.swift`** checks what the Timeline does rather than how it looks: moving, stepping, zooming, clicking and dragging. The clicks go to a window outside the screen, so your pointer stays yours.
 - **`metron top`** has saved frames in `crates/metron-cli/tests/snapshots`, checked by `cargo test`. `UPDATE_SNAPSHOTS=1 cargo test` rewrites them.
 
 The tests use [swift-snapshot-testing](https://github.com/pointfreeco/swift-snapshot-testing) in a project of their own (`apple/snapshot-tests.yml`), so building the app never downloads it.
@@ -279,7 +283,8 @@ The tests use [swift-snapshot-testing](https://github.com/pointfreeco/swift-snap
 1. Bump `version` in `Cargo.toml` and `MARKETING_VERSION` in `apple/project.yml` (the packaging script refuses mismatches), and add a `CHANGELOG.md` entry.
 2. `scripts/package-app.sh` builds the Release app and signs it ad hoc with the hardened runtime. It writes `dist/Metron-<version>.dmg`, its `.sha256` and `dist/release-notes.md`. Releases aren't notarized.
 3. Check by hand what the tests can't, in the app from the DMG:
-   - Timeline: click a moment, step with ← and →, drag across a stretch and zoom into it.
+   - Timeline: click a moment, step with ← and →, drag across a stretch and zoom into it. Click two names in the table, switch to Network, then zoom with ⌘-scroll and with a pinch.
+   - Alerts: with the recorder on, set one that fires soon (`*` above 50% for 5 s, with a notification). Click the notification: the Timeline opens at that moment. Do it again with every window closed and only the menu-bar item left.
    - Menu bar: turn the item on in Settings › General and close every window. The Dock icon goes, the item stays. Click it and choose Open Metron: the window and the Dock icon come back.
    - Turn the item off and close the window: Metron quits.
    - List: switch to Apps, open one, close a row in the tree and press Space to hold the order. Quit a harmless process (`sleep 600`) with a right-click.

@@ -14,12 +14,14 @@
 //! from the records, never from the clock.
 
 mod csv;
+mod lines;
 mod names;
 mod read;
 mod record;
 mod store;
 mod timeline;
 
+pub use lines::{Figure, LinePoint, ProcessLine};
 pub use read::{History, Info, Reader};
 pub use record::{
     Battery, DiskTraffic, Header, MIN_CPU_PCT, Mean, Memory, Minute, MinuteProcess, MinuteTier,

@@ -47,6 +47,31 @@ impl Timeline {
         Ok(view.into())
     }
 
+    /// A line per name, in the same points as `view`.
+    pub fn process_lines(
+        &self,
+        names: Vec<String>,
+        figure: Figure,
+        from_ms: u64,
+        to_ms: u64,
+        points: u32,
+    ) -> Result<Vec<ProcessLine>, MetronError> {
+        let lines = self
+            .inner
+            .process_lines(&names, figure.into(), from_ms, to_ms, points)
+            .map_err(failed)?;
+        Ok(lines.into_iter().map(ProcessLine::from).collect())
+    }
+
+    /// The names an alert's pattern meant at a time, busiest first.
+    pub fn names_matching(
+        &self,
+        pattern: String,
+        time_ms: u64,
+    ) -> Result<Vec<String>, MetronError> {
+        self.inner.names_matching(&pattern, time_ms).map_err(failed)
+    }
+
     /// The record closest to a time; `None` when nothing was recorded then.
     pub fn moment(&self, time_ms: u64) -> Result<Option<HistoryMoment>, MetronError> {
         let moment = self.inner.moment(time_ms).map_err(failed)?;
@@ -98,6 +123,36 @@ pub struct HistoryPoint {
     pub tiers: Vec<Mean>,
     pub pressure_pct: Option<Mean>,
     pub chip_w: Option<Mean>,
+    pub gpu_pct: Option<Mean>,
+    /// Bytes per second, received and sent together.
+    pub traffic: Option<Mean>,
+}
+
+/// What a process's line shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum Figure {
+    /// Percent of one core.
+    Cpu,
+    /// Percent of the GPU's time.
+    Gpu,
+    /// Bytes per second, received and sent together.
+    Network,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct LinePoint {
+    pub time_ms: u64,
+    /// A line only connects points of the same segment.
+    pub segment: u32,
+    pub value: Mean,
+}
+
+/// Every process of one name together.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ProcessLine {
+    pub name: String,
+    /// Empty when nothing is known about this name in that time.
+    pub points: Vec<LinePoint>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -199,6 +254,32 @@ impl From<mh::ViewPoint> for HistoryPoint {
             tiers: p.tiers.into_iter().map(Mean::from).collect(),
             pressure_pct: p.pressure_pct.map(Mean::from),
             chip_w: p.chip_w.map(Mean::from),
+            gpu_pct: p.gpu_pct.map(Mean::from),
+            traffic: p.traffic.map(Mean::from),
+        }
+    }
+}
+
+impl From<Figure> for mh::Figure {
+    fn from(f: Figure) -> Self {
+        match f {
+            Figure::Cpu => Self::Cpu,
+            Figure::Gpu => Self::Gpu,
+            Figure::Network => Self::Network,
+        }
+    }
+}
+
+impl From<mh::ProcessLine> for ProcessLine {
+    fn from(l: mh::ProcessLine) -> Self {
+        let points = l.points.into_iter().map(|p| LinePoint {
+            time_ms: p.time_ms,
+            segment: p.segment,
+            value: p.value.into(),
+        });
+        Self {
+            name: l.name,
+            points: points.collect(),
         }
     }
 }

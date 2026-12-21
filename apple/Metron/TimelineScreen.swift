@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 /// moment or the totals of a stretch.
 struct TimelineScreen: View {
     let model: TimelineModel
+    /// Where the pointer is at first, for the pictures.
+    var pointer: CGFloat?
     @FocusState private var graphFocused: Bool
 
     var body: some View {
@@ -24,7 +26,7 @@ struct TimelineScreen: View {
                     graphs
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .frame(minHeight: 200, idealHeight: 280, maxHeight: 460)
+                        .frame(minHeight: splits ? 270 : 200, idealHeight: splits ? 360 : 280, maxHeight: 560)
                     TimelineDetail(model: model)
                         .frame(maxWidth: .infinity, minHeight: 160, maxHeight: .infinity)
                 }
@@ -33,9 +35,16 @@ struct TimelineScreen: View {
         .task { await model.follow() }
     }
 
+    /// Processes' CPU has a graph of its own: 100 % is one core there, and
+    /// the whole Mac above it.
+    private var splits: Bool { model.figure == .cpu && !model.drawn.isEmpty }
+
     @ViewBuilder private var graphs: some View {
         if let graph = model.graph {
-            TimelineGraphs(model: model, graph: graph, range: model.shownRange)
+            TimelineGraphs(
+                model: model, graph: graph, range: model.shownRange,
+                figure: model.figure, drawn: model.drawn, lines: model.lines, pointer: pointer
+            )
                 .focusable()
                 .focusEffectDisabled()
                 .focused($graphFocused)
@@ -173,22 +182,45 @@ private struct NothingRecorded: View {
 
 // MARK: Graphs
 
-/// The load graph and the power graph under it, on the same time axis.
+/// The load graph, the processes' lines and the power graph under them, on
+/// the same time axis.
 private struct TimelineGraphs: View {
     let model: TimelineModel
     let graph: HistoryView
     let range: TimelineRange
+    let figure: Figure
+    let drawn: DrawnNames
+    /// Until the ones for `figure` are read, those of another.
+    let lines: TimelineModel.Lines
+    let pointer: CGFloat?
 
     var body: some View {
-        let data = TimelineData(graph, range)
+        let data = TimelineData(graph, range, figure: figure)
+        let lines = lines.figure == figure ? lines.all : []
         let marks = GraphMarkers(
             window: range.from...range.to, events: graph.events, recordings: [],
             groupedBy: range.length / 300
         )
         VStack(alignment: .leading, spacing: 4) {
-            TimelineLegend(tiers: graph.tiers, hasPressure: !data.pressure.isEmpty)
-            LoadChart(data: data, markers: marks.markers) { proxy in
-                TimelineOverlay(model: model, proxy: proxy, markers: marks.markers, showsDay: range.length > 86_400)
+            TimelineLegend(
+                figure: figure, tiers: graph.tiers, hasPressure: !data.pressure.isEmpty, hasPower: !data.power.isEmpty
+            ) { figure in Task { await model.show(figure) } }
+            if figure == .cpu {
+                LoadChart(data: data, isLast: data.power.isEmpty && drawn.isEmpty, markers: marks.markers) { proxy in
+                    TimelineOverlay(model: model, proxy: proxy, markers: marks.markers, showsDay: range.length > 86_400)
+                }
+            }
+            if !drawn.isEmpty {
+                DrawnLegend(drawn: drawn, lines: lines, figure: figure) { name in Task { await model.toggle(name) } }
+            }
+            if figure != .cpu || !drawn.isEmpty {
+                let curves = LineData(lines, drawn: drawn, figure: figure, mac: data.mac)
+                LinesChart(data: data, curves: curves, showsTimes: data.power.isEmpty) { proxy in
+                    TimelineOverlay(
+                        model: model, proxy: proxy, markers: [], showsDay: range.length > 86_400, curves: curves,
+                        pointer: pointer
+                    )
+                }
             }
             if !data.power.isEmpty {
                 PowerChart(data: data) { proxy in
@@ -210,6 +242,8 @@ private struct TimelineGraphs: View {
 
 private struct LoadChart<Overlay: View>: View {
     let data: TimelineData
+    /// Nothing below it has the times.
+    let isLast: Bool
     let markers: [GraphMarker]
     @ViewBuilder let overlay: (ChartProxy) -> Overlay
 
@@ -218,13 +252,7 @@ private struct LoadChart<Overlay: View>: View {
             GapMarks(gaps: data.gaps)
             // From the average up to the peak: short spikes stay visible
             // however much time one point covers.
-            ForEach(data.peaks) { p in
-                AreaMark(
-                    x: .value("Time", p.time), yStart: .value("Average", p.low), yEnd: .value("Peak", p.value),
-                    series: .value("Series", p.series)
-                )
-                .foregroundStyle(TierStyle.total.opacity(0.14))
-            }
+            PeakBand(points: data.peaks, color: TierStyle.total.opacity(0.14))
             LineMarks(points: data.pressure, color: TierStyle.memory, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [1, 3]))
             ForEach(data.tiers.indices, id: \.self) { i in
                 LineMarks(points: data.tiers[i], color: TierStyle.color(i), style: StrokeStyle(lineWidth: 1.5))
@@ -237,9 +265,41 @@ private struct LoadChart<Overlay: View>: View {
             }
         }
         .chartYScale(domain: 0...100)
-        .modifier(TimelineAxes(data: data, unit: "%", values: [50, 100], showsTimes: data.power.isEmpty))
+        .modifier(TimelineAxes(data: data, values: [50, 100], showsTimes: isLast) { "\(Int($0))%" })
         .chartOverlay { overlay($0) }
         .accessibilityLabel("Recorded CPU, tier load and memory pressure")
+    }
+}
+
+/// Processes, and for GPU and network the whole Mac, which is measured in
+/// the same unit.
+private struct LinesChart<Overlay: View>: View {
+    let data: TimelineData
+    let curves: LineData
+    let showsTimes: Bool
+    @ViewBuilder let overlay: (ChartProxy) -> Overlay
+
+    var body: some View {
+        Chart {
+            GapMarks(gaps: data.gaps)
+            // One line has room for its peaks, several would hide each other.
+            PeakBand(points: curves.peaks, color: curves.peakColor.opacity(0.2))
+            LineMarks(points: curves.mac, color: TierStyle.total, style: StrokeStyle(lineWidth: 1.5))
+            ForEach(curves.lines, id: \.name) { line in
+                LineMarks(points: line.points, color: line.color, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+            }
+        }
+        .chartYScale(domain: 0...curves.top)
+        .modifier(TimelineAxes(
+            data: data, values: [curves.top / 2, curves.top], showsTimes: showsTimes, label: curves.axisLabel
+        ))
+        .chartOverlay { overlay($0) }
+        .overlay {
+            if curves.isEmpty {
+                Text("No \(curves.figure.title) figures in this time").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityLabel("Recorded \(curves.figure.title) of \(curves.spoken)")
     }
 }
 
@@ -250,17 +310,11 @@ private struct PowerChart<Overlay: View>: View {
     var body: some View {
         Chart {
             GapMarks(gaps: data.gaps)
-            ForEach(data.powerPeaks) { p in
-                AreaMark(
-                    x: .value("Time", p.time), yStart: .value("Average", p.low), yEnd: .value("Peak", p.value),
-                    series: .value("Series", p.series)
-                )
-                .foregroundStyle(.orange.opacity(0.18))
-            }
+            PeakBand(points: data.powerPeaks, color: .orange.opacity(0.18))
             LineMarks(points: data.power, color: .orange, style: StrokeStyle(lineWidth: 1.5))
         }
         .chartYScale(domain: 0...data.maxWatts)
-        .modifier(TimelineAxes(data: data, unit: " W", values: [data.maxWatts], showsTimes: true))
+        .modifier(TimelineAxes(data: data, values: [data.maxWatts], showsTimes: true) { "\(Int($0)) W" })
         .chartOverlay { overlay($0) }
         .accessibilityLabel("Recorded chip power")
     }
@@ -277,32 +331,47 @@ private struct GapMarks: ChartContent {
     }
 }
 
+/// From the average up to the peak.
+private struct PeakBand: ChartContent {
+    let points: [TimelineData.Point]
+    let color: Color
+
+    var body: some ChartContent {
+        AreaPlot(
+            points, x: .value("Time", \.time), yStart: .value("Average", \.low), yEnd: .value("Peak", \.value),
+            series: .value("Series", \.series)
+        )
+        .foregroundStyle(color)
+    }
+}
+
 private struct LineMarks: ChartContent {
     let points: [TimelineData.Point]
     let color: Color
     let style: StrokeStyle
 
     var body: some ChartContent {
-        ForEach(points) { p in
-            LineMark(x: .value("Time", p.time), y: .value("Value", p.value), series: .value("Series", p.series))
+        // One plot for the whole line: a mark per point costs far more.
+        LinePlot(
+            points, x: .value("Time", \.time), y: .value("Value", \.value), series: .value("Series", \.series)
+        )
+        .foregroundStyle(color)
+        .lineStyle(style)
+        ForEach(points.filter(\.isAlone)) { p in
+            PointMark(x: .value("Time", p.time), y: .value("Value", p.value))
                 .foregroundStyle(color)
-                .lineStyle(style)
-            if p.isAlone {
-                PointMark(x: .value("Time", p.time), y: .value("Value", p.value))
-                    .foregroundStyle(color)
-                    .symbolSize(8)
-            }
+                .symbolSize(8)
         }
     }
 }
 
-/// Both graphs share these, and the labels have a fixed width: that keeps
+/// All graphs share these, and the labels have a fixed width: that keeps
 /// their plots exactly on top of each other.
 private struct TimelineAxes: ViewModifier {
     let data: TimelineData
-    let unit: String
     let values: [Double]
     let showsTimes: Bool
+    let label: (Double) -> String
 
     func body(content: Content) -> some View {
         content
@@ -311,7 +380,7 @@ private struct TimelineAxes: ViewModifier {
                 AxisMarks(values: .automatic(desiredCount: 8)) { value in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
                     if showsTimes, let time = value.as(Date.self) {
-                        AxisValueLabel { Text(label(time)).font(.caption2) }
+                        AxisValueLabel { Text(clock(time)).font(.caption2) }
                     }
                 }
             }
@@ -320,7 +389,7 @@ private struct TimelineAxes: ViewModifier {
                     AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
                     AxisValueLabel {
                         if let v = value.as(Double.self) {
-                            Text("\(Int(v))\(unit)").font(.caption2).frame(width: 34, alignment: .leading)
+                            Text(label(v)).font(.caption2).lineLimit(1).frame(width: 40, alignment: .leading)
                         }
                     }
                 }
@@ -329,7 +398,7 @@ private struct TimelineAxes: ViewModifier {
             .transaction { $0.animation = nil }
     }
 
-    private func label(_ time: Date) -> String {
+    private func clock(_ time: Date) -> String {
         let days = data.window.upperBound.timeIntervalSince(data.window.lowerBound) / 86_400
         return days > 1.5
             ? time.formatted(.dateTime.weekday(.abbreviated).day())
@@ -338,20 +407,40 @@ private struct TimelineAxes: ViewModifier {
 }
 
 private struct TimelineLegend: View {
+    let figure: Figure
     let tiers: [String]
     let hasPressure: Bool
+    let hasPower: Bool
+    let show: (Figure) -> Void
 
     var body: some View {
         HStack(spacing: 12) {
-            item("CPU", TierStyle.total)
-            ForEach(Array(tiers.enumerated()), id: \.offset) { i, name in item(name, TierStyle.color(i)) }
-            if hasPressure { item("Memory pressure", TierStyle.memory, dash: [1, 3]) }
-            item("Chip power", .orange)
-            Spacer()
-            Text("Click for a moment, drag for a range")
-                .foregroundStyle(.tertiary)
+            Picker("Figure", selection: Binding(get: { figure }, set: { show($0) })) {
+                ForEach(Figure.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+            .help("What the graph shows, of the whole Mac and of the processes you pick below")
+            if figure == .cpu {
+                item("CPU", TierStyle.total)
+                ForEach(Array(tiers.enumerated()), id: \.offset) { i, name in item(name, TierStyle.color(i)) }
+                if hasPressure { item("Memory pressure", TierStyle.memory, dash: [1, 3]) }
+            } else {
+                item("This Mac", TierStyle.total)
+            }
+            if hasPower { item("Chip power", .orange) }
+            ViewThatFits(in: .horizontal) {
+                Text("Click for a moment, drag for a range, ⌘-scroll to zoom").fixedSize()
+                Text("⌘-scroll to zoom").fixedSize()
+                Color.clear.frame(width: 0, height: 0)
+            }
+            .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .font(.caption)
+        .lineLimit(1)
     }
 
     private func item(_ name: String, _ color: Color, dash: [CGFloat] = []) -> some View {
@@ -367,6 +456,52 @@ private struct TimelineLegend: View {
     }
 }
 
+/// The names drawn as lines. A click on one takes it away.
+private struct DrawnLegend: View {
+    let drawn: DrawnNames
+    let lines: [ProcessLine]
+    let figure: Figure
+    let remove: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ForEach(drawn.entries, id: \.name) { entry in
+                let isUnknown = lines.first { $0.name == entry.name }?.points.isEmpty == true
+                Button { remove(entry.name) } label: {
+                    HStack(spacing: 4) {
+                        Capsule().fill(LineStyle.color(entry.slot)).frame(width: 14, height: 2)
+                        Text(isUnknown ? "\(entry.name) (none)" : entry.name)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Image(systemName: "xmark").imageScale(.small).foregroundStyle(.tertiary)
+                    }
+                    .foregroundStyle(.secondary)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .help(isUnknown
+                    ? "It used none in this time, or macOS doesn't say how much. Click to take it away."
+                    : "Click to take “\(entry.name)” out of the graph")
+                .accessibilityLabel("Take \(entry.name) out of the graph")
+            }
+            Spacer(minLength: 0)
+            Text(note).foregroundStyle(.tertiary).fixedSize()
+                .help("Up to 3 hours, a line is drawn from records that list the ten busiest processes. "
+                    + "A gap means the process wasn't among them, so nobody knows what it used.")
+        }
+        .font(.caption)
+        .padding(.top, 2)
+    }
+
+    private var note: String {
+        switch figure {
+        case .cpu: "100% is one core"
+        case .gpu: "Share of the GPU's time"
+        case .network: "Per second, received and sent together"
+        }
+    }
+}
+
 /// Above a graph: the selection, and the pointer. It is the only part that
 /// changes while dragging.
 private struct TimelineOverlay: View {
@@ -374,7 +509,11 @@ private struct TimelineOverlay: View {
     let proxy: ChartProxy
     let markers: [GraphMarker]
     let showsDay: Bool
+    /// What the pointer reads out.
+    var curves: LineData?
     @State private var hovered: Date?
+    /// Points from the plot's left edge.
+    @State var pointer: CGFloat?
 
     /// How close, in points, a click must be to a mark to mean it.
     private static let reach: CGFloat = 6
@@ -384,8 +523,17 @@ private struct TimelineOverlay: View {
             let plot = proxy.plotFrame.map { geo[$0] } ?? .zero
             ZStack(alignment: .topLeading) {
                 selection(plot)
-                MarkerHover(proxy: proxy, markers: markers, hovered: $hovered, showsDay: showsDay)
+                if let curves {
+                    CurveHover(proxy: proxy, plot: plot, curves: curves, showsDay: showsDay, pointer: $pointer)
+                } else {
+                    MarkerHover(proxy: proxy, markers: markers, hovered: $hovered, showsDay: showsDay)
+                }
             }
+            .background(ZoomCatcher { factor, x in
+                guard plot.width > 0 else { return }
+                let share = (x - plot.minX) / plot.width
+                Task { await model.zoom(by: factor, at: share) }
+            })
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -398,7 +546,9 @@ private struct TimelineOverlay: View {
                         model.drag = nil
                         if let part {
                             Task { await model.select(part) }
-                        } else if let time = clicked(drag.location.x - plot.minX, plot) {
+                        } else if let mark = clickedMark(drag.location.x - plot.minX) {
+                            Task { await model.select(mark) }
+                        } else if let time = time(drag.location.x - plot.minX, plot) {
                             Task { await model.select(time) }
                         }
                     }
@@ -447,12 +597,11 @@ private struct TimelineOverlay: View {
     }
 
     /// A mark near the pointer wins: its time is a record's exact time.
-    private func clicked(_ x: CGFloat, _ plot: CGRect) -> Date? {
-        let near = markers
-            .compactMap { m in proxy.position(forX: m.time).map { (m.time, abs($0 - x)) } }
+    private func clickedMark(_ x: CGFloat) -> GraphMarker? {
+        markers
+            .compactMap { m in proxy.position(forX: m.time).map { (m, abs($0 - x)) } }
             .filter { $0.1 <= Self.reach }
-            .min { $0.1 < $1.1 }
-        return near?.0 ?? time(x, plot)
+            .min { $0.1 < $1.1 }?.0
     }
 }
 
@@ -479,8 +628,10 @@ private struct TimelineData {
     let power: [Point]
     let powerPeaks: [Point]
     let maxWatts: Double
+    /// The whole Mac's line for GPU or network.
+    let mac: [Point]
 
-    init(_ view: HistoryView, _ range: TimelineRange) {
+    init(_ view: HistoryView, _ range: TimelineRange, figure: Figure) {
         window = range.from...range.to
         gaps = view.gaps.map { Date(ms: $0.fromMs)...Date(ms: $0.toMs) }
         let points = view.points
@@ -510,8 +661,209 @@ private struct TimelineData {
         pressure = line("pressure") { $0.pressurePct }
         power = line("power") { $0.chipW }
         powerPeaks = band("watts") { $0.chipW }
+        mac = switch figure {
+        case .cpu: []
+        case .gpu: line("mac") { $0.gpuPct }
+        case .network: line("mac") { $0.traffic }
+        }
         let peak = points.compactMap { $0.chipW?.max }.max() ?? 0
         // 10, 20, 50, 100 …: a scale that doesn't jump about while following.
         maxWatts = [5, 10, 20, 50, 100, 200, 500].first { $0 >= peak } ?? peak.rounded(.up)
+    }
+}
+
+/// The processes' lines as chart points.
+private struct LineData {
+    struct Line {
+        let name: String
+        let color: Color
+        let points: [TimelineData.Point]
+    }
+
+    let figure: Figure
+    let lines: [Line]
+    let mac: [TimelineData.Point]
+    /// Average to peak, when there is only one line.
+    let peaks: [TimelineData.Point]
+    let peakColor: Color
+    let top: Double
+
+    init(_ lines: [ProcessLine], drawn: DrawnNames, figure: Figure, mac: [TimelineData.Point]) {
+        self.figure = figure
+        self.mac = mac
+        self.lines = lines.compactMap { line in
+            guard let slot = drawn.slot(line.name) else { return nil }
+            var counts: [UInt32: Int] = [:]
+            for p in line.points { counts[p.segment, default: 0] += 1 }
+            let points = line.points.enumerated().map { i, p in
+                TimelineData.Point(
+                    id: i, time: Date(ms: p.timeMs), value: p.value.avg, series: "\(slot)-\(p.segment)",
+                    isAlone: counts[p.segment] == 1
+                )
+            }
+            return Line(name: line.name, color: LineStyle.color(slot), points: points)
+        }
+        peaks = mac.isEmpty && lines.count == 1
+            ? lines[0].points.enumerated().map { i, p in
+                TimelineData.Point(
+                    id: i, time: Date(ms: p.timeMs), value: p.value.max, low: p.value.avg, series: "peak-\(p.segment)"
+                )
+            }
+            : []
+        peakColor = self.lines.first?.color ?? .clear
+        let all = [mac, peaks] + self.lines.map(\.points)
+        top = figure.top(peak: all.lazy.flatMap { $0 }.map(\.value).max() ?? 0)
+    }
+
+    var isEmpty: Bool { mac.isEmpty && lines.allSatisfy(\.points.isEmpty) }
+    var spoken: String { ((mac.isEmpty ? [] : ["this Mac"]) + lines.map(\.name)).joined(separator: ", ") }
+
+    /// Without "/s", which has no room there.
+    func axisLabel(_ value: Double) -> String {
+        figure == .network ? String(figure.text(value).dropLast(2)) : "\(Int(value))%"
+    }
+
+    /// Every line's figure at `time`, largest first; none where it has a gap
+    /// of more than `reach` seconds.
+    func figures(at time: Date, reach: TimeInterval) -> [(name: String, color: Color, value: Double)] {
+        func value(_ points: [TimelineData.Point]) -> Double? {
+            var (low, high) = (0, points.count)
+            while low < high {
+                let middle = (low + high) / 2
+                if points[middle].time < time { low = middle + 1 } else { high = middle }
+            }
+            let near = [low - 1, low].filter(points.indices.contains).map { points[$0] }
+                .min { abs($0.time.timeIntervalSince(time)) < abs($1.time.timeIntervalSince(time)) }
+            return near.flatMap { abs($0.time.timeIntervalSince(time)) <= reach ? $0.value : nil }
+        }
+        let own = lines.compactMap { line in value(line.points).map { (line.name, line.color, $0) } }
+        return (value(mac).map { [("This Mac", TierStyle.total, $0)] } ?? []) + own.sorted { $0.2 > $1.2 }
+    }
+}
+
+/// The lines' figures under the pointer.
+private struct CurveHover: View {
+    let proxy: ChartProxy
+    let plot: CGRect
+    let curves: LineData
+    let showsDay: Bool
+    @Binding var pointer: CGFloat?
+
+    private static let width: CGFloat = 220
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(.clear)
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let point):
+                        let x = point.x - plot.minX
+                        pointer = x >= 0 && x <= plot.width ? x : nil
+                    case .ended:
+                        pointer = nil
+                    }
+                }
+            if let pointer, let time = proxy.value(atX: pointer, as: Date.self),
+               let next = proxy.value(atX: pointer + 6, as: Date.self)
+            {
+                let figures = curves.figures(at: time, reach: max(next.timeIntervalSince(time), 10))
+                if !figures.isEmpty {
+                    let left = plot.minX + pointer
+                    Rectangle().fill(.secondary)
+                        .frame(width: 1, height: plot.height)
+                        .offset(x: left, y: plot.minY)
+                    bubble(time, figures)
+                        .frame(width: Self.width)
+                        .fixedSize()
+                        .offset(x: left + 8 + Self.width > plot.maxX ? max(0, left - 8 - Self.width) : left + 8, y: plot.minY + 2)
+                }
+            }
+        }
+        .allowsHitTesting(true)
+    }
+
+    private func bubble(_ time: Date, _ figures: [(name: String, color: Color, value: Double)]) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(time.formatted(date: showsDay ? .abbreviated : .omitted, time: .shortened)).foregroundStyle(.secondary)
+            ForEach(figures, id: \.name) { figure in
+                HStack(spacing: 5) {
+                    Capsule().fill(figure.color).frame(width: 10, height: 2)
+                    Text(figure.name).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    Text(curves.figure.text(figure.value))
+                }
+            }
+        }
+        .font(.caption)
+        .monospacedDigit()
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(.regularMaterial, in: .rect(cornerRadius: 6))
+        .allowsHitTesting(false)
+    }
+}
+
+/// Pinching and ⌘-scrolling over a graph. SwiftUI has no scroll events, and
+/// a view on top that took them would take the clicks as well, so this
+/// watches the events on their way to the window.
+struct ZoomCatcher: NSViewRepresentable {
+    /// How many times as much time to show, and where the pointer is.
+    let zoom: @MainActor (_ factor: Double, _ x: CGFloat) -> Void
+
+    func makeNSView(context: Context) -> CatcherView { CatcherView() }
+    func updateNSView(_ view: CatcherView, context: Context) { view.zoom = zoom }
+
+    /// Nil for an event that isn't about zooming.
+    nonisolated static func factor(
+        _ type: NSEvent.EventType, magnification: CGFloat = 0, deltaY: CGFloat = 0, isPrecise: Bool = true,
+        command: Bool = false
+    ) -> Double? {
+        switch type {
+        case .magnify:
+            return exp(-magnification)
+        case .scrollWheel where command:
+            // A wheel counts notches, a trackpad points.
+            return exp(-deltaY * (isPrecise ? 0.006 : 0.12))
+        default:
+            return nil
+        }
+    }
+
+    final class CatcherView: NSView {
+        var zoom: @MainActor (Double, CGFloat) -> Void = { _, _ in }
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) { [weak self] event in
+                MainActor.assumeIsolated { self?.take(event) == true } ? nil : event
+            }
+        }
+
+        isolated deinit { stop() }
+
+        private func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        /// Whether the event was meant for this graph.
+        private func take(_ event: NSEvent) -> Bool {
+            guard event.window === window else { return false }
+            let place = convert(event.locationInWindow, from: nil)
+            guard bounds.contains(place) else { return false }
+            let isScroll = event.type == .scrollWheel
+            guard let factor = ZoomCatcher.factor(
+                event.type, magnification: isScroll ? 0 : event.magnification,
+                deltaY: isScroll ? event.scrollingDeltaY : 0,
+                isPrecise: isScroll && event.hasPreciseScrollingDeltas, command: event.modifierFlags.contains(.command)
+            ) else { return false }
+            if factor != 1 { zoom(factor, place.x) }
+            return true
+        }
     }
 }

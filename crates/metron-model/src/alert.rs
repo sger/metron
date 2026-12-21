@@ -26,11 +26,16 @@ pub struct AlertRule {
     pub notify: bool,
 }
 
+/// `*` in the pattern matches anything; case doesn't count.
+pub(crate) fn name_matches(pattern: &str, name: &str) -> bool {
+    glob(&lowercase(pattern), &lowercase(name))
+}
+
 impl AlertRule {
     /// Compares character by character, so "é" as one character doesn't
     /// match "e" plus an accent.
     pub fn matches(&self, name: &str) -> bool {
-        glob(&lowercase(&self.name_match), &lowercase(name))
+        name_matches(&self.name_match, name)
     }
 }
 

@@ -16,7 +16,7 @@ struct HistoryGraph: View {
     let events: EventLog
     let recordings: [RecordingSpan]
     /// Opens a moment in the Timeline, if it was recorded.
-    var openMoment: ((Date) -> Void)?
+    var openMoment: ((Date, _ about: [String]) -> Void)?
     /// Where the pointer is at first, for the pictures.
     var pointer: CGFloat?
 

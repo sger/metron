@@ -72,7 +72,7 @@ struct MomentHover: View {
     let history: SystemHistory
     let markers: [GraphMarker]
     /// Nil when nothing records in the background.
-    let openMoment: ((Date) -> Void)?
+    let openMoment: ((Date, _ about: [String]) -> Void)?
     /// Points from the plot's left edge.
     @State var pointer: CGFloat?
 
@@ -96,7 +96,12 @@ struct MomentHover: View {
                     }
                 }
                 .onTapGesture { location in
-                    if let time = moment(location.x - plot.minX)?.time { openMoment?(time) }
+                    let x = location.x - plot.minX
+                    if let mark = marker(x) {
+                        openMoment?(mark.time, mark.names)
+                    } else if let time = moment(x)?.time {
+                        openMoment?(time, [])
+                    }
                 }
             if let pointer, let point = moment(pointer), let x = proxy.position(forX: point.time) {
                 let left = x + plot.minX

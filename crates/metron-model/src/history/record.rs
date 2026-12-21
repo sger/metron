@@ -19,8 +19,8 @@ pub const MIN_CPU_PCT: f64 = 0.5;
 /// among those already…
 pub const TOP_OTHERS: usize = 3;
 /// …with at least this much.
-const MIN_GPU_PCT: f64 = 0.5;
-const MIN_BYTES_PER_S: f64 = 1000.0;
+pub(super) const MIN_GPU_PCT: f64 = 0.5;
+pub(super) const MIN_BYTES_PER_S: f64 = 1000.0;
 /// A minute lists the names that used at least this much CPU time, started,
 /// exited or spiked.
 const MIN_CPU_SECONDS: f64 = 0.01;
@@ -31,7 +31,7 @@ fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
 
-fn round2(v: f64) -> f64 {
+pub(super) fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 

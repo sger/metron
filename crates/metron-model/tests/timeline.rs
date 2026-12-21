@@ -6,10 +6,10 @@ use std::fs;
 
 use common::history::{DAY, Dir, HOUR, TEN, busy, header, ms, record, tick, writer};
 use common::{read_over, row, started, using};
-use metron_model::history::{Moment, Recorder, Timeline, ViewPoint};
+use metron_model::history::{Figure, LinePoint, Moment, Recorder, Timeline, ViewPoint};
 use metron_model::{EventKind, InsightRow};
 use metron_sampler::record::Session;
-use metron_sampler::{DiskInfo, MemoryInfo, NetworkInfo, PowerInfo, Snapshot};
+use metron_sampler::{DiskInfo, MemoryInfo, NetworkInfo, PowerInfo, ProcessRow, Snapshot};
 
 const MIN: u64 = 60;
 
@@ -279,6 +279,177 @@ fn files_that_grow_or_go_are_read_again() {
     assert_eq!(count(), 0);
 }
 
+// MARK: Lines of single processes
+
+/// Ticks from `from` until before `to` with whatever `processes` says.
+fn fill_with(dir: &Dir, from: u64, to: u64, processes: impl Fn(u64) -> Vec<ProcessRow>) {
+    let (mut recorder, mut writer) = (Recorder::default(), writer(&dir.0));
+    for t in (from..to).step_by(2) {
+        writer.write(&recorder.ingest(&tick(t, processes(t)), None));
+    }
+    assert_eq!(writer.error(), None);
+}
+
+/// One name's line.
+fn line(
+    t: &Timeline,
+    name: &str,
+    figure: Figure,
+    (from, to): (u64, u64),
+    n: u32,
+) -> Vec<LinePoint> {
+    let names = [name.to_owned()];
+    let mut lines = t
+        .process_lines(&names, figure, ms(from), ms(to), n)
+        .unwrap();
+    assert_eq!((lines.len(), lines[0].name.as_str()), (1, name));
+    lines.remove(0).points
+}
+
+fn averages(points: &[LinePoint]) -> Vec<f64> {
+    points.iter().map(|p| p.value.avg).collect()
+}
+
+#[test]
+fn a_line_adds_up_a_name_in_the_views_buckets() {
+    let dir = Dir::new();
+    // Two of the same name, once busy for one tick.
+    fill_with(&dir, TEN + 2, TEN + HOUR + 2, |t| {
+        let cpu = if t == TEN + 1000 { 300.0 } else { 20.0 };
+        vec![started(7, "cargo", cpu, 5), started(8, "cargo", 10.0, 5)]
+    });
+    let t = Timeline::open(&dir.0);
+    let points = line(&t, "cargo", Figure::Cpu, (TEN, TEN + HOUR), 60);
+    let view = t.view(ms(TEN), ms(TEN + HOUR), 60).unwrap();
+    let times = |p: &[LinePoint]| p.iter().map(|p| p.time_ms).collect::<Vec<_>>();
+    let expected: Vec<_> = view.points.iter().map(|p| p.time_ms).collect();
+    assert_eq!(times(&points), expected);
+    assert!(points.iter().all(|p| p.segment == 0));
+    let busy = points[16].value;
+    assert_eq!((busy.avg, busy.max), (39.33, 310.0));
+    assert_eq!((points[0].value.avg, points[0].value.max), (30.0, 30.0));
+}
+
+/// Idle, a process drops off the list. That is only a gap when the list was
+/// full: then nobody knows what it used.
+#[test]
+fn an_unlisted_process_is_zero_or_a_gap() {
+    let dir = Dir::new();
+    let listed = |t: u64| (t - TEN) % 600 < 300;
+    fill_with(&dir, TEN + 2, TEN + 1202, |t| {
+        let crowd = if t > TEN + 600 { 10 } else { 3 };
+        let mut rows: Vec<_> = (0..crowd)
+            .map(|i| started(100 + i, &format!("busy{i}"), 50.0, 5))
+            .collect();
+        rows.push(started(
+            7,
+            "cargo",
+            if listed(t - 2) { 80.0 } else { 0.1 },
+            5,
+        ));
+        rows
+    });
+    let t = Timeline::open(&dir.0);
+    // Five minutes each: busy, idle on a short list, busy, off a full list.
+    let points = line(&t, "cargo", Figure::Cpu, (TEN, TEN + 1200), 4);
+    assert_eq!(averages(&points), [80.0, 0.0, 80.0]);
+    assert!(points.iter().all(|p| p.segment == 0));
+
+    // A bucket that is only partly known counts the rest as the most it can
+    // have been.
+    let points = line(&t, "cargo", Figure::Cpu, (TEN + 600, TEN + 1200), 1);
+    assert_eq!(averages(&points), [65.0]);
+    // A gap in the middle breaks the line.
+    fill_with(&dir, TEN + 1202, TEN + 1502, |_| {
+        vec![started(7, "cargo", 80.0, 5)]
+    });
+    let points = line(&t, "cargo", Figure::Cpu, (TEN, TEN + 1500), 5);
+    assert_eq!(averages(&points), [80.0, 0.0, 80.0, 80.0]);
+    let segments: Vec<_> = points.iter().map(|p| p.segment).collect();
+    assert_eq!(segments, [0, 0, 0, 1]);
+}
+
+#[test]
+fn beyond_three_hours_lines_come_from_minutes() {
+    let dir = Dir::new();
+    // Cargo runs for the first hour only; the Mac sleeps for the third.
+    let rows = |t: u64| {
+        let mut rows = vec![started(9, "zsh", 1.0, 5)];
+        if t < TEN + HOUR {
+            rows.push(started(7, "cargo", 200.0, 5));
+        }
+        rows
+    };
+    fill_with(&dir, TEN, TEN + 2 * HOUR, rows);
+    fill_with(&dir, TEN + 3 * HOUR, TEN + 4 * HOUR + 2, rows);
+    let t = Timeline::open(&dir.0);
+    let points = line(&t, "cargo", Figure::Cpu, (TEN, TEN + 4 * HOUR), 4);
+    // A written minute lists everyone, so not in it is 0.
+    let found: Vec<_> = points
+        .iter()
+        .map(|p| (p.value.avg.round(), p.segment))
+        .collect();
+    assert_eq!(found, [(200.0, 0), (0.0, 0), (0.0, 1)]);
+    // Samples tell the same story, but for the last one of the hour.
+    let short = line(&t, "cargo", Figure::Cpu, (TEN, TEN + 2 * HOUR), 2);
+    assert_eq!(averages(&short), [199.89, 0.0]);
+}
+
+/// GPU and network are read every ten seconds. The records between two
+/// readings say nothing about them and must not break the line.
+#[test]
+fn gpu_and_network_lines_cover_the_time_between_readings() {
+    let dir = Dir::new();
+    let (mut recorder, mut writer) = (Recorder::default(), writer(&dir.0));
+    for t in (TEN + 2..=TEN + 300).step_by(2) {
+        let mut row = started(7, "Safari", 5.0, 5);
+        let mut s = tick(t, Vec::new());
+        if (t - TEN).is_multiple_of(10) {
+            row = using(row, 40.0, 50_000.0, 1000.0);
+            (s.process_gpu, s.process_network) = (read_over(10.0), read_over(10.0));
+        }
+        s.processes = vec![row, using(row_of_root(), 25.0, 0.0, 0.0)];
+        s.processes[1].net_in_per_s = None;
+        s.processes[1].net_out_per_s = None;
+        writer.write(&recorder.ingest(&s, None));
+    }
+    let t = Timeline::open(&dir.0);
+    let range = (TEN, TEN + 300);
+    let gpu = line(&t, "Safari", Figure::Gpu, range, 100);
+    assert_eq!(gpu.len(), 30);
+    assert!(gpu.iter().all(|p| p.segment == 0 && p.value.avg == 40.0));
+    let network = line(&t, "Safari", Figure::Network, range, 100);
+    assert!(network.iter().all(|p| p.value.avg == 51_000.0));
+    // macOS says what the window server does on the GPU, but not its CPU.
+    assert_eq!(line(&t, "WindowServer", Figure::Gpu, range, 100).len(), 30);
+    for figure in [Figure::Cpu, Figure::Network] {
+        assert!(line(&t, "WindowServer", figure, range, 100).is_empty());
+    }
+    assert!(line(&t, "nobody", Figure::Cpu, range, 100).is_empty());
+}
+
+fn row_of_root() -> ProcessRow {
+    row(88, "WindowServer", None)
+}
+
+#[test]
+fn an_alerts_pattern_finds_the_names_it_meant() {
+    let dir = Dir::new();
+    fill_with(&dir, TEN, TEN + 62, |_| {
+        vec![
+            started(7, "cargo", 20.0, 5),
+            started(8, "cargo-clippy", 60.0, 5),
+            started(9, "Safari", 90.0, 5),
+            started(10, "cargo", 50.0, 5),
+        ]
+    });
+    let t = Timeline::open(&dir.0);
+    let names = |pattern, at| t.names_matching(pattern, at).unwrap();
+    assert_eq!(names("CARGO*", ms(TEN + 20)), ["cargo", "cargo-clippy"]);
+    assert_eq!(names("cargo", ms(TEN + 20)), ["cargo"]);
+    assert!(names("cargo", ms(TEN + 900)).is_empty());
+}
+
 // MARK: CSV recordings
 
 /// Writes a recording the way `metron record` does.
@@ -375,10 +546,39 @@ fn a_recording_has_network_disk_and_gpu() {
     assert_eq!((net.received, net.sent), (2000, 20));
     assert_eq!((disk.read, disk.written), (1, 4096));
     assert_eq!(s.battery, None);
+    let view = timeline.view(ms(TEN), ms(TEN + 1), 1).unwrap();
+    assert_eq!(view.points[0].traffic.unwrap().avg, 2020.0);
     let totals = timeline.totals(ms(TEN), ms(TEN + 1)).unwrap();
     let row = &totals.rows[0];
     assert!((row.gpu_seconds - 0.5).abs() < 1e-9);
     assert_eq!((row.received_bytes, row.sent_bytes), (3000, 30));
+}
+
+/// The file lists every process above a limit the user chose.
+#[test]
+fn lines_of_a_recording() {
+    let tick = |t: u64, floor: f64| {
+        let mut s = csv_tick(t);
+        s.processes = vec![started(8, "steady", floor, 5)];
+        if t <= TEN + 30 || t > TEN + 60 {
+            s.processes.push(started(7, "cargo", 80.0, 5));
+        }
+        s
+    };
+    let points = |floor| {
+        let dir = Dir::new();
+        let ticks: Vec<_> = (TEN + 1..=TEN + 90).map(|t| tick(t, floor)).collect();
+        let t = Timeline::open_recording(&save_csv(&dir, &ticks)).unwrap();
+        assert!(line(&t, "cargo", Figure::Gpu, (TEN, TEN + 90), 3).is_empty());
+        let points = line(&t, "cargo", Figure::Cpu, (TEN, TEN + 90), 3);
+        points
+            .iter()
+            .map(|p| (p.value.avg, p.segment))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(points(0.6), [(80.0, 0), (0.0, 0), (80.0, 0)]);
+    // From 50 % on, "not listed" says little.
+    assert_eq!(points(50.0), [(80.0, 0), (80.0, 1)]);
 }
 
 /// `metron record --interval-ms 30000`: far apart, but nothing is missing.

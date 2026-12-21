@@ -41,6 +41,34 @@ import Testing
         #expect(!moved.follows)
     }
 
+    @Test func zoomingKeepsTheMomentUnderThePointer() {
+        let hour = TimelineRange(.hour, endingAt: now)
+        let half = hour.zoomed(by: 0.5, at: 0.25, limit: now)
+        #expect(half.length == 1800 && !half.follows)
+        let time = { (r: TimelineRange) in r.from.addingTimeInterval(r.length * 0.25) }
+        #expect(abs(time(half).timeIntervalSince(time(hour))) < 0.001)
+        // Back out: the end is now again, so it follows.
+        let back = half.zoomed(by: 2, at: 0.25, limit: now)
+        #expect(back.span == .hour && back.follows)
+        // At the right edge it never stops following.
+        #expect(hour.zoomed(by: 0.5, at: 1, limit: now).follows)
+    }
+
+    @Test func zoomingHasLimits() {
+        let hour = TimelineRange(.hour, endingAt: now)
+        #expect(hour.zoomed(by: 0.001, at: 0.5, limit: now).length == 60)
+        #expect(hour.zoomed(by: 1000, at: 0.5, limit: now).span == .week)
+        let week = TimelineRange(.week, endingAt: now)
+        #expect(week.zoomed(by: 2, at: 0.5, limit: now) == week)
+        // A recording of ten minutes.
+        let start = now.addingTimeInterval(-600)
+        let part = TimelineRange(from: start.addingTimeInterval(60), to: start.addingTimeInterval(180))
+        let wide = part.zoomed(by: 3, at: 1, limit: now, earliest: start)
+        #expect(wide.from == start && wide.length == 360 && !wide.follows)
+        let whole = part.zoomed(by: 100, at: 0.5, limit: now, earliest: start)
+        #expect(whole.from == start && whole.to == now && !whole.follows)
+    }
+
     @Test func tooShortARangeIsWidened() {
         #expect(TimelineRange(from: now, to: now.addingTimeInterval(2)).length == 60)
     }

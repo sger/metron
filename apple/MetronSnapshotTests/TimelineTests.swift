@@ -142,7 +142,7 @@ import Testing
         let live = Fixture.model()
         let graph = HistoryGraph(
             history: live.systemHistory, pinned: [], events: live.eventLog, recordings: [],
-            openMoment: { opened.append($0) }
+            openMoment: { time, _ in opened.append(time) }
         )
         let window = OffscreenWindow(graph, width: 640, height: 200)
         window.click(x: 300, y: 100)
@@ -178,7 +178,7 @@ import Testing
     /// Where a time is in the graph of a 1040-point window. The pictures
     /// show the same layout.
     private func x(_ time: Date) -> CGFloat {
-        12 + 978 * time.timeIntervalSince(at(0)) / 3600
+        12 + 972 * time.timeIntervalSince(at(0)) / 3600
     }
 
     @Test func clickingNextToAMarkSelectsItsRecord() async {
@@ -187,6 +187,79 @@ import Testing
         await screen.wait { $0.moment != nil }
         #expect(screen.model.selection == .moment(HistoryFixture.spike))
         #expect(shownMoment(screen.model) == HistoryFixture.spike)
+        await screen.wait { !$0.lines.all.isEmpty }
+        #expect(screen.model.drawn.names == ["syncd"] && screen.model.lines.all.first?.points.isEmpty == false)
+    }
+
+    @Test func clickingANameDrawsIt() async {
+        let screen = Screen(await model())
+        // The table's first row.
+        screen.click(x: 60, y: 640 - 418)
+        await screen.wait { !$0.lines.all.isEmpty }
+        #expect(screen.model.drawn.names == ["compiler"])
+    }
+
+    // MARK: Lines of processes
+
+    @Test func linesFollowTheRangeAndTheFigure() async {
+        let model = await model()
+        await model.toggle("Quill")
+        #expect(model.lines.figure == .cpu && model.lines.all.map(\.name) == ["Quill"])
+        // Nothing was recorded from 9:12 to 9:18, so there are two parts.
+        #expect(Set(model.lines.all[0].points.map(\.segment)) == [0, 1])
+        await model.show(.network)
+        #expect(model.lines.figure == .network && model.lines.all[0].points.first?.value.avg == 27_000)
+        await model.show(.week)
+        #expect(model.lines.all[0].points.first.map { $0.timeMs < at(-6 * 1440).ms } == true)
+        await model.toggle("Quill")
+        #expect(model.lines.all.isEmpty && model.drawn.isEmpty)
+    }
+
+    @Test func anAlertDrawsTheNamesItsPatternMeant() async {
+        let model = await model()
+        await model.toggle("Tuner")
+        await model.show(.gpu)
+        await model.open(at(38), about: ["COMP*"])
+        #expect(model.drawn.names == ["Tuner", "compiler"] && model.figure == .cpu)
+        #expect(model.selection == .moment(at(38)) && model.lines.all.count == 2)
+        // The next one takes its place, not that of what the user chose.
+        await model.open(HistoryFixture.spike, about: ["syncd"])
+        #expect(model.drawn.names == ["Tuner", "syncd"])
+        // A pattern that finds nothing isn't a name.
+        await model.open(HistoryFixture.gap, about: ["x*"])
+        #expect(model.drawn.names == ["Tuner"])
+        await model.show(.processes(["Quill"]))
+        #expect(model.drawn.names == ["Tuner", "Quill"])
+        await model.open(recording: HistoryFixture.recording)
+        #expect(model.drawn.isEmpty)
+    }
+
+    @Test func anAlertSurvivesItsNotification() {
+        let alert = MetronEvent(time: at(38), kind: .alert, name: "comp*", detail: "≥ 400% CPU for 30 s")
+        #expect(Notifier.alert(Notifier.userInfo(alert)) == alert)
+        #expect(Notifier.alert([:]) == nil)
+    }
+
+    // MARK: Zooming
+
+    @Test func zoomingReadsTheLastRangeAskedFor() async {
+        let model = await model()
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<10 { group.addTask { await model.zoom(by: 0.8, at: 0.5) } }
+        }
+        #expect(abs(model.range.length - 3600 * pow(0.8, 10)) < 0.01)
+        #expect(model.shownRange == model.range && !model.range.follows)
+        let middle = model.range.from.addingTimeInterval(model.range.length / 2)
+        #expect(abs(middle.timeIntervalSince(at(30))) < 0.01)
+    }
+
+    @Test func onlyPinchesAndCommandScrollsZoom() {
+        #expect(ZoomCatcher.factor(.scrollWheel, deltaY: 30) == nil)
+        #expect(ZoomCatcher.factor(.leftMouseDown, command: true) == nil)
+        #expect(ZoomCatcher.factor(.scrollWheel, deltaY: 30, command: true)! < 1)
+        #expect(ZoomCatcher.factor(.scrollWheel, deltaY: -1, isPrecise: false, command: true)! > 1)
+        // Spread fingers show less time.
+        #expect(ZoomCatcher.factor(.magnify, magnification: 0.1)! < 1)
     }
 
     @Test func draggingSelectsWholeMinutes() async {
@@ -212,14 +285,14 @@ import Testing
     let model: TimelineModel
     private let window: OffscreenWindow
     /// Inside the load graph, from the window's bottom.
-    private static let graphY: CGFloat = 640 - 160
+    static let graphY: CGFloat = 640 - 160
 
     init(_ model: TimelineModel) {
         self.model = model
         window = OffscreenWindow(TimelineScreen(model: model), width: 1040, height: 640)
     }
 
-    func click(x: CGFloat) { window.click(x: x, y: Self.graphY) }
+    func click(x: CGFloat, y: CGFloat = Screen.graphY) { window.click(x: x, y: y) }
 
     func drag(from: CGFloat, to: CGFloat) {
         window.send(.leftMouseDown, x: from, y: Self.graphY)

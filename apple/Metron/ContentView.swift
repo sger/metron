@@ -7,10 +7,10 @@ import SwiftUI
 /// sections, but not the toolbar or the search field.
 struct ContentView: View {
     @Bindable var model: MetronModel
-    /// Where a click on the graph leads; nil when nothing records in the
-    /// background.
-    var timeline: TimelineModel?
+    /// A click on the graph opens that moment in the Timeline.
+    var recordsInBackground = false
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.showInTimeline) private var showInTimeline
     @AppStorage("showEvents") private var showEvents = false
     @AppStorage("showGraph") private var showGraph = true
     /// The inspector opens when a process is selected, unless the user
@@ -25,7 +25,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             VSplitView {
                 if showGraph {
-                    OverviewSection(model: model, openMoment: timeline.map { t in { open($0, in: t) } })
+                    OverviewSection(model: model, openMoment: recordsInBackground ? { showInTimeline(.moment($0, about: $1)) } : nil)
                         .frame(minHeight: 150, idealHeight: 190, maxHeight: 320)
                 }
                 ProcessSection(model: model, activate: openInspector)
@@ -124,11 +124,6 @@ struct ContentView: View {
         }
     }
 
-    private func open(_ moment: Date, in timeline: TimelineModel) {
-        openWindow(id: "timeline")
-        Task { await timeline.open(moment) }
-    }
-
     /// The inspector's visibility as the user changes it (toolbar, ⌘I or
     /// dragging it closed). Changes made for a selection bypass this.
     private var inspectorBinding: Binding<Bool> {
@@ -179,7 +174,7 @@ private struct RecordButton: View {
 /// never be wider than the window, or everything in it is cut off.
 private struct OverviewSection: View {
     @Bindable var model: MetronModel
-    let openMoment: ((Date) -> Void)?
+    let openMoment: ((Date, _ about: [String]) -> Void)?
 
     private static let gap: CGFloat = 10
     /// The least room the graph gets while the tiles still fit.
@@ -228,6 +223,7 @@ private struct ProcessSection: View {
     let model: MetronModel
     /// Double-click on a row.
     let activate: (Int32) -> Void
+    @Environment(\.showInTimeline) private var showInTimeline
 
     var body: some View {
         ProcessGridView(
@@ -253,7 +249,8 @@ private struct ProcessSection: View {
             onCollapse: { model.collapsed = $0 },
             onColumns: { model.shownColumns = $0 },
             onHold: { model.holdsOrder.toggle() },
-            onQuit: { model.quit($0, force: $1) }
+            onQuit: { model.quit($0, force: $1) },
+            onTimeline: { showInTimeline(.processes(model.arrangement.historyNames($0))) }
         )
     }
 }

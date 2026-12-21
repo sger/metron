@@ -43,7 +43,7 @@ public struct TimelineRange: Equatable, Sendable {
     public var length: TimeInterval { to.timeIntervalSince(from) }
 
     /// The span with exactly this length, if there is one.
-    public var span: Span? { Span.allCases.first { $0.seconds == length } }
+    public var span: Span? { Span.allCases.first { abs($0.seconds - length) < 0.01 } }
 
     /// The same length, ending now.
     public func endingNow(_ now: Date) -> TimelineRange {
@@ -58,6 +58,23 @@ public struct TimelineRange: Equatable, Sendable {
             return TimelineRange(from: limit.addingTimeInterval(-length), to: limit, follows: following)
         }
         return TimelineRange(from: to.addingTimeInterval(-length), to: to, follows: false)
+    }
+
+    /// Shows `factor` times as much time, with the moment at `share` (0 is the
+    /// left edge, 1 the right one) staying where it is. The history has no
+    /// `earliest`, only a longest span; a recording never shows more than
+    /// itself.
+    public func zoomed(by factor: Double, at share: Double, limit: Date, earliest: Date? = nil) -> TimelineRange {
+        let longest = earliest.map { limit.timeIntervalSince($0) } ?? max(Span.week.seconds, length)
+        let new = min(max(length * factor, Self.shortest), max(longest, Self.shortest))
+        guard abs(new - length) > 0.001 else { return self }
+        var from = from.addingTimeInterval((length - new) * min(max(share, 0), 1))
+        if let earliest, from < earliest { from = earliest }
+        let to = from.addingTimeInterval(new)
+        guard to < limit else {
+            return TimelineRange(from: limit.addingTimeInterval(-new), to: limit, follows: earliest == nil)
+        }
+        return TimelineRange(from: from, to: to, follows: false)
     }
 
     /// How often a range that follows now is worth reading again: a point of

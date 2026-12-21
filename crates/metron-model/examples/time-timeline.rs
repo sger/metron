@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use metron_model::history::Timeline;
+use metron_model::history::{Figure, Timeline};
 
 fn time<T>(what: &str, f: impl FnOnce() -> T) -> T {
     let start = Instant::now();
@@ -28,6 +28,17 @@ fn main() -> std::io::Result<()> {
         let view = time(&format!("{name}: first view"), || t.view(from, end, 600))?;
         time(&format!("{name}: again"), || t.view(from, end, 600))?;
         let totals = time(&format!("{name}: totals"), || t.totals(from, end))?;
+        let busiest = |n| {
+            let mut rows = totals.rows.clone();
+            rows.sort_by(|a, b| b.cpu_seconds.total_cmp(&a.cpu_seconds));
+            rows.into_iter().take(n).map(|r| r.name).collect::<Vec<_>>()
+        };
+        for n in [1, 5] {
+            let names = busiest(n);
+            time(&format!("{name}: {n} process lines"), || {
+                t.process_lines(&names, Figure::Cpu, from, end, 600)
+            })?;
+        }
         time(&format!("{name}: a moment"), || {
             t.moment(from + hours * HOUR / 2)
         })?;

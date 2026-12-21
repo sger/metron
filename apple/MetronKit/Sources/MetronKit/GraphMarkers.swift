@@ -25,6 +25,8 @@ public struct GraphMarker: Sendable, Equatable, Identifiable {
     public let kind: Kind
     /// The process names: "cargo", "cargo, rustc", "cargo, rustc +3".
     public let label: String
+    /// Every name in it: processes for spikes, the rule's pattern for alerts.
+    public let names: [String]
     /// One line per event, for the tooltip.
     public let detail: String
 }
@@ -82,7 +84,7 @@ public struct GraphMarkers: Sendable, Equatable {
             var label = names.prefix(Self.namesShown).joined(separator: ", ")
             if names.count > Self.namesShown { label += " +\(names.count - Self.namesShown)" }
             return GraphMarker(
-                id: i, time: group.time, kind: group.kind, label: label,
+                id: i, time: group.time, kind: group.kind, label: label, names: names,
                 detail: events.map { "\($0.name): \($0.detail)" }.joined(separator: "\n")
             )
         }

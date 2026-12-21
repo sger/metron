@@ -125,7 +125,7 @@ import Testing
         let model = Fixture.model()
         let graph = HistoryGraph(
             history: model.systemHistory, pinned: [], events: Fixture.events, recordings: [],
-            openMoment: { _ in }, pointer: 396
+            openMoment: { _, _ in }, pointer: 396
         )
         expectPicture(graph.padding(10), "graph-hover", look, width: 640, height: 220)
     }
@@ -383,6 +383,63 @@ import Testing
 
     @Test(arguments: Look.allCases) func timelineWeek(_ look: Look) async {
         expectPicture(await timeline { await $0.show(.week) }, "timeline-week", look, width: 1040, height: 640)
+    }
+
+    /// The build and an app beside it, below the load of the whole Mac.
+    @Test(arguments: Look.allCases) func timelineLines(_ look: Look) async {
+        let view = await timeline {
+            for name in ["compiler", "Quill Helper (Renderer)", "syncd"] { await $0.toggle(name) }
+        }
+        expectPicture(view, "timeline-lines", look, width: 1040, height: 640)
+    }
+
+    /// The pointer reads out every line.
+    @Test func timelineLinesHover() async {
+        var view = await timeline {
+            for name in ["compiler", "Quill Helper (Renderer)"] { await $0.toggle(name) }
+        }
+        view.pointer = 620
+        expectPicture(view, "timeline-lines-hover", .light, width: 1040, height: 640)
+    }
+
+    /// What a click on the alert's mark leads to: one line, with its peaks.
+    @Test func timelineAlert() async {
+        let view = await timeline { model in
+            await model.show(.week)
+            await model.open(Fixture.now.addingTimeInterval(-22 * 60), about: ["comp*"])
+        }
+        expectPicture(view, "timeline-alert", .light, width: 1040, height: 640)
+    }
+
+    @Test func timelineGpu() async {
+        let view = await timeline {
+            await $0.toggle("Quill Helper (Renderer)")
+            await $0.toggle("zsh") // nothing is known about it
+            await $0.show(.gpu)
+        }
+        expectPicture(view, "timeline-gpu", .light, width: 1040, height: 640)
+    }
+
+    /// Five names in the smallest window.
+    @Test func timelineNetworkSmall() async {
+        let view = await timeline {
+            for name in ["syncd", "Tuner", "Quill", "Quill Helper (Renderer)", "compiler"] { await $0.toggle(name) }
+            await $0.show(.network)
+        }
+        expectPicture(view, "timeline-network-small", .light, width: 760, height: 480)
+    }
+
+    @Test func timelineLinesSmall() async {
+        let view = await timeline { await $0.toggle("compiler") }
+        expectPicture(view, "timeline-lines-small", .light, width: 760, height: 480)
+    }
+
+    @Test func timelineWeekLines() async {
+        let view = await timeline {
+            await $0.show(.week)
+            for name in ["compiler", "Quill"] { await $0.toggle(name) }
+        }
+        expectPicture(view, "timeline-week-lines", .light, width: 1040, height: 640)
     }
 
     /// Two days back only the minute is left.

@@ -45,6 +45,8 @@ struct ProcessGridView: NSViewRepresentable {
     var onHold: () -> Void = {}
     /// Quit or force quit, after asking.
     var onQuit: (Int32, _ force: Bool) -> Void = { _, _ in }
+    /// Draw a row's processes in the Timeline.
+    var onTimeline: (Int32) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -644,6 +646,7 @@ struct ProcessGridView: NSViewRepresentable {
             let pinned = arrangement.pinned.contains(pid)
             add(pinned ? "Unpin “\(row.name)”" : "Pin “\(row.name)”", #selector(togglePin(_:)), row.name, to: menu)
             add("Show in Inspector", #selector(inspect(_:)), NSNumber(value: pid), to: menu)
+            add("Show in Timeline", #selector(showInTimeline(_:)), NSNumber(value: pid), to: menu)
             menu.addItem(.separator())
             add("Reveal in Finder", #selector(reveal(_:)), row.path, to: menu)
             let copy = NSMenu()
@@ -688,6 +691,11 @@ struct ProcessGridView: NSViewRepresentable {
         @objc private func inspect(_ sender: NSMenuItem) {
             guard let pid = (sender.representedObject as? NSNumber)?.int32Value else { return }
             parent?.onActivate(pid)
+        }
+
+        @objc private func showInTimeline(_ sender: NSMenuItem) {
+            guard let pid = (sender.representedObject as? NSNumber)?.int32Value else { return }
+            parent?.onTimeline(pid)
         }
 
         @objc private func reveal(_ sender: NSMenuItem) {
