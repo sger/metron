@@ -1,5 +1,5 @@
 //! Process table via libproc: `proc_listallpids`, `proc_pidinfo`,
-//! `proc_pid_rusage`, plus `getpriority(PRIO_DARWIN_PROCESS)`.
+//! `proc_pid_rusage`, and `proc_pidfdinfo` for one process on request.
 //!
 //! Each reader returns `Err(errno)` on its own, so a caller can tell exactly
 //! which fields a restricted process is missing.
@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 
 use super::errno;
 use super::time::Timebase;
+use crate::files::RawDescriptor;
 use crate::raw::{QosTimes, RawBsdInfo, RawRusage, RawTaskInfo};
 use crate::{Error, Result};
 
@@ -230,6 +231,78 @@ pub(super) fn command_line(pid: i32, most: usize) -> Option<Vec<String>> {
             .map(|a| String::from_utf8_lossy(a).into_owned())
             .collect(),
     )
+}
+
+/// `struct vnode_fdinfowithpath`, which libc doesn't have.
+#[repr(C)]
+struct FileWithPath {
+    open_flags: u32,
+    status: u32,
+    offset: libc::off_t,
+    kind: i32,
+    guard_flags: u32,
+    file: libc::vnode_info_path,
+}
+
+/// Everything the process has open; `None` when macOS refuses.
+pub(super) fn descriptors(pid: i32) -> Option<Vec<RawDescriptor>> {
+    const FLAVOR: libc::c_int = libc::PROC_PIDLISTFDS;
+    const ONE: usize = mem::size_of::<libc::proc_fdinfo>();
+    // SAFETY: a null buffer asks only for the size it needs.
+    let size = unsafe { libc::proc_pidinfo(pid, FLAVOR, 0, std::ptr::null_mut(), 0) };
+    // Room for some that are opened between the two calls.
+    let count = usize::try_from(size).ok().filter(|&n| n > 0)? / ONE + 32;
+    let mut fds = Vec::<libc::proc_fdinfo>::with_capacity(count);
+    // SAFETY: `fds` has room for `count` entries.
+    let size = unsafe {
+        let size = (count * ONE) as libc::c_int;
+        libc::proc_pidinfo(pid, FLAVOR, 0, fds.as_mut_ptr().cast(), size)
+    };
+    let read = usize::try_from(size).ok().filter(|&n| n > 0)? / ONE;
+    // SAFETY: macOS filled that many, and never more than there is room for.
+    unsafe { fds.set_len(read.min(count)) };
+
+    let describe = |fd: &libc::proc_fdinfo| match fd.proc_fdtype as libc::c_int {
+        // `None` when it was closed meanwhile.
+        libc::PROX_FDTYPE_VNODE => file(pid, fd.proc_fd),
+        libc::PROX_FDTYPE_SOCKET => Some(RawDescriptor::Socket),
+        libc::PROX_FDTYPE_PIPE => Some(RawDescriptor::Pipe),
+        _ => Some(RawDescriptor::Other),
+    };
+    Some(fds.iter().filter_map(describe).collect())
+}
+
+fn file(pid: i32, fd: i32) -> Option<RawDescriptor> {
+    /// `PROC_PIDFDVNODEPATHINFO`.
+    const FLAVOR: libc::c_int = 2;
+    /// `FWRITE`.
+    const WRITE: u32 = 2;
+    // SAFETY: plain old data, for which all-zero bytes are a valid value.
+    let mut info: FileWithPath = unsafe { mem::zeroed() };
+    let size = mem::size_of::<FileWithPath>() as libc::c_int;
+    // SAFETY: `info` is `size` writable bytes.
+    let n = unsafe {
+        libc::proc_pidfdinfo(
+            pid,
+            fd,
+            FLAVOR,
+            (&mut info as *mut FileWithPath).cast(),
+            size,
+        )
+    };
+    let stat = &info.file.vip_vi.vi_stat;
+    (n == size).then(|| RawDescriptor::File {
+        path: c_chars(info.file.vip_path.as_flattened()),
+        mode: stat.vst_mode,
+        links: stat.vst_nlink,
+        writable: info.open_flags & WRITE != 0,
+    })
+}
+
+/// The folder relative paths start from.
+pub(super) fn working_folder(pid: i32) -> Option<String> {
+    let info: libc::proc_vnodepathinfo = pidinfo(pid, libc::PROC_PIDVNODEPATHINFO).ok()?;
+    Some(c_chars(info.pvi_cdir.vip_path.as_flattened()))
 }
 
 /// `kern.argmax`, which never changes.

@@ -50,6 +50,7 @@ This builds it from source and installs `metron`. The crates aren't published on
 - **No sudo, no kernel extension, no helper running as root.** What macOS doesn't show without root, Metron marks as [restricted](#without-root).
 - **No telemetry and no outbound network connections.** "Check for Updates" only opens the release page in your browser.
 - **Never keeps command lines.** Arguments can hold passwords. Metron reads them only to tell five `python3` apart, and keeps nothing but the script's file name, for the live figures and JSON. The history and the Prometheus endpoint don't have it. The inspector reads the full command line of the selected process when you click Show, and forgets it when you select another.
+- **Never keeps what a process has open.** The inspector reads the list of open files only when you click Show, and forgets it when you select another process. Metron doesn't store or export it. Sockets are only counted.
 - **Never looks at what goes over the network.** It counts bytes per process, and doesn't read addresses, ports or host names.
 - **Nothing in the background unless you ask.** The [recorder](#recording-in-the-background), the menu-bar item and the [Prometheus endpoint](#prometheus) are all off until you turn them on. The history stays on your Mac, and the endpoint can't be reached from other computers.
 
@@ -69,6 +70,8 @@ The macOS app adds:
 - **Tiles** beside it: one per cluster with per-core bars, then GPU, memory, network, disk with drive health, battery on a MacBook, and power. Click one for its last five minutes and the five processes behind it. View › Tiles hides the ones you don't need.
 - **The process list** as a tree, by app or flat. Above the column names stands what the whole Mac uses, or what a search found. The more a process uses, the stronger its cells are shaded, always on the same scale; View › Shade Busy Cells turns that off.
 - **An inspector** that opens when you select a process: its CPU % next to each tier's load over the last 60 s, its path, status and run time, every counter Metron reads for it, and its parent chain. It shows the command line only when you ask.
+  - **Signature:** who signed the program, such as Apple, the App Store or a Developer ID, and whether it uses the hardened runtime and a sandbox. "Check All Files" compares the whole program with its signature. Metron asks nobody on the network, so it can't tell whether an app is notarized or whether Apple has withdrawn its certificate.
+  - **Open files:** the files and folders one of your own processes has open, with a search. That helps when a drive won't eject or a file is "in use".
 - **An event log:** process starts and exits, CPU spikes (≥ 80 % after a quiet minute), alerts, thermal state changes and switches of the frontmost app. When a build starts dozens of processes a second, they are summarised in one line.
 - **Insights** (⇧⌘I): CPU time, peak CPU, spikes, starts and exits per process name since launch.
 - **Timeline** (⇧⌘T): what happened while you weren't looking. It shows the last hour, 24 hours or 7 days of [background recording](#recording-in-the-background); click a moment for its processes, drag across a stretch for totals per process name.

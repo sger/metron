@@ -117,6 +117,49 @@ fn command_line_of_our_own_process_only() {
     assert_eq!(metron_sampler::command_line(1, 0), None);
 }
 
+#[test]
+fn open_files_of_our_own_process_only() {
+    use metron_sampler::{OpenFileKind, open_files};
+
+    let folder = std::env::temp_dir().join(format!("metron-open-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    // macOS answers with real paths, without the link from /var.
+    let folder = folder.canonicalize().unwrap();
+    let written = std::fs::File::create(folder.join("written")).unwrap();
+    let read = std::fs::File::open(folder.join("written")).unwrap();
+    let deleted = std::fs::File::create(folder.join("deleted")).unwrap();
+    std::fs::remove_file(folder.join("deleted")).unwrap();
+    let opened = std::fs::File::open(&folder).unwrap();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+
+    let me = std::process::id() as i32;
+    let snap = Sampler::without_power().unwrap().tick().unwrap();
+    let row = snap.processes.iter().find(|p| p.pid == me).unwrap();
+    let started = row.start_time_ms.unwrap();
+    let open = open_files(me, started).expect("own files");
+    let find = |path: &std::path::Path| {
+        let file = open.files.iter().find(|f| f.path == path.to_str().unwrap());
+        file.map(|f| (f.kind, f.writable, f.deleted))
+    };
+    assert_eq!(
+        find(&folder.join("written")),
+        Some((OpenFileKind::File, true, false))
+    );
+    assert_eq!(find(&folder), Some((OpenFileKind::Folder, false, false)));
+    assert_eq!(
+        find(&folder.join("deleted")),
+        Some((OpenFileKind::File, true, true))
+    );
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    assert_eq!(find(&cwd).unwrap().0, OpenFileKind::WorkingFolder);
+    assert!(open.sockets >= 1);
+    drop((written, read, deleted, opened, socket));
+    std::fs::remove_dir_all(&folder).unwrap();
+
+    assert_eq!(open_files(me, started - 1), None);
+    assert_eq!(open_files(1, 0), None);
+}
+
 /// A program that asked for the background, as `taskpolicy -b` starts it.
 #[test]
 fn background_processes_are_marked() {

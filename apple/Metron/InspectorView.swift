@@ -46,10 +46,14 @@ struct InspectorView: View {
                     } else {
                         ParentChain(row: row, rows: model.arrangement.rows) { model.selectedPid = $0 }
                     }
+                    if let path = row.path { SignatureSection(path: path).id(path) }
                     if row.pid > 0, !row.restricted, !model.inspectedExited, let start = row.startTimeMs {
-                        CommandLineSection { commandLine(pid: row.pid, startTimeMs: start) }
-                            // Another process starts hidden again.
-                            .id(ProcessKey(row))
+                        VStack(alignment: .leading, spacing: 14) {
+                            OpenFilesSection { openFiles(pid: row.pid, startTimeMs: start) }
+                            CommandLineSection { commandLine(pid: row.pid, startTimeMs: start) }
+                        }
+                        // Another process starts hidden again.
+                        .id(ProcessKey(row))
                     }
                 }
                 .padding()

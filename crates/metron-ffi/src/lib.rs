@@ -164,6 +164,59 @@ pub fn command_line(pid: i32, start_time_ms: u64) -> Option<Vec<String>> {
     ms::command_line(pid, start_time_ms)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum OpenFileKind {
+    File,
+    Folder,
+    /// The folder the process works in, whether or not it is open.
+    WorkingFolder,
+    /// Such as `/dev/null` or a terminal.
+    Device,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OpenFile {
+    pub path: String,
+    pub kind: OpenFileKind,
+    /// Open for writing, not only for reading.
+    pub writable: bool,
+    /// It has no name any more, but takes up room until it is closed.
+    pub deleted: bool,
+}
+
+/// Files and folders by path, each once; everything else is only counted.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OpenFiles {
+    pub files: Vec<OpenFile>,
+    pub sockets: u32,
+    pub pipes: u32,
+    pub others: u32,
+}
+
+/// What one of the user's own processes has open right now, for the
+/// inspector when the user asks. Show it, never store it.
+#[uniffi::export]
+pub fn open_files(pid: i32, start_time_ms: u64) -> Option<OpenFiles> {
+    let open = ms::open_files(pid, start_time_ms)?;
+    let files = open.files.into_iter().map(|f| OpenFile {
+        path: f.path,
+        kind: match f.kind {
+            ms::OpenFileKind::File => OpenFileKind::File,
+            ms::OpenFileKind::Folder => OpenFileKind::Folder,
+            ms::OpenFileKind::WorkingFolder => OpenFileKind::WorkingFolder,
+            ms::OpenFileKind::Device => OpenFileKind::Device,
+        },
+        writable: f.writable,
+        deleted: f.deleted,
+    });
+    Some(OpenFiles {
+        files: files.collect(),
+        sockets: open.sockets,
+        pipes: open.pipes,
+        others: open.others,
+    })
+}
+
 #[uniffi::export]
 impl Sampler {
     /// `power: false` skips IOReport (frequency, residency, power,

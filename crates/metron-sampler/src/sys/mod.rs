@@ -242,9 +242,21 @@ pub(crate) fn now_ns() -> u64 {
 /// See [`crate::command_line`].
 pub(crate) fn command_line(pid: i32, start_time_ms: u64) -> Option<Vec<String>> {
     let args = libproc::command_line(pid, usize::MAX)?;
-    // Checked afterwards: then they were read while it was still running.
-    let started = libproc::bsd_info(pid).ok()?.0.start_time_us? / 1000;
-    (started == start_time_ms).then_some(args)
+    is_still(pid, start_time_ms).then_some(args)
+}
+
+/// See [`crate::open_files`].
+pub(crate) fn open_files(pid: i32, start_time_ms: u64) -> Option<crate::OpenFiles> {
+    let open = crate::OpenFiles::new(libproc::descriptors(pid)?, libproc::working_folder(pid));
+    is_still(pid, start_time_ms).then_some(open)
+}
+
+/// Whether the PID belongs to the process that started then. Ask after
+/// reading: then the reading was of that process.
+fn is_still(pid: i32, start_time_ms: u64) -> bool {
+    let info = libproc::bsd_info(pid).ok();
+    info.and_then(|(bsd, _)| bsd.start_time_us)
+        .is_some_and(|us| us / 1000 == start_time_ms)
 }
 
 /// The real uid of this process.

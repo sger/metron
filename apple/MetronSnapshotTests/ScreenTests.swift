@@ -219,7 +219,13 @@ import Testing
 
     @Test(arguments: Look.allCases) func inspector(_ look: Look) {
         let model = Fixture.model(inspecting: Fixture.renderer)
-        expectPicture(InspectorView(model: model), "inspector", look, width: 320, height: 1000)
+        let signature = Signature(
+            signer: .developer("Orbit Software Ltd. (AB12CD34EF)"), identifier: "com.example.orbit.helper",
+            hardenedRuntime: true, isSandboxed: true
+        )
+        let view = InspectorView(model: model)
+            .environment(\.knownSignatures, [model.inspected?.path ?? "": signature])
+        expectPicture(view, "inspector", look, width: 320, height: 1200)
     }
 
     @Test(arguments: Look.allCases) func inspectorExited(_ look: Look) {
@@ -236,6 +242,56 @@ import Testing
         let text = ProcessFormat.commandLine(["build", "--jobs=12", "--message", "a made-up command", "/src/quill/main.c"])
         let view = CommandLineSection(read: { nil }, text: text)
         expectPicture(view.padding(), "inspector-command-line", .light, width: 320, height: 90)
+    }
+
+    nonisolated private static let openFiles = OpenFiles(
+        files: [
+            OpenFile(path: "/Users/alex/Library/Caches/Orbit/index", kind: .file, writable: true, deleted: false),
+            OpenFile(path: "/Users/alex/Library/Caches/Orbit/old.tmp", kind: .file, writable: true, deleted: true),
+            OpenFile(path: "/Users/alex/Projects/quill", kind: .workingFolder, writable: false, deleted: false),
+            OpenFile(path: "/Users/alex/Projects/quill/a-file-with-a-very-long-name-that-does-not-fit.swift", kind: .file, writable: false, deleted: false),
+            OpenFile(path: "/Volumes/Backup", kind: .folder, writable: false, deleted: false),
+            OpenFile(path: "/dev/null", kind: .device, writable: true, deleted: false),
+        ],
+        sockets: 12, pipes: 3, others: 2
+    )
+
+    @Test(arguments: Look.allCases) func inspectorOpenFiles(_ look: Look) {
+        let view = OpenFilesSection(read: { nil }, open: Self.openFiles)
+        expectPicture(view.padding(), "inspector-open-files", look, width: 320, height: 300)
+    }
+
+    @Test func inspectorOpenFilesWhileSearching() {
+        let found = OpenFilesSection(read: { nil }, open: Self.openFiles, search: "alex cache")
+        let none = OpenFilesSection(read: { nil }, open: Self.openFiles, search: "nothing")
+        let views = VStack(alignment: .leading, spacing: 20) { found; none }
+        expectPicture(views.padding(), "inspector-open-files-search", .light, width: 320, height: 270)
+    }
+
+    /// Paths are private: nothing reads them until the user asks.
+    @Test func openFilesAreReadOnDemandOnly() async {
+        let reads = Mutex(0)
+        let section = OpenFilesSection(read: { reads.withLock { $0 += 1 }; return Self.openFiles })
+        let window = OffscreenWindow(section.padding(), width: 320, height: 60)
+        #expect(reads.withLock { $0 } == 0)
+        window.click(x: 285, y: 30)
+        for _ in 0..<100 where reads.withLock({ $0 }) == 0 { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(reads.withLock { $0 } == 1)
+    }
+
+    @Test(arguments: Look.allCases) func signatures(_ look: Look) {
+        let all: [(Signature, SignatureSection.Check?)] = [
+            (Signature(signer: .apple, identifier: "com.apple.ls"), .fine),
+            (Signature(signer: .appStore(team: "AB12CD34EF"), identifier: "com.example.notes", hardenedRuntime: true, isSandboxed: true), .running),
+            (Signature(signer: .unknown, identifier: "build", hardenedRuntime: false), .problem("a sealed resource is missing or invalid")),
+            (Signature(signer: .unverified("Apple Inc."), identifier: "com.example.fake", hardenedRuntime: false), nil),
+            (Signature(signer: .unsigned), nil),
+        ]
+        let known = Dictionary(uniqueKeysWithValues: all.enumerated().map { ("/made-up/\($0)", $1.0) })
+        let views = VStack(alignment: .leading, spacing: 18) {
+            ForEach(all.indices, id: \.self) { SignatureSection(path: "/made-up/\($0)", check: all[$0].1) }
+        }
+        expectPicture(views.padding().environment(\.knownSignatures, known), "inspector-signatures", look, width: 320, height: 860)
     }
 
     /// Arguments can hold passwords: nothing reads them until the user asks.

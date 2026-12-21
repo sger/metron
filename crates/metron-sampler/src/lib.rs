@@ -19,6 +19,7 @@
 
 pub mod apps;
 mod error;
+mod files;
 pub mod history;
 pub mod power;
 pub mod raw;
@@ -34,6 +35,7 @@ pub mod usage;
 
 pub use apps::AppInfo;
 pub use error::{Error, Result};
+pub use files::{OpenFile, OpenFileKind, OpenFiles};
 pub use history::CpuHistory;
 pub use power::PowerSource;
 pub use raw::{CpuPowerSource, FanInfo, QosTimes, ThermalState};
@@ -71,6 +73,12 @@ pub fn thermal_state() -> Option<ThermalState> {
 /// it.
 pub fn command_line(pid: i32, start_time_ms: u64) -> Option<Vec<String>> {
     sys::command_line(pid, start_time_ms)
+}
+
+/// What one of the user's own processes has open right now, or `None` as for
+/// [`command_line`]. Like that it is only for showing: paths are private.
+pub fn open_files(pid: i32, start_time_ms: u64) -> Option<OpenFiles> {
+    sys::open_files(pid, start_time_ms)
 }
 
 /// Take one raw sample of per-core ticks and the process table.
