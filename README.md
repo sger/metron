@@ -182,6 +182,7 @@ cd apple && xcodegen && open Metron.xcodeproj
 
 - **After an intended change:** `scripts/snapshot-tests.sh --record`, then look at the changed pictures before you commit them.
 - **After a macOS update:** fonts and controls change, so the tests are skipped until you record again. Do that from a clean checkout.
+- **`TimelineTests.swift`** checks what the Timeline does rather than how it looks: moving, stepping, clicking and dragging. The clicks go to a window outside the screen, so your pointer stays yours.
 - **`metron top`** has saved frames in `crates/metron-cli/tests/snapshots`, checked by `cargo test`. `UPDATE_SNAPSHOTS=1 cargo test` rewrites them.
 
 The tests use [swift-snapshot-testing](https://github.com/pointfreeco/swift-snapshot-testing) in a project of their own (`apple/snapshot-tests.yml`), so building the app never downloads it.
