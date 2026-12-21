@@ -122,7 +122,7 @@ private struct TimelineBar: View {
                     .help("Show the latest records and keep up with them")
             }
             Button("Open Recording…") { openRecording() }
-                .help("Open a CSV file from the Record button or `metron record`")
+                .help("Open a CSV file from the Record button or “metron record”")
         }
     }
 

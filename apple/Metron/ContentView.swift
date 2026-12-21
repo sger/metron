@@ -164,7 +164,7 @@ private struct RecordButton: View {
         .help(
             model.isRecording
                 ? "Stop recording and show the CSV files in Finder"
-                : "Record every tick to CSV in Documents/Metron (same format as `metron record`)"
+                : "Record every tick to CSV in Documents/Metron (same format as “metron record”)"
         )
     }
 }
