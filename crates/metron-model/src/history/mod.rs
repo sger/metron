@@ -22,8 +22,9 @@ mod timeline;
 
 pub use read::{History, Info, Reader};
 pub use record::{
-    Header, MIN_CPU_PCT, Mean, Memory, Minute, MinuteProcess, MinuteTier, Recorder, Records,
-    SCHEMA, Sample, SampleProcess, StoredEvent, TOP_PROCESSES, TierLoad, Watts,
+    Battery, DiskTraffic, Header, MIN_CPU_PCT, Mean, Memory, Minute, MinuteProcess, MinuteTier,
+    Recorder, Records, SCHEMA, Sample, SampleProcess, StoredEvent, TOP_OTHERS, TOP_PROCESSES,
+    TierLoad, Traffic, Watts,
 };
 pub use store::{LOCK_FILE, Limits, Writer, delete_history, is_locked, lock};
 pub use timeline::{Moment, Timeline, Totals, View, ViewPoint};

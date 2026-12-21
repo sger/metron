@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use metron_sampler::{CpuPowerSource, QosClass, Snapshot, ThermalState};
+use metron_sampler::{CpuPowerSource, ProcessRow, QosClass, Snapshot, ThermalState, UsageReading};
 use serde::{Deserialize, Serialize};
 
 use super::MINUTE_MS;
@@ -15,6 +15,12 @@ pub const SCHEMA: u32 = 1;
 pub const TOP_PROCESSES: usize = 10;
 /// …and only those using at least this much CPU.
 pub const MIN_CPU_PCT: f64 = 0.5;
+/// …plus the ones that used the GPU and the network most, if they aren't
+/// among those already…
+pub const TOP_OTHERS: usize = 3;
+/// …with at least this much.
+const MIN_GPU_PCT: f64 = 0.5;
+const MIN_BYTES_PER_S: f64 = 1000.0;
 /// A minute lists the names that used at least this much CPU time, started,
 /// exited or spiked.
 const MIN_CPU_SECONDS: f64 = 0.01;
@@ -86,14 +92,42 @@ pub struct Memory {
     pub pressure_pct: Option<u8>,
 }
 
+/// Bytes per second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Traffic {
+    #[serde(rename = "in")]
+    pub received: u64,
+    #[serde(rename = "out")]
+    pub sent: u64,
+}
+
+/// Bytes per second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskTraffic {
+    #[serde(rename = "r")]
+    pub read: u64,
+    #[serde(rename = "w")]
+    pub written: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Battery {
+    #[serde(rename = "pct")]
+    pub charge_pct: f64,
+    /// Into the battery; negative while it is being used up.
+    #[serde(rename = "w", default, skip_serializing_if = "Option::is_none")]
+    pub power_w: Option<f64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SampleProcess {
     pub pid: i32,
     #[serde(rename = "start", default, skip_serializing_if = "Option::is_none")]
     pub start_time_ms: Option<u64>,
     pub name: String,
-    #[serde(rename = "cpu")]
-    pub cpu_pct: f64,
+    /// `None` for another user's process, such as the window server.
+    #[serde(rename = "cpu", default, skip_serializing_if = "Option::is_none")]
+    pub cpu_pct: Option<f64>,
     /// The part of `cpu_pct` that ran on the fastest tier.
     #[serde(rename = "top", default, skip_serializing_if = "Option::is_none")]
     pub top_tier_cpu_pct: Option<f64>,
@@ -101,6 +135,12 @@ pub struct SampleProcess {
     pub memory_mib: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qos: Option<QosClass>,
+    /// Only in samples with a [`Sample::gpu_span_ms`].
+    #[serde(rename = "gpu", default, skip_serializing_if = "Option::is_none")]
+    pub gpu_pct: Option<f64>,
+    /// Only in samples with a [`Sample::net_span_ms`].
+    #[serde(rename = "net", default, skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<Traffic>,
 }
 
 /// An [`Event`] without its time when that is the sample's own.
@@ -168,7 +208,21 @@ pub struct Sample {
     pub memory: Option<Memory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal: Option<ThermalState>,
-    /// The busiest processes, busiest first.
+    #[serde(rename = "net", default, skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<Traffic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<DiskTraffic>,
+    #[serde(rename = "bat", default, skip_serializing_if = "Option::is_none")]
+    pub battery: Option<Battery>,
+    /// The time before `time_ms` that the processes' GPU figures cover. They
+    /// are read less often, so most samples have none.
+    #[serde(rename = "gdt", default, skip_serializing_if = "Option::is_none")]
+    pub gpu_span_ms: Option<u64>,
+    /// The same for their network figures.
+    #[serde(rename = "ndt", default, skip_serializing_if = "Option::is_none")]
+    pub net_span_ms: Option<u64>,
+    /// The busiest processes by CPU, busiest first, then the ones that are
+    /// only listed for their GPU or network use.
     #[serde(rename = "procs", default, skip_serializing_if = "Vec::is_empty")]
     pub processes: Vec<SampleProcess>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -177,12 +231,7 @@ pub struct Sample {
 
 impl Sample {
     pub fn new(s: &Snapshot, thermal: Option<ThermalState>, events: Vec<Event>) -> Self {
-        let mut busy: Vec<_> = s
-            .processes
-            .iter()
-            .filter_map(|p| Some((p.cpu_pct.filter(|&cpu| cpu >= MIN_CPU_PCT)?, p)))
-            .collect();
-        busy.sort_by(|(a, p), (b, q)| b.total_cmp(a).then(p.pid.cmp(&q.pid)));
+        let span = |r: &Option<UsageReading>| Some(r.as_ref()?.interval_ms?.round() as u64);
         Self {
             time_ms: s.taken_at_ms,
             interval_ms: s.interval_ms.round() as u64,
@@ -217,17 +266,32 @@ impl Sample {
                 pressure_pct: m.pressure_pct,
             }),
             thermal,
-            processes: busy
+            traffic: s.network.map(|n| Traffic {
+                received: n.in_per_s.round() as u64,
+                sent: n.out_per_s.round() as u64,
+            }),
+            disk: s.disk.as_ref().map(|d| DiskTraffic {
+                read: d.read_per_s.round() as u64,
+                written: d.written_per_s.round() as u64,
+            }),
+            battery: s.battery.as_ref().map(|b| Battery {
+                charge_pct: b.charge_pct,
+                power_w: b.power_w.map(round2),
+            }),
+            gpu_span_ms: span(&s.process_gpu),
+            net_span_ms: span(&s.process_network),
+            processes: listed(s)
                 .into_iter()
-                .take(TOP_PROCESSES)
-                .map(|(cpu, p)| SampleProcess {
+                .map(|p| SampleProcess {
                     pid: p.pid,
                     start_time_ms: p.start_time_ms,
                     name: p.name.clone(),
-                    cpu_pct: round1(cpu),
+                    cpu_pct: p.cpu_pct.map(round1),
                     top_tier_cpu_pct: p.top_tier_cpu_pct.map(round1),
                     memory_mib: p.footprint_bytes.map(|b| b / MIB),
                     qos: p.qos,
+                    gpu_pct: p.gpu_pct.map(round1),
+                    traffic: traffic(p),
                 })
                 .collect(),
             events: events
@@ -236,6 +300,40 @@ impl Sample {
                 .collect(),
         }
     }
+}
+
+fn traffic(p: &ProcessRow) -> Option<Traffic> {
+    Some(Traffic {
+        received: p.net_in_per_s?.round() as u64,
+        sent: p.net_out_per_s?.round() as u64,
+    })
+}
+
+/// The processes a sample keeps.
+fn listed(s: &Snapshot) -> Vec<&ProcessRow> {
+    let top = |figure: fn(&ProcessRow) -> Option<f64>, min: f64, count: usize| {
+        let mut busy: Vec<_> = s
+            .processes
+            .iter()
+            .filter_map(|p| Some((figure(p).filter(|&v| v >= min)?, p)))
+            .collect();
+        busy.sort_by(|(a, p), (b, q)| b.total_cmp(a).then(p.pid.cmp(&q.pid)));
+        busy.truncate(count);
+        busy.into_iter().map(|(_, p)| p)
+    };
+    let mut listed: Vec<_> = top(|p| p.cpu_pct, MIN_CPU_PCT, TOP_PROCESSES).collect();
+    let network = |p: &ProcessRow| Some(p.net_in_per_s? + p.net_out_per_s?);
+    let others = top(|p| p.gpu_pct, MIN_GPU_PCT, TOP_OTHERS).chain(top(
+        network,
+        MIN_BYTES_PER_S,
+        TOP_OTHERS,
+    ));
+    for p in others {
+        if !listed.iter().any(|q| q.pid == p.pid) {
+            listed.push(p);
+        }
+    }
+    listed
 }
 
 /// Average over the minute, weighted by each sample's length, and the peak.
@@ -271,20 +369,22 @@ pub struct MinuteProcess {
     pub cpu_seconds: f64,
     #[serde(rename = "peak")]
     pub peak_cpu_pct: f64,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub starts: u32,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub exits: u32,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub spikes: u32,
+    #[serde(rename = "gpu_s", default, skip_serializing_if = "is_default")]
+    pub gpu_seconds: f64,
+    #[serde(rename = "in", default, skip_serializing_if = "is_default")]
+    pub received_bytes: u64,
+    #[serde(rename = "out", default, skip_serializing_if = "is_default")]
+    pub sent_bytes: u64,
 }
 
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde passes a reference"
-)]
-fn is_zero(n: &u32) -> bool {
-    *n == 0
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 /// One wall-clock minute.
@@ -317,6 +417,17 @@ pub struct Minute {
     pub memory_used_mib: Option<Mean>,
     #[serde(rename = "press", default, skip_serializing_if = "Option::is_none")]
     pub pressure_pct: Option<Mean>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_in: Option<Mean>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_out: Option<Mean>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_r: Option<Mean>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_w: Option<Mean>,
+    /// Charge, %.
+    #[serde(rename = "bat", default, skip_serializing_if = "Option::is_none")]
+    pub battery_pct: Option<Mean>,
     /// The worst state seen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal: Option<ThermalState>,
@@ -370,6 +481,11 @@ pub(super) struct MinuteBuilder {
     cpu_c: MeanBuilder,
     memory: MeanBuilder,
     pressure: MeanBuilder,
+    net_in: MeanBuilder,
+    net_out: MeanBuilder,
+    disk_r: MeanBuilder,
+    disk_w: MeanBuilder,
+    battery: MeanBuilder,
     thermal: Option<ThermalState>,
     events: Vec<StoredEvent>,
 }
@@ -407,6 +523,11 @@ impl MinuteBuilder {
         self.memory.add(s.memory.map(|m| m.used_mib as f64), w);
         let pressure = s.memory.and_then(|m| m.pressure_pct);
         self.pressure.add(pressure.map(f64::from), w);
+        self.net_in.add(s.traffic.map(|t| t.received as f64), w);
+        self.net_out.add(s.traffic.map(|t| t.sent as f64), w);
+        self.disk_r.add(s.disk.map(|d| d.read as f64), w);
+        self.disk_w.add(s.disk.map(|d| d.written as f64), w);
+        self.battery.add(s.battery.map(|b| b.charge_pct), w);
         self.thermal = self.thermal.max(s.thermal);
         self.events.extend(
             s.events
@@ -443,6 +564,11 @@ impl MinuteBuilder {
             cpu_c: self.cpu_c.finish(),
             memory_used_mib: self.memory.finish(),
             pressure_pct: self.pressure.finish(),
+            net_in: self.net_in.finish(),
+            net_out: self.net_out.finish(),
+            disk_r: self.disk_r.finish(),
+            disk_w: self.disk_w.finish(),
+            battery_pct: self.battery.finish(),
             thermal: self.thermal,
             processes,
             events: self.events,
@@ -458,7 +584,17 @@ pub(super) fn rebuild(samples: &[Sample]) -> Option<Minute> {
         builder.add(s);
         let mut tick: BTreeMap<&str, f64> = BTreeMap::new();
         for p in &s.processes {
-            *tick.entry(&p.name).or_default() += p.cpu_pct;
+            if let Some(cpu) = p.cpu_pct {
+                *tick.entry(&p.name).or_default() += cpu;
+            }
+            let row = names.entry(&p.name).or_default();
+            if let (Some(gpu), Some(ms)) = (p.gpu_pct, s.gpu_span_ms) {
+                row.gpu_seconds += gpu / 100.0 * (ms as f64 / 1000.0);
+            }
+            if let (Some(t), Some(ms)) = (p.traffic, s.net_span_ms) {
+                row.received_bytes += t.received * ms / 1000;
+                row.sent_bytes += t.sent * ms / 1000;
+            }
         }
         for (name, cpu) in tick {
             let row = names.entry(name).or_default();
@@ -482,6 +618,7 @@ pub(super) fn rebuild(samples: &[Sample]) -> Option<Minute> {
             name: name.to_owned(),
             cpu_seconds: round2(row.cpu_seconds),
             peak_cpu_pct: round1(row.peak_cpu_pct),
+            gpu_seconds: round2(row.gpu_seconds),
             ..row
         })
         .filter(worth_keeping)
@@ -493,7 +630,9 @@ pub(super) fn rebuild(samples: &[Sample]) -> Option<Minute> {
 }
 
 fn worth_keeping(p: &MinuteProcess) -> bool {
-    p.cpu_seconds >= MIN_CPU_SECONDS || p.starts + p.exits + p.spikes > 0
+    p.cpu_seconds.max(p.gpu_seconds) >= MIN_CPU_SECONDS
+        || p.starts + p.exits + p.spikes > 0
+        || p.received_bytes + p.sent_bytes > 0
 }
 
 impl From<InsightRow> for MinuteProcess {
@@ -505,6 +644,9 @@ impl From<InsightRow> for MinuteProcess {
             starts: row.starts,
             exits: row.exits,
             spikes: row.spikes,
+            gpu_seconds: round2(row.gpu_seconds),
+            received_bytes: row.received_bytes,
+            sent_bytes: row.sent_bytes,
         }
     }
 }

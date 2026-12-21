@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use metron_sampler::{Sampler, Snapshot};
+use metron_sampler::{Extras, Sampler, Snapshot};
 
 use crate::metrics;
 
@@ -40,6 +40,7 @@ pub fn run(args: &ServeArgs) -> Result<()> {
         Sampler::new()
     }
     .context("starting sampler")?;
+    sampler.set_extras(Extras::ALL);
     // The first figures need something to cover.
     thread::sleep(MIN_INTERVAL);
     eprintln!(

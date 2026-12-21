@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use metron_sampler::Snapshot;
+use metron_sampler::{Snapshot, UsageReading};
 use serde::{Deserialize, Serialize};
 
 use crate::event::{Event, EventKind};
@@ -22,6 +22,10 @@ pub struct InsightRow {
     pub last_spike_ms: Option<u64>,
     pub starts: u32,
     pub exits: u32,
+    /// GPU time and network bytes, while Metron read them per process.
+    pub gpu_seconds: f64,
+    pub received_bytes: u64,
+    pub sent_bytes: u64,
 }
 
 #[derive(Debug, Default)]
@@ -52,6 +56,30 @@ impl Insights {
             if cpu > r.peak_cpu_pct {
                 r.peak_cpu_pct = cpu;
                 r.peak_time_ms = Some(time);
+            }
+        }
+
+        // Read less often than the rest, so they cover a time of their own.
+        let seconds = |reading: &Option<UsageReading>| {
+            let interval_ms = reading.as_ref().and_then(|r| r.interval_ms);
+            interval_ms.map(|ms| ms / 1000.0)
+        };
+        if let Some(dt) = seconds(&s.process_gpu) {
+            for p in &s.processes {
+                if let Some(gpu) = p.gpu_pct.filter(|&gpu| gpu > 0.0) {
+                    self.row(&p.name).gpu_seconds += gpu / 100.0 * dt;
+                }
+            }
+        }
+        if let Some(dt) = seconds(&s.process_network) {
+            for p in &s.processes {
+                let bytes = |per_s: Option<f64>| (per_s.unwrap_or(0.0) * dt).round() as u64;
+                let (received, sent) = (bytes(p.net_in_per_s), bytes(p.net_out_per_s));
+                if received + sent > 0 {
+                    let r = self.row(&p.name);
+                    r.received_bytes += received;
+                    r.sent_bytes += sent;
+                }
             }
         }
 

@@ -199,7 +199,8 @@ fn system_csv_header_and_row() {
     assert!(header.contains(",processes,threads,restricted,"));
     // Later additions stay at the end.
     assert!(header.ends_with(
-        ",super_capacity_pct,performance_capacity_pct,cpu_w_source,cpu_w_age_ms,fan_rpm"
+        ",super_capacity_pct,performance_capacity_pct,cpu_w_source,cpu_w_age_ms,fan_rpm,\
+         net_in_per_s,net_out_per_s,disk_read_per_s,disk_written_per_s,battery_pct,battery_w"
     ));
     assert_eq!(cell(header, row, "super_capacity_pct"), "", "old fixture");
     assert_eq!(cell(header, row, "cpu_w_source"), "unknown");

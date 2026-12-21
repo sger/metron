@@ -5,11 +5,14 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::apps::{self, AppInfo};
 use crate::power::{CoreActivity, active_weighted_mhz, capacity_pct, map_cores, mean_active_pct};
 use crate::raw::{
     CpuPowerSource, FanInfo, PowerReading, QosTimes, RawCoreTicks, RawProcess, RawRusage, RawSample,
 };
+use crate::system::{self, BatteryInfo, DiskInfo, NetworkInfo};
 use crate::topology::{Topology, TopologySource};
+use crate::usage::UsageReading;
 use crate::{Error, Result};
 
 /// One tick's worth of finished numbers.
@@ -38,6 +41,23 @@ pub struct Snapshot {
     #[serde(default)]
     pub fans: Vec<FanInfo>,
     pub memory: Option<MemoryInfo>,
+    #[serde(default)]
+    pub network: Option<NetworkInfo>,
+    #[serde(default)]
+    pub disk: Option<DiskInfo>,
+    /// `None` on a Mac without a battery.
+    #[serde(default)]
+    pub battery: Option<BatteryInfo>,
+    /// Whether this tick has a new `gpu_pct` for the processes; `None` when
+    /// it wasn't read. See [`Extras`](crate::Extras).
+    #[serde(default)]
+    pub process_gpu: Option<UsageReading>,
+    /// The same for `net_in_per_s` and `net_out_per_s`.
+    #[serde(default)]
+    pub process_network: Option<UsageReading>,
+    /// The apps the processes belong to.
+    #[serde(default)]
+    pub apps: Vec<AppInfo>,
     /// Ordered by pid.
     pub processes: Vec<ProcessRow>,
     /// Average over all cores, 0–100.
@@ -299,6 +319,12 @@ pub struct ProcessRow {
     /// Executable path; also known for restricted rows.
     #[serde(default)]
     pub path: Option<String>,
+    /// The [`AppInfo`] it belongs to, if any.
+    #[serde(default)]
+    pub app_id: Option<u64>,
+    /// The file name of the script an interpreter runs.
+    #[serde(default)]
+    pub script: Option<String>,
     #[serde(default)]
     pub status: Option<ProcessStatus>,
     pub threads: Option<u32>,
@@ -326,6 +352,18 @@ pub struct ProcessRow {
     #[serde(default)]
     pub qos_times: Option<QosTimes>,
     pub footprint_bytes: Option<u64>,
+    /// Memory held for the Neural Engine.
+    #[serde(default)]
+    pub neural_bytes: Option<u64>,
+    /// Share of the time the GPU worked for this process, 0–100. `None` when
+    /// it wasn't read this tick.
+    #[serde(default)]
+    pub gpu_pct: Option<f64>,
+    /// Network bytes per second, without traffic within the Mac.
+    #[serde(default)]
+    pub net_in_per_s: Option<f64>,
+    #[serde(default)]
+    pub net_out_per_s: Option<f64>,
     /// Cumulative bytes.
     pub disk_read: Option<u64>,
     pub disk_written: Option<u64>,
@@ -486,6 +524,10 @@ pub fn build_snapshot(
         })
         .collect();
     processes.sort_by_key(|p| p.pid);
+    let (apps, app_of) = apps::group(&cur.processes);
+    for p in &mut processes {
+        p.app_id = app_of.get(&p.pid).copied();
+    }
 
     Ok(Snapshot {
         taken_at_ms: cur.taken_at_ms,
@@ -525,6 +567,12 @@ pub fn build_snapshot(
             swap_used: s.swap_used,
             pressure_pct: s.mem_pressure_pct,
         }),
+        network: system::network(&prev.system, &cur.system, dt_ns),
+        disk: system::disk(&prev.system, &cur.system, dt_ns),
+        battery: system::battery(&cur.system),
+        process_gpu: None,
+        process_network: None,
+        apps,
         clusters,
         cpu_user_pct: mean(&|c| c.user_pct, &mut cores.iter()),
         cpu_system_pct: mean(&|c| c.system_pct, &mut cores.iter()),
@@ -647,6 +695,8 @@ fn process_row(
         user: p.user.clone(),
         start_time_ms: start_time_us(p).map(|us| us / 1000),
         path: p.path.clone(),
+        app_id: None, // needs all processes
+        script: p.origin.script.clone(),
         status: bsd.and_then(|b| b.status).and_then(ProcessStatus::from_raw),
         threads: task.map(|t| t.threads),
         cpu_pct,
@@ -657,6 +707,10 @@ fn process_row(
         qos,
         qos_times,
         footprint_bytes: ru.map(|r| r.phys_footprint),
+        neural_bytes: ru.and_then(|r| r.neural_footprint),
+        gpu_pct: None, // these two come from a Meter
+        net_in_per_s: None,
+        net_out_per_s: None,
         disk_read: ru.map(|r| r.disk_read),
         disk_written: ru.map(|r| r.disk_written),
         disk_read_per_s: rate(ru.map(|r| r.disk_read), prev_ru.map(|r| r.disk_read), 1e9),

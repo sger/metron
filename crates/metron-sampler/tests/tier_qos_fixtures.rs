@@ -199,7 +199,7 @@ fn fans_and_new_csv_columns() {
     let text = String::from_utf8(csv.into_inner()).unwrap();
     let (header, row) = text.trim_end().split_once('\n').unwrap();
     assert_eq!(header.split(',').count(), row.split(',').count());
-    assert!(row.ends_with(",measured,0,1000"), "{row}");
+    assert!(row.ends_with(",measured,0,1000,,,,,,"), "{row}");
 
     let mut csv = ProcessCsv::new(Vec::new(), s.taken_at_ms, 0.5).unwrap();
     csv.write(&s).unwrap();
@@ -208,7 +208,10 @@ fn fans_and_new_csv_columns() {
         text.lines()
             .next()
             .unwrap()
-            .ends_with(",demoted,top_tier_cpu_pct,qos")
+            .ends_with(",qos,gpu_pct,net_in_per_s,net_out_per_s")
     );
-    assert!(text.lines().any(|l| l.ends_with(",background")), "{text}");
+    assert!(
+        text.lines().any(|l| l.ends_with(",background,,,")),
+        "{text}"
+    );
 }

@@ -8,12 +8,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use common::history::{DAY, Dir, HOUR, TEN, busy, header, ms, record, tick, writer};
-use common::{row, started};
+use common::{read_over, row, started, using};
 use metron_model::history::{
-    Limits, MinuteProcess, Recorder, Timeline, Writer, delete_history, is_locked, lock,
+    Limits, Minute, MinuteProcess, Recorder, Sample, Timeline, Writer, delete_history, is_locked,
+    lock,
 };
 use metron_model::{AlertRule, EventKind};
-use metron_sampler::ThermalState;
+use metron_sampler::{BatteryInfo, BatteryState, DiskInfo, NetworkInfo, Snapshot, ThermalState};
 
 #[test]
 fn samples_come_back_as_written() {
@@ -455,4 +456,146 @@ fn the_format_on_disk() {
         serde_json::to_string(&header()).unwrap(),
         r#"{"schema":1,"metron":"0.2.0","chip":"Test","tiers":["Super","Performance"]}"#
     );
+}
+
+/// A tick with network, disk and battery, and with GPU and network per
+/// process over the last ten seconds.
+fn everything(second: u64) -> Snapshot {
+    let mut train = using(started(7, "python3", 50.0, 5), 12.34, 1000.4, 10.0);
+    train.script = Some("secret-project.py".into());
+    let mut server = row(1, "WindowServer", None);
+    server.gpu_pct = Some(4.0);
+    let mut s = tick(second, vec![train, server]);
+    s.network = Some(NetworkInfo {
+        in_per_s: 2000.0,
+        out_per_s: 20.0,
+        vpn_in_per_s: 0.0,
+        vpn_out_per_s: 0.0,
+    });
+    s.disk = Some(DiskInfo {
+        read_per_s: 1.0,
+        written_per_s: 4096.0,
+        drives: Vec::new(),
+    });
+    s.battery = Some(BatteryInfo {
+        charge_pct: 71.0,
+        state: BatteryState::Discharging,
+        plugged_in: false,
+        power_w: Some(-10.004),
+        minutes_left: None,
+        cycles: None,
+        temp_c: None,
+        max_capacity_pct: None,
+    });
+    s.process_gpu = read_over(10.0);
+    s.process_network = read_over(10.0);
+    s
+}
+
+#[test]
+fn the_format_of_network_disk_battery_and_gpu() {
+    let mut recorder = Recorder::default();
+    let sample = recorder.ingest(&everything(TEN), None).sample;
+    let json = serde_json::to_string(&sample).unwrap();
+    assert_eq!(
+        json,
+        r#"{"t":1797847200000,"dt":2000,"cpu":0.0,"user":0.0,"tiers":[],"clusters":[],"net":{"in":2000,"out":20},"disk":{"r":1,"w":4096},"bat":{"pct":71.0,"w":-10.0},"gdt":10000,"ndt":10000,"procs":[{"pid":7,"start":5,"name":"python3","cpu":50.0,"gpu":12.3,"net":{"in":1000,"out":10}},{"pid":1,"name":"WindowServer","gpu":4.0}]}"#
+    );
+    assert_eq!(serde_json::from_str::<Sample>(&json).unwrap(), sample);
+
+    let minute = recorder.ingest(&tick(TEN + 60, vec![]), None).minute;
+    let json = serde_json::to_string(&minute.unwrap()).unwrap();
+    assert_eq!(
+        json,
+        r#"{"t":1797847200000,"dt":2000,"cpu":{"avg":0.0,"max":0.0},"tiers":[],"net_in":{"avg":2000.0,"max":2000.0},"net_out":{"avg":20.0,"max":20.0},"disk_r":{"avg":1.0,"max":1.0},"disk_w":{"avg":4096.0,"max":4096.0},"bat":{"avg":71.0,"max":71.0},"procs":[{"name":"WindowServer","s":0.0,"peak":0.0,"gpu_s":0.4},{"name":"python3","s":1.0,"peak":50.0,"gpu_s":1.23,"in":10004,"out":100}]}"#
+    );
+}
+
+/// Lines as 0.2.0's first recorder wrote them.
+#[test]
+fn older_lines_still_read() {
+    let sample: Sample = serde_json::from_str(
+        r#"{"t":1797847200000,"dt":2000,"cpu":5.0,"user":0.0,"tiers":[{"load":10.0,"mhz":4000,"cap":8.3}],"clusters":[],"thermal":"nominal","procs":[{"pid":7,"start":5,"name":"cargo","cpu":50.0}]}"#,
+    )
+    .unwrap();
+    assert_eq!(sample.processes[0].cpu_pct, Some(50.0));
+    assert_eq!((sample.traffic, sample.gpu_span_ms), (None, None));
+    let minute: Minute = serde_json::from_str(
+        r#"{"t":1797847200000,"dt":2000,"cpu":{"avg":5.0,"max":5.0},"tiers":[],"procs":[{"name":"cargo","s":1.0,"peak":50.0}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (minute.net_in, minute.processes[0].gpu_seconds),
+        (None, 0.0)
+    );
+}
+
+#[test]
+fn the_three_busiest_on_gpu_and_network_are_listed_too() {
+    let cpu = (1..=12).map(|i| row(i, "cpu", Some(50.0 - f64::from(i))));
+    let mut rows: Vec<_> = cpu.collect();
+    for i in 0..5 {
+        let f = f64::from(i);
+        rows.push(using(row(20 + i, "gpu", Some(0.0)), 1.0 + f, 0.0, 0.0));
+        rows.push(using(
+            row(30 + i, "net", Some(0.0)),
+            0.0,
+            5000.0,
+            5000.0 * f,
+        ));
+    }
+    rows.push(using(row(40, "idle", Some(0.0)), 0.0, 0.0, 0.0));
+    rows[0] = using(row(1, "both", Some(49.0)), 90.0, 9e9, 0.0); // not twice
+    let sample = Recorder::default().ingest(&tick(TEN, rows), None).sample;
+    let pids: Vec<i32> = sample.processes.iter().map(|p| p.pid).collect();
+    let cpu: Vec<i32> = (1..=10).collect();
+    assert_eq!(
+        (&pids[..10], &pids[10..]),
+        (&cpu[..], &[24, 23, 34, 33][..])
+    );
+}
+
+/// Read every ten seconds, so a reading must not count for one tick only.
+#[test]
+fn a_rebuilt_minute_has_the_same_gpu_time_and_bytes() {
+    let dir = Dir::new();
+    let (mut recorder, mut writer) = (Recorder::default(), writer(&dir.0));
+    for i in 0..30 {
+        let mut s = everything(TEN + i * 2);
+        if i % 5 != 0 {
+            s.process_gpu = None;
+            s.process_network = None;
+            for p in &mut s.processes {
+                (p.gpu_pct, p.net_in_per_s, p.net_out_per_s) = (None, None, None);
+            }
+        }
+        writer.write(&recorder.ingest(&s, None));
+    }
+    let rebuilt = dir.reader().minutes(0, u64::MAX).unwrap().records;
+    let written = recorder.ingest(&tick(TEN + 60, vec![]), None);
+    let written = written.minute.unwrap();
+    assert!(rebuilt[0].rebuilt);
+    assert_eq!(rebuilt[0].net_in, written.net_in);
+    let figures = |m: &Minute| -> Vec<(f64, u64, u64)> {
+        let rows = m.processes.iter();
+        rows.map(|p| (p.gpu_seconds, p.received_bytes, p.sent_bytes))
+            .collect()
+    };
+    assert_eq!(figures(&written), [(2.4, 0, 0), (7.4, 60_024, 600)]);
+    // From the rounded figures in the samples.
+    assert_eq!(figures(&rebuilt[0]), [(2.4, 0, 0), (7.38, 60_000, 600)]);
+}
+
+/// A script's name can say too much to keep it for a week.
+#[test]
+fn script_names_stay_out_of_the_files() {
+    let dir = Dir::new();
+    let (mut recorder, mut writer) = (Recorder::default(), writer(&dir.0));
+    for second in [TEN, TEN + 60] {
+        writer.write(&recorder.ingest(&everything(second), None));
+    }
+    for name in dir.names() {
+        let text = fs::read_to_string(dir.0.join(name)).unwrap();
+        assert!(text.contains("python3") && !text.contains("secret-project"));
+    }
 }

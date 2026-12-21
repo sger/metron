@@ -14,7 +14,7 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use metron_model::Monitor;
 use metron_sampler as ms;
@@ -76,6 +76,31 @@ struct State {
     /// Kept here instead of on every row: only the inspector reads it.
     qos_times: HashMap<i32, ms::QosTimes>,
     monitor: Monitor,
+    /// What the app asked for; a process recording always gets everything.
+    extras: Extras,
+}
+
+impl State {
+    fn apply_extras(&mut self) {
+        let recorded = self
+            .recording
+            .as_ref()
+            .is_some_and(|r| r.session.is_some() && r.procs_path.is_some());
+        let every = |on: bool| (on || recorded).then_some(Duration::ZERO);
+        self.sampler.set_extras(ms::Extras {
+            process_gpu: every(self.extras.process_gpu),
+            process_network: every(self.extras.process_network),
+        });
+    }
+}
+
+/// What costs extra to read, so it is off until something shows it.
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct Extras {
+    /// [`ProcessRow::gpu_pct`].
+    pub process_gpu: bool,
+    /// [`ProcessRow::net_in_per_s`] and [`ProcessRow::net_out_per_s`].
+    pub process_network: bool,
 }
 
 struct Recording {
@@ -149,6 +174,7 @@ impl Sampler {
                 recording: None,
                 qos_times: HashMap::new(),
                 monitor: Monitor::default(),
+                extras: Extras::default(),
             }),
         }))
     }
@@ -168,6 +194,7 @@ impl Sampler {
                 Err(e) => {
                     rec.error = Some(e.to_string());
                     rec.session = None;
+                    state.apply_extras();
                 }
             }
         }
@@ -184,6 +211,14 @@ impl Sampler {
             events: found.events.into_iter().map(Into::into).collect(),
             alerts: found.alerts.into_iter().map(Into::into).collect(),
         })
+    }
+
+    /// What to read on top, on every tick from the next one on. Everything is
+    /// off at first.
+    pub fn set_extras(&self, extras: Extras) {
+        let mut state = self.lock();
+        state.extras = extras;
+        state.apply_extras();
     }
 
     /// Replace the alert rules from the next tick on. A rule that stays
@@ -260,13 +295,16 @@ impl Sampler {
             summary: Summary::default(),
             error: None,
         });
+        state.apply_extras();
         Ok(())
     }
 
     /// Close the files and return the session's totals, or `None` when
     /// nothing was being recorded.
     pub fn stop_recording(&self) -> Option<RecordingStatus> {
-        let rec = self.lock().recording.take()?;
+        let mut state = self.lock();
+        let rec = state.recording.take()?;
+        state.apply_extras();
         let mut status = rec.status();
         status.active = false;
         Some(status)
@@ -416,6 +454,87 @@ pub struct MemoryInfo {
     pub pressure_pct: Option<u8>,
 }
 
+/// Traffic of the whole Mac, bytes per second.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct NetworkInfo {
+    /// Wi-Fi, Ethernet and tethering, without traffic within the Mac.
+    pub in_per_s: f64,
+    pub out_per_s: f64,
+    /// Through VPN tunnels; already part of the figures above.
+    pub vpn_in_per_s: f64,
+    pub vpn_out_per_s: f64,
+}
+
+/// All physical drives together, bytes per second.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DiskInfo {
+    pub read_per_s: f64,
+    pub written_per_s: f64,
+    /// Internal ones first.
+    pub drives: Vec<DriveInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DriveInfo {
+    pub name: String,
+    pub internal: bool,
+    /// `None` when the drive doesn't report it, or not yet.
+    pub health: Option<DriveHealth>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DriveHealth {
+    /// The drive itself reports a problem.
+    pub warning: bool,
+    pub temp_c: Option<f64>,
+    /// Share of its rated life used; it can go beyond 100.
+    pub used_pct: u8,
+    pub spare_pct: u8,
+    pub written_bytes: u64,
+    pub media_errors: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum BatteryState {
+    Charging,
+    Discharging,
+    /// Plugged in and neither charging nor in use.
+    Idle,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct BatteryInfo {
+    pub charge_pct: f64,
+    pub state: BatteryState,
+    /// It can still discharge, when the charger is too weak.
+    pub plugged_in: bool,
+    /// Watts into the battery; negative while it is being used up.
+    pub power_w: Option<f64>,
+    /// Until full or empty.
+    pub minutes_left: Option<u32>,
+    pub cycles: Option<u32>,
+    pub temp_c: Option<f64>,
+    /// Of its original capacity, as System Settings shows it.
+    pub max_capacity_pct: Option<f64>,
+}
+
+/// A reading of a source that isn't read on every tick.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct UsageReading {
+    pub status: SourceStatus,
+    /// The time the figures cover; `None` when there are none yet.
+    pub interval_ms: Option<f64>,
+}
+
+/// An app, or several processes that belong together without one.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppInfo {
+    pub id: u64,
+    pub name: String,
+    /// The `.app` bundle; `None` for a group without one.
+    pub path: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum FieldSource {
     BsdInfo,
@@ -481,6 +600,12 @@ pub struct ProcessRow {
     pub start_time_ms: Option<u64>,
     /// Executable path; also known for restricted rows.
     pub path: Option<String>,
+    /// The [`AppInfo`] it belongs to, if any.
+    #[uniffi(default = None)]
+    pub app_id: Option<u64>,
+    /// The file name of the script an interpreter runs.
+    #[uniffi(default = None)]
+    pub script: Option<String>,
     pub status: Option<ProcessStatus>,
     pub threads: Option<u32>,
     pub cpu_pct: Option<f64>,
@@ -495,6 +620,18 @@ pub struct ProcessRow {
     /// life if it was idle. See [`Sampler::qos_times`] for the split.
     pub qos: Option<QosClass>,
     pub footprint_bytes: Option<u64>,
+    /// Memory held for the Neural Engine.
+    #[uniffi(default = None)]
+    pub neural_bytes: Option<u64>,
+    /// Share of the time the GPU worked for it, 0–100. This and the network
+    /// figures are `None` unless [`Sampler::set_extras`] turned them on.
+    #[uniffi(default = None)]
+    pub gpu_pct: Option<f64>,
+    /// Bytes per second, without traffic within the Mac.
+    #[uniffi(default = None)]
+    pub net_in_per_s: Option<f64>,
+    #[uniffi(default = None)]
+    pub net_out_per_s: Option<f64>,
     pub disk_read: Option<u64>,
     pub disk_written: Option<u64>,
     pub disk_read_per_s: Option<f64>,
@@ -526,6 +663,22 @@ pub struct Snapshot {
     pub temps: Option<Temps>,
     pub fans: Vec<FanInfo>,
     pub memory: Option<MemoryInfo>,
+    #[uniffi(default = None)]
+    pub network: Option<NetworkInfo>,
+    #[uniffi(default = None)]
+    pub disk: Option<DiskInfo>,
+    /// `None` on a Mac without a battery.
+    #[uniffi(default = None)]
+    pub battery: Option<BatteryInfo>,
+    /// Whether this tick has new GPU figures per process; `None` when they
+    /// weren't read.
+    #[uniffi(default = None)]
+    pub process_gpu: Option<UsageReading>,
+    #[uniffi(default = None)]
+    pub process_network: Option<UsageReading>,
+    /// The apps the processes belong to.
+    #[uniffi(default = [])]
+    pub apps: Vec<AppInfo>,
     pub processes: Vec<ProcessRow>,
     pub cpu_user_pct: f64,
     pub cpu_system_pct: f64,
@@ -631,6 +784,8 @@ impl From<ms::ProcessRow> for ProcessRow {
             user: p.user,
             start_time_ms: p.start_time_ms,
             path: p.path,
+            app_id: p.app_id,
+            script: p.script,
             status: p.status.map(Into::into),
             threads: p.threads,
             cpu_pct: p.cpu_pct,
@@ -640,6 +795,10 @@ impl From<ms::ProcessRow> for ProcessRow {
             top_tier_time_ns: p.top_tier_time_ns,
             qos: p.qos.map(Into::into),
             footprint_bytes: p.footprint_bytes,
+            neural_bytes: p.neural_bytes,
+            gpu_pct: p.gpu_pct,
+            net_in_per_s: p.net_in_per_s,
+            net_out_per_s: p.net_out_per_s,
             disk_read: p.disk_read,
             disk_written: p.disk_written,
             disk_read_per_s: p.disk_read_per_s,
@@ -659,6 +818,68 @@ impl From<ms::ProcessRow> for ProcessRow {
                     errno: f.errno,
                 })
                 .collect(),
+        }
+    }
+}
+
+impl From<ms::SourceStatus> for SourceStatus {
+    fn from(s: ms::SourceStatus) -> Self {
+        match s {
+            ms::SourceStatus::Available => Self::Available,
+            ms::SourceStatus::Unavailable { reason } => Self::Unavailable { reason },
+        }
+    }
+}
+
+impl From<ms::UsageReading> for UsageReading {
+    fn from(r: ms::UsageReading) -> Self {
+        Self {
+            status: r.status.into(),
+            interval_ms: r.interval_ms,
+        }
+    }
+}
+
+impl From<ms::DiskInfo> for DiskInfo {
+    fn from(d: ms::DiskInfo) -> Self {
+        Self {
+            read_per_s: d.read_per_s,
+            written_per_s: d.written_per_s,
+            drives: d
+                .drives
+                .into_iter()
+                .map(|d| DriveInfo {
+                    name: d.name,
+                    internal: d.internal,
+                    health: d.health.map(|h| DriveHealth {
+                        warning: h.warning,
+                        temp_c: h.temp_c,
+                        used_pct: h.used_pct,
+                        spare_pct: h.spare_pct,
+                        written_bytes: h.written_bytes,
+                        media_errors: h.media_errors,
+                    }),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<ms::BatteryInfo> for BatteryInfo {
+    fn from(b: ms::BatteryInfo) -> Self {
+        Self {
+            charge_pct: b.charge_pct,
+            state: match b.state {
+                ms::BatteryState::Charging => BatteryState::Charging,
+                ms::BatteryState::Discharging => BatteryState::Discharging,
+                ms::BatteryState::Idle => BatteryState::Idle,
+            },
+            plugged_in: b.plugged_in,
+            power_w: b.power_w,
+            minutes_left: b.minutes_left,
+            cycles: b.cycles,
+            temp_c: b.temp_c,
+            max_capacity_pct: b.max_capacity_pct,
         }
     }
 }
@@ -712,10 +933,7 @@ impl From<ms::Snapshot> for Snapshot {
                     active_pct: c.active_pct,
                 })
                 .collect(),
-            power_status: match s.power_status {
-                ms::SourceStatus::Available => SourceStatus::Available,
-                ms::SourceStatus::Unavailable { reason } => SourceStatus::Unavailable { reason },
-            },
+            power_status: s.power_status.into(),
             power_note: s.power_note,
             power: s.power.map(|p| PowerInfo {
                 cpu_w: p.cpu_w,
@@ -755,6 +973,25 @@ impl From<ms::Snapshot> for Snapshot {
                 swap_used: m.swap_used,
                 pressure_pct: m.pressure_pct,
             }),
+            network: s.network.map(|n| NetworkInfo {
+                in_per_s: n.in_per_s,
+                out_per_s: n.out_per_s,
+                vpn_in_per_s: n.vpn_in_per_s,
+                vpn_out_per_s: n.vpn_out_per_s,
+            }),
+            disk: s.disk.map(Into::into),
+            battery: s.battery.map(Into::into),
+            process_gpu: s.process_gpu.map(Into::into),
+            process_network: s.process_network.map(Into::into),
+            apps: s
+                .apps
+                .into_iter()
+                .map(|a| AppInfo {
+                    id: a.id,
+                    name: a.name,
+                    path: a.path,
+                })
+                .collect(),
             processes: s.processes.into_iter().map(Into::into).collect(),
             cpu_user_pct: s.cpu_user_pct,
             cpu_system_pct: s.cpu_system_pct,

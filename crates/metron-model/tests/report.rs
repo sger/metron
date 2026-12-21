@@ -3,11 +3,12 @@
 use std::collections::BTreeSet;
 
 use metron_model::Report;
-use metron_sampler::raw::{PowerReading, RawSample, RawTopologyInput};
+use metron_sampler::raw::{PowerReading, RawClient, RawSample, RawTopologyInput};
+use metron_sampler::usage::{Usage, UsageTracker};
 use metron_sampler::{Topology, build_snapshot};
 use serde_json::Value;
 
-const FIXTURE: &str = include_str!("../../metron-sampler/tests/fixtures/m5pro_qos.json");
+const FIXTURE: &str = include_str!("../../metron-sampler/tests/fixtures/m5pro_extras.json");
 const FIELDS: &str = include_str!("report-fields.txt");
 const DOCS: &str = include_str!("../../../docs/json.md");
 
@@ -18,7 +19,17 @@ fn report() -> String {
     let cur: RawSample = serde_json::from_value(v["cur"].clone()).unwrap();
     let power: PowerReading = serde_json::from_value(v["power"].clone()).unwrap();
     let topology = Topology::from_input(&input, cur.cores.len()).unwrap();
-    let snapshot = build_snapshot(&topology, &prev, &cur, &power).unwrap();
+    let mut snapshot = build_snapshot(&topology, &prev, &cur, &power).unwrap();
+    let last = |key: &str| -> Usage {
+        let mut tracker = UsageTracker::default();
+        let readings = v[key].as_array().unwrap().iter().map(|r| {
+            let clients: Vec<RawClient> = serde_json::from_value(r["clients"].clone()).unwrap();
+            tracker.rates(r["taken_ns"].as_u64().unwrap(), Ok(clients))
+        });
+        readings.reduce(|_, now| now).unwrap()
+    };
+    last("gpu").apply_gpu(&mut snapshot);
+    last("network").apply_network(&mut snapshot);
     serde_json::to_string(&Report::new("1.2.3", &snapshot)).unwrap()
 }
 

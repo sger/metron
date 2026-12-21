@@ -6,7 +6,9 @@
 //! Layout:
 //! - [`raw`]: plain data read straight from the OS (counters, not rates).
 //! - `sys` (private): the only place with `unsafe` and macOS FFI.
-//! - [`topology`], [`power`] and [`snapshot`]: pure functions from raw data to finished numbers.
+//! - [`topology`], [`power`], [`system`], [`apps`] and [`snapshot`]: pure functions from raw data
+//!   to finished numbers.
+//! - [`usage`]: GPU and network per process, read only when asked for.
 //! - [`history`]: the rolling 60 s CPU average.
 //! - [`record`]: CSV session recording.
 //! - [`Sampler`]: keeps the previous raw sample and computes deltas.
@@ -15,17 +17,22 @@
 
 #![deny(unsafe_code)]
 
+pub mod apps;
 mod error;
 pub mod history;
 pub mod power;
 pub mod raw;
 pub mod record;
 mod sampler;
+mod script;
 pub mod snapshot;
 #[allow(unsafe_code)]
 mod sys;
+pub mod system;
 pub mod topology;
+pub mod usage;
 
+pub use apps::AppInfo;
 pub use error::{Error, Result};
 pub use history::CpuHistory;
 pub use power::PowerSource;
@@ -35,7 +42,9 @@ pub use snapshot::{
     ClusterSample, CoreSample, FailedField, FieldSource, GpuInfo, MemoryInfo, PowerInfo,
     ProcessRow, ProcessStatus, QosClass, Snapshot, SourceStatus, Temps, TierInfo, build_snapshot,
 };
+pub use system::{BatteryInfo, BatteryState, DiskInfo, DriveHealth, DriveInfo, NetworkInfo};
 pub use topology::{CpuInfo, Tier, Topology, TopologySource};
+pub use usage::{Extras, UsageReading, UsageSource};
 
 /// Read the inputs topology is built from: chip name, perf levels and,
 /// when reachable, the IODeviceTree `cpus` nodes.

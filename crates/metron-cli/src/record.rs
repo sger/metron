@@ -10,9 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use clap::Args;
-use metron_sampler::Sampler;
 use metron_sampler::record::{Session, Summary};
-use metron_sampler::{Snapshot, SourceStatus};
+use metron_sampler::{Extras, Sampler, Snapshot, SourceStatus};
 
 /// A final tick shorter than this is skipped: its rates would be noise.
 const MIN_FINAL_TICK: Duration = Duration::from_millis(100);
@@ -53,6 +52,9 @@ pub fn run(args: &RecordArgs) -> Result<i32> {
         Sampler::new()
     }
     .context("starting sampler")?;
+    if args.procs.is_some() {
+        sampler.set_extras(Extras::ALL);
+    }
     let start_ms = now_ms();
     // Create the files before anything runs, so a bad path fails first.
     let mut session = Session::create(

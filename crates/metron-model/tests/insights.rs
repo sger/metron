@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{row, snapshot, started};
+use common::{read_over, row, snapshot, started, using};
 use metron_model::{AlertRule, Event, EventKind, InsightRow, Insights, Monitor};
 use metron_sampler::ProcessRow;
 
@@ -101,4 +101,27 @@ fn monitor_runs_events_alerts_and_insights_on_each_tick() {
     let next = m.ingest(&snapshot(3, vec![yes(90.0)]));
     assert_eq!(next.events.len(), 1); // "new" exited
     assert_eq!(named(m.insights(), "yes").unwrap().spikes, 0);
+}
+
+/// GPU and network are read less often than CPU, and cover the time since.
+#[test]
+fn gpu_time_and_bytes_count_the_time_they_cover() {
+    let mut i = Insights::default();
+    let mut s = snapshot(
+        10,
+        vec![using(row(1, "game", Some(5.0)), 50.0, 1000.0, 10.0)],
+    );
+    s.process_gpu = read_over(10.0);
+    s.process_network = read_over(10.0);
+    let mut server = row(2, "WindowServer", None);
+    server.gpu_pct = Some(4.0);
+    s.processes.push(server);
+    i.ingest(&s, &[]);
+    i.ingest(&snapshot(11, vec![row(1, "game", Some(5.0))]), &[]); // not read
+    let game = named(&i, "game").unwrap();
+    assert!((game.gpu_seconds - 5.0).abs() < 1e-9);
+    assert_eq!((game.received_bytes, game.sent_bytes), (10_000, 100));
+    let server = named(&i, "WindowServer").unwrap();
+    assert!((server.gpu_seconds - 0.4).abs() < 1e-9);
+    assert_eq!(server.cpu_seconds, 0.0);
 }

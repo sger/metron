@@ -5,6 +5,7 @@
 //! which fields a restricted process is missing.
 
 use std::mem;
+use std::sync::OnceLock;
 
 use super::errno;
 use super::time::Timebase;
@@ -67,40 +68,43 @@ pub(super) fn path(pid: i32) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// The executable's file name from `proc_pidpath`, if readable.
-fn path_basename(pid: i32) -> Option<String> {
-    path(pid).and_then(|p| p.rsplit('/').next().map(str::to_owned))
-}
-
-/// The kernel truncates names (16 bytes for `comm`, 32 for `name`). When a
-/// name fills its buffer, use the executable path's file name instead, if it
-/// starts with the truncated name.
-fn full_name(pid: i32, name: String, limit: usize) -> String {
-    if name.len() + 1 < limit {
-        return name;
-    }
-    match path_basename(pid) {
-        Some(base) if base.len() > name.len() && base.starts_with(&name) => base,
-        _ => name,
+/// The kernel cuts names off (16 bytes for `comm`, 32 for `name`). When a
+/// name fills its buffer, use the executable's file name instead, if it
+/// starts the same.
+pub(super) fn full_name(name: &str, path: Option<&str>) -> String {
+    let base = path.and_then(|p| p.rsplit('/').next());
+    let filled = |limit: usize| name.len() + 1 >= limit;
+    match base {
+        Some(base) if filled(libc::MAXCOMLEN) && base.starts_with(name) => base.to_owned(),
+        _ => name.to_owned(),
     }
 }
 
+/// Who a process is and what it uses, in one call. For the few it refuses,
+/// such as zombies, ask [`bsd_info`] and [`task_info`].
+pub(super) fn all_info(pid: i32, tb: &Timebase) -> Result<(RawBsdInfo, RawTaskInfo), i32> {
+    let info: libc::proc_taskallinfo = pidinfo(pid, libc::PROC_PIDTASKALLINFO)?;
+    Ok((bsd(&info.pbsd), task(&info.ptinfo, tb)))
+}
+
+/// Names here and in [`short_bsd_info`] may be cut off: see [`full_name`].
 pub(super) fn bsd_info(pid: i32) -> Result<RawBsdInfo, i32> {
-    let info: libc::proc_bsdinfo = pidinfo(pid, libc::PROC_PIDTBSDINFO)?;
-    let name = c_chars(&info.pbi_name);
-    let name = if name.is_empty() {
-        full_name(pid, c_chars(&info.pbi_comm), libc::MAXCOMLEN)
-    } else {
-        full_name(pid, name, info.pbi_name.len())
-    };
-    Ok(RawBsdInfo {
+    pidinfo(pid, libc::PROC_PIDTBSDINFO).map(|info| bsd(&info))
+}
+
+fn bsd(info: &libc::proc_bsdinfo) -> RawBsdInfo {
+    let mut name = c_chars(&info.pbi_name);
+    if name.is_empty() {
+        name = c_chars(&info.pbi_comm);
+    }
+    RawBsdInfo {
         ppid: info.pbi_ppid as i32,
         uid: info.pbi_uid,
         name,
         nice: info.pbi_nice,
         start_time_us: Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec),
         status: Some(info.pbi_status),
-    })
+    }
 }
 
 /// Fallback when `PROC_PIDTBSDINFO` is refused (other users' processes on
@@ -111,7 +115,7 @@ pub(super) fn short_bsd_info(pid: i32) -> Option<RawBsdInfo> {
     Some(RawBsdInfo {
         ppid: info.pbsi_ppid as i32,
         uid: info.pbsi_uid,
-        name: full_name(pid, c_chars(&info.pbsi_comm), libc::MAXCOMLEN),
+        name: c_chars(&info.pbsi_comm),
         nice: checked_getpriority(libc::PRIO_PROCESS, pid).unwrap_or(0),
         start_time_us: None,
         status: Some(info.pbsi_status),
@@ -119,13 +123,100 @@ pub(super) fn short_bsd_info(pid: i32) -> Option<RawBsdInfo> {
 }
 
 pub(super) fn task_info(pid: i32, tb: &Timebase) -> Result<RawTaskInfo, i32> {
-    let info: libc::proc_taskinfo = pidinfo(pid, libc::PROC_PIDTASKINFO)?;
-    Ok(RawTaskInfo {
+    pidinfo(pid, libc::PROC_PIDTASKINFO).map(|info| task(&info, tb))
+}
+
+fn task(info: &libc::proc_taskinfo, tb: &Timebase) -> RawTaskInfo {
+    RawTaskInfo {
         threads: info.pti_threadnum.max(0) as u32,
         // On Apple Silicon these are Mach absolute units, not nanoseconds.
         user_ns: tb.to_ns(info.pti_total_user),
         system_ns: tb.to_ns(info.pti_total_system),
-    })
+    }
+}
+
+/// `PROC_PIDCOALITIONINFO` and its struct from `<sys/proc_info.h>`'s private
+/// part; libc doesn't have them.
+const PROC_PIDCOALITIONINFO: libc::c_int = 20;
+
+#[repr(C)]
+#[allow(dead_code)]
+struct CoalitionInfo {
+    /// The resource coalition, then the jetsam one.
+    ids: [u64; 2],
+    reserved: [u64; 3],
+}
+
+/// The resource coalition, readable for every process.
+pub(super) fn coalition(pid: i32) -> Option<u64> {
+    let info: CoalitionInfo = pidinfo(pid, PROC_PIDCOALITIONINFO).ok()?;
+    (info.ids[0] != 0).then_some(info.ids[0])
+}
+
+/// The process macOS asks for permissions on this one's behalf: a terminal
+/// for the programs in it.
+pub(super) fn responsible_pid(pid: i32) -> Option<i32> {
+    type Lookup = unsafe extern "C" fn(libc::pid_t) -> libc::pid_t;
+    // Not in any header, so it may go away: look it up instead of linking.
+    static LOOKUP: OnceLock<Option<Lookup>> = OnceLock::new();
+    let lookup = (*LOOKUP.get_or_init(|| {
+        let name = c"responsibility_get_pid_responsible_for_pid";
+        // SAFETY: a NUL-terminated name; RTLD_DEFAULT is always valid.
+        let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+        // SAFETY: libquarantine's function of this name takes and returns a
+        // pid; a null symbol becomes `None`.
+        unsafe { mem::transmute::<*mut libc::c_void, Option<Lookup>>(symbol) }
+    }))?;
+    // SAFETY: a plain lookup by value.
+    let responsible = unsafe { lookup(pid) };
+    (responsible > 0).then_some(responsible)
+}
+
+/// The arguments after the program's own name, own processes only. They can
+/// hold passwords: pass them straight to [`script_name`](crate::script) and
+/// keep nothing else.
+pub(super) fn arguments(pid: i32) -> Option<Vec<String>> {
+    /// Enough for any script's name, without copying a huge command line.
+    const MOST: usize = 64;
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // macOS returns the end of the area in a buffer that is too small, so
+    // ask for the most it can be.
+    let mut size = argument_space()?;
+    let mut buf = vec![0u8; size];
+    // SAFETY: `mib` has 3 entries and `buf` `size` writable bytes.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as u32,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    buf.truncate(size);
+    // argc, the executable's path, padding, then the arguments.
+    let (argc, rest) = buf.split_first_chunk::<4>()?;
+    let argc = usize::try_from(i32::from_ne_bytes(*argc)).ok()?;
+    let path_end = rest.iter().position(|&b| b == 0)?;
+    let args = rest[path_end..].iter().position(|&b| b != 0)? + path_end;
+    Some(
+        rest[args..]
+            .split(|&b| b == 0)
+            .take(argc.min(MOST))
+            .skip(1)
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect(),
+    )
+}
+
+/// `kern.argmax`, which never changes.
+fn argument_space() -> Option<usize> {
+    static MAX: OnceLock<Option<usize>> = OnceLock::new();
+    *MAX.get_or_init(|| usize::try_from(super::sysctl::int("kern.argmax").ok()?).ok())
 }
 
 const RUSAGE_INFO_V6: libc::c_int = 6;
@@ -222,6 +313,7 @@ pub(super) fn rusage(pid: i32, tb: &Timebase) -> Result<RawRusage, i32> {
                 maintenance: tb.to_ns(r.ri_cpu_time_qos_maintenance),
                 unspecified: tb.to_ns(r.ri_cpu_time_qos_legacy),
             }),
+            neural_footprint: Some(r.ri_neural_footprint),
         }),
         // An older kernel rejects the flavor with EINVAL; anything else
         // (EPERM, ESRCH) would fail the same way for V4.
@@ -239,6 +331,7 @@ pub(super) fn rusage(pid: i32, tb: &Timebase) -> Result<RawRusage, i32> {
                 energy_nj: None,
                 top_tier_ns: None,
                 qos: None,
+                neural_footprint: None,
             })
         }
         Err(e) => Err(e),

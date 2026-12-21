@@ -1,8 +1,8 @@
 //! The FFI records carry every field across, and the exported object works.
 
 use metron_ffi::{
-    AlertRule, CpuPowerSource, EventKind, LoadAverage, MetronError, ProcessStatus, QosClass,
-    Sampler, Snapshot, SourceStatus, Timeline, TopologySource,
+    AlertRule, BatteryState, CpuPowerSource, EventKind, Extras, LoadAverage, MetronError,
+    ProcessStatus, QosClass, Sampler, Snapshot, SourceStatus, Timeline, TopologySource,
 };
 use metron_sampler as ms;
 use metron_sampler::raw::{PowerReading, RawSample, RawTopologyInput};
@@ -120,6 +120,83 @@ fn tier_qos_capacity_and_fans_cross() {
     assert_eq!(power.cpu_source, CpuPowerSource::Estimated);
     assert_eq!(power.cpu_age_ms, 4_000);
     assert_eq!((f.fans[0].rpm, f.fans[0].max_rpm), (1000, Some(4900)));
+}
+
+#[test]
+fn network_disk_battery_apps_and_gpu_cross() {
+    let f: Fixture = serde_json::from_str(include_str!(
+        "../../metron-sampler/tests/fixtures/m5pro_extras.json"
+    ))
+    .unwrap();
+    let topo = ms::Topology::from_input(&f.topology_input, f.cur.cores.len()).unwrap();
+    let mut s = ms::build_snapshot(&topo, &f.prev, &f.cur, &f.power).unwrap();
+    let reading = ms::UsageReading {
+        status: ms::SourceStatus::Available,
+        interval_ms: Some(1000.0),
+    };
+    s.process_gpu = Some(reading.clone());
+    s.process_network = Some(ms::UsageReading {
+        status: ms::SourceStatus::Unavailable {
+            reason: "gone".into(),
+        },
+        interval_ms: None,
+    });
+    let p = &mut s.processes[1];
+    (p.gpu_pct, p.net_in_per_s, p.net_out_per_s) = (Some(1.0), Some(2.0), Some(3.0));
+
+    let f: Snapshot = s.clone().into();
+    let (n, m) = (f.network.unwrap(), s.network.unwrap());
+    assert_eq!((n.in_per_s, n.out_per_s), (m.in_per_s, m.out_per_s));
+    assert_eq!(
+        (n.vpn_in_per_s, n.vpn_out_per_s),
+        (m.vpn_in_per_s, m.vpn_out_per_s)
+    );
+    let (d, m) = (f.disk.unwrap(), s.disk.unwrap());
+    assert_eq!(
+        (d.read_per_s, d.written_per_s),
+        (m.read_per_s, m.written_per_s)
+    );
+    assert_eq!(d.drives.len(), 2);
+    assert!(d.drives[0].internal && d.drives[1].health.is_none());
+    let (h, m) = (d.drives[0].health.as_ref().unwrap(), m.drives[0].health);
+    let m = m.unwrap();
+    assert_eq!((h.warning, h.temp_c), (m.warning, m.temp_c));
+    assert_eq!((h.used_pct, h.spare_pct), (m.used_pct, m.spare_pct));
+    assert_eq!(h.written_bytes, m.written_bytes);
+    let b = f.battery.unwrap();
+    assert_eq!((b.charge_pct, b.state), (71.0, BatteryState::Discharging));
+    assert_eq!((b.minutes_left, b.cycles), (Some(312), Some(87)));
+    assert_eq!((b.temp_c, b.max_capacity_pct), (Some(30.5), Some(96.0)));
+    assert_eq!(f.process_gpu.unwrap().interval_ms, Some(1000.0));
+    assert!(matches!(
+        f.process_network.unwrap().status,
+        SourceStatus::Unavailable { reason } if reason == "gone"
+    ));
+    assert_eq!((f.apps[0].id, f.apps[0].name.as_str()), (900, "yes"));
+    let p = &f.processes[1];
+    assert_eq!((p.app_id, p.neural_bytes), (Some(900), Some(20 << 20)));
+    assert_eq!(p.script.as_deref(), Some("train.py"));
+    assert_eq!(
+        (p.gpu_pct, p.net_in_per_s, p.net_out_per_s),
+        (Some(1.0), Some(2.0), Some(3.0))
+    );
+}
+
+/// They cost something, so they are read only when asked for.
+#[test]
+fn gpu_and_network_per_process_are_off_at_first() {
+    let sampler = Sampler::new(false).expect("sampler starts");
+    let s = sampler.tick().expect("tick").snapshot;
+    assert!(s.process_gpu.is_none() && s.process_network.is_none());
+    sampler.set_extras(Extras {
+        process_gpu: true,
+        process_network: false,
+    });
+    let s = sampler.tick().expect("tick").snapshot;
+    assert!(s.process_gpu.is_some() && s.process_network.is_none());
+    sampler.set_extras(Extras::default());
+    let s = sampler.tick().expect("tick").snapshot;
+    assert!(s.process_gpu.is_none());
 }
 
 #[test]

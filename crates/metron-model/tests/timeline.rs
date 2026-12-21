@@ -5,11 +5,11 @@ mod common;
 use std::fs;
 
 use common::history::{DAY, Dir, HOUR, TEN, busy, header, ms, record, tick, writer};
-use common::{row, started};
+use common::{read_over, row, started, using};
 use metron_model::history::{Moment, Recorder, Timeline, ViewPoint};
 use metron_model::{EventKind, InsightRow};
 use metron_sampler::record::Session;
-use metron_sampler::{MemoryInfo, PowerInfo, Snapshot};
+use metron_sampler::{DiskInfo, MemoryInfo, NetworkInfo, PowerInfo, Snapshot};
 
 const MIN: u64 = 60;
 
@@ -148,7 +148,10 @@ fn marks_keep_their_exact_time_at_every_zoom() {
     let Some(Moment::Sample(s)) = timeline.moment(ms(spike_at)).unwrap() else {
         panic!("no sample");
     };
-    assert_eq!((s.time_ms, s.processes[0].cpu_pct), (ms(spike_at), 95.0));
+    assert_eq!(
+        (s.time_ms, s.processes[0].cpu_pct),
+        (ms(spike_at), Some(95.0))
+    );
 }
 
 #[test]
@@ -344,6 +347,38 @@ fn a_recording_reads_back() {
     assert!((totals.rows[0].cpu_seconds - 54.0).abs() < 0.05);
     assert_eq!(timeline.step(ms(TEN + 1), false).unwrap(), None);
     assert_eq!(timeline.step(ms(TEN + 1), true).unwrap(), Some(ms(TEN + 2)));
+}
+
+#[test]
+fn a_recording_has_network_disk_and_gpu() {
+    let dir = Dir::new();
+    let mut s = csv_tick(TEN + 1);
+    s.network = Some(NetworkInfo {
+        in_per_s: 2000.0,
+        out_per_s: 20.0,
+        vpn_in_per_s: 0.0,
+        vpn_out_per_s: 0.0,
+    });
+    s.disk = Some(DiskInfo {
+        read_per_s: 1.0,
+        written_per_s: 4096.0,
+        drives: Vec::new(),
+    });
+    s.process_gpu = read_over(1.0);
+    s.process_network = read_over(1.0);
+    s.processes[0] = using(s.processes[0].clone(), 50.0, 3000.0, 30.0);
+    let timeline = Timeline::open_recording(&save_csv(&dir, &[s])).unwrap();
+    let Some(Moment::Sample(s)) = timeline.moment(ms(TEN + 1)).unwrap() else {
+        panic!("no sample");
+    };
+    let (net, disk) = (s.traffic.unwrap(), s.disk.unwrap());
+    assert_eq!((net.received, net.sent), (2000, 20));
+    assert_eq!((disk.read, disk.written), (1, 4096));
+    assert_eq!(s.battery, None);
+    let totals = timeline.totals(ms(TEN), ms(TEN + 1)).unwrap();
+    let row = &totals.rows[0];
+    assert!((row.gpu_seconds - 0.5).abs() < 1e-9);
+    assert_eq!((row.received_bytes, row.sent_bytes), (3000, 30));
 }
 
 /// `metron record --interval-ms 30000`: far apart, but nothing is missing.

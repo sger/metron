@@ -3,7 +3,7 @@
 
 pub mod history;
 
-use metron_sampler::{ProcessRow, Snapshot, SourceStatus, TopologySource};
+use metron_sampler::{ProcessRow, Snapshot, SourceStatus, TopologySource, UsageReading};
 
 /// A row owned by "dev", with its average equal to its CPU %.
 pub fn row(pid: i32, name: &str, cpu: Option<f64>) -> ProcessRow {
@@ -15,6 +15,8 @@ pub fn row(pid: i32, name: &str, cpu: Option<f64>) -> ProcessRow {
         user: Some("dev".to_owned()),
         start_time_ms: None,
         path: None,
+        app_id: None,
+        script: None,
         status: None,
         threads: None,
         cpu_pct: cpu,
@@ -25,6 +27,10 @@ pub fn row(pid: i32, name: &str, cpu: Option<f64>) -> ProcessRow {
         qos: None,
         qos_times: None,
         footprint_bytes: None,
+        neural_bytes: None,
+        gpu_pct: None,
+        net_in_per_s: None,
+        net_out_per_s: None,
         disk_read: None,
         disk_written: None,
         disk_read_per_s: None,
@@ -65,6 +71,12 @@ pub fn snapshot(second: u64, processes: Vec<ProcessRow>) -> Snapshot {
         temps: None,
         fans: Vec::new(),
         memory: None,
+        network: None,
+        disk: None,
+        battery: None,
+        process_gpu: None,
+        process_network: None,
+        apps: Vec::new(),
         process_count: processes.len(),
         processes,
         cpu_user_pct: 0.0,
@@ -75,4 +87,20 @@ pub fn snapshot(second: u64, processes: Vec<ProcessRow>) -> Snapshot {
         load_avg: None,
         boot_time_ms: None,
     }
+}
+
+/// Per-process figures were read, and cover this many seconds.
+pub fn read_over(seconds: f64) -> Option<UsageReading> {
+    Some(UsageReading {
+        status: SourceStatus::Available,
+        interval_ms: Some(seconds * 1000.0),
+    })
+}
+
+/// [`row`] with GPU % and bytes per second in and out.
+pub fn using(mut row: ProcessRow, gpu: f64, received: f64, sent: f64) -> ProcessRow {
+    row.gpu_pct = Some(gpu);
+    row.net_in_per_s = Some(received);
+    row.net_out_per_s = Some(sent);
+    row
 }

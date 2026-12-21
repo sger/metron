@@ -17,7 +17,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use metron_model::Report;
-use metron_sampler::Sampler;
+use metron_sampler::{Extras, Sampler};
 
 #[derive(Parser)]
 #[command(
@@ -113,6 +113,9 @@ fn top(args: &TopArgs) -> Result<()> {
         Sampler::new()
     }
     .context("starting sampler")?;
+    if args.json || args.ndjson {
+        sampler.set_extras(Extras::ALL);
+    }
     let stdout = io::stdout();
 
     loop {

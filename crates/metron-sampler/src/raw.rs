@@ -92,6 +92,9 @@ pub struct RawRusage {
     /// CPU time split by the QoS the threads ran at.
     #[serde(default)]
     pub qos: Option<QosTimes>,
+    /// Memory held for the Neural Engine. Only in `RUSAGE_INFO_V6` and later.
+    #[serde(default)]
+    pub neural_footprint: Option<u64>,
 }
 
 /// Cumulative CPU time per QoS class, nanoseconds (`ri_cpu_time_qos_*`).
@@ -128,6 +131,86 @@ pub struct RawProcess {
     /// processes too.
     #[serde(default)]
     pub path: Option<String>,
+    #[serde(default)]
+    pub origin: RawOrigin,
+}
+
+/// Where a process comes from; readable for other users' processes too,
+/// except the script.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawOrigin {
+    /// The resource coalition: an app and everything it started.
+    pub coalition: Option<u64>,
+    /// The process macOS holds responsible for this one, often itself.
+    pub responsible_pid: Option<i32>,
+    /// For an interpreter, the file name of the script it runs. The rest of
+    /// the arguments is never kept: it can hold passwords.
+    pub script: Option<String>,
+}
+
+/// One network interface's counters since it came up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawInterface {
+    pub name: String,
+    pub received: u64,
+    pub sent: u64,
+}
+
+/// One physical drive.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RawDrive {
+    /// Its I/O Registry id: the same until it is unplugged.
+    pub id: u64,
+    pub name: String,
+    pub internal: bool,
+    /// Bytes since it was connected.
+    pub read: u64,
+    pub written: u64,
+    /// The NVMe health log page, when the drive has one.
+    pub smart: Option<Vec<u8>>,
+}
+
+/// `AppleSmartBattery`, in its own units. Every Mac has the entry; without a
+/// battery `installed` is false.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawBattery {
+    pub installed: bool,
+    /// Percent, as the menu bar shows it.
+    pub charge: Option<i64>,
+    pub charging: bool,
+    pub plugged_in: bool,
+    pub fully_charged: bool,
+    /// Negative while it is being used up.
+    pub milliamps: Option<i64>,
+    pub millivolts: Option<i64>,
+    /// 65535 while macOS is still working it out.
+    pub minutes_left: Option<i64>,
+    pub cycles: Option<i64>,
+    /// Hundredths of a degree Celsius.
+    pub centi_celsius: Option<i64>,
+    /// Percent of the original capacity, as System Settings shows it.
+    pub max_capacity: Option<i64>,
+}
+
+/// The parts of the Mac around the chip. Each can be missing on its own.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RawSystem {
+    pub interfaces: Option<Vec<RawInterface>>,
+    pub drives: Option<Vec<RawDrive>>,
+    pub battery: Option<RawBattery>,
+}
+
+/// What one GPU client or one network connection used since it was opened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawClient {
+    /// Never used again for another client.
+    pub id: u64,
+    pub pid: i32,
+    /// GPU: nanoseconds and nothing. Network: bytes received and sent.
+    pub used: [u64; 2],
+    /// When it was opened, on the clock of [`RawSample::monotonic_ns`].
+    #[serde(default)]
+    pub opened_ns: Option<u64>,
 }
 
 /// One full raw sample.
@@ -146,6 +229,8 @@ pub struct RawSample {
     /// When the machine booted, Unix ms (`kern.boottime`).
     #[serde(default)]
     pub boot_time_ms: Option<u64>,
+    #[serde(default)]
+    pub system: RawSystem,
 }
 
 /// One core's frequency and residency over an interval, as macmon reports it.

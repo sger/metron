@@ -241,15 +241,19 @@ impl From<mh::Sample> for HistoryMoment {
             processes: s
                 .processes
                 .into_iter()
-                .take(PROCESSES)
-                .map(|p| MomentProcess {
-                    pid: Some(p.pid),
-                    name: p.name,
-                    cpu_pct: p.cpu_pct,
-                    top_tier_cpu_pct: p.top_tier_cpu_pct,
-                    memory_mib: p.memory_mib,
-                    qos: p.qos.map(QosClass::from),
+                .filter_map(|p| {
+                    Some(MomentProcess {
+                        pid: Some(p.pid),
+                        name: p.name,
+                        // The list is about CPU; one without a figure is only
+                        // in the sample for its GPU use.
+                        cpu_pct: p.cpu_pct?,
+                        top_tier_cpu_pct: p.top_tier_cpu_pct,
+                        memory_mib: p.memory_mib,
+                        qos: p.qos.map(QosClass::from),
+                    })
                 })
+                .take(PROCESSES)
                 .collect(),
             events,
         }

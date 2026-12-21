@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-use metron_sampler::raw::{PowerReading, RawSample, RawTopologyInput};
+use metron_sampler::raw::{PowerReading, RawClient, RawSample, RawTopologyInput};
+use metron_sampler::usage::{Usage, UsageTracker};
 use metron_sampler::{Snapshot, Topology, build_snapshot};
 
 /// A field of a fixture, as whatever type is expected.
@@ -22,6 +23,22 @@ pub fn recorded(json: &str, power: Option<PowerReading>) -> (Snapshot, Topology)
     let topo = Topology::from_input(&input, cur.cores.len()).unwrap();
     let snapshot = build_snapshot(&topo, &prev, &cur, &power).unwrap();
     (snapshot, topo)
+}
+
+/// Adds a fixture's GPU and network figures per process.
+pub fn with_usage(mut s: Snapshot, json: &str) -> Snapshot {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap();
+    let last = |key: &str| -> Usage {
+        let mut tracker = UsageTracker::default();
+        let readings = v[key].as_array().unwrap().iter().map(|r| {
+            let clients: Vec<RawClient> = field!(r, "clients");
+            tracker.rates(r["taken_ns"].as_u64().unwrap(), Ok(clients))
+        });
+        readings.reduce(|_, now| now).unwrap()
+    };
+    last("gpu").apply_gpu(&mut s);
+    last("network").apply_network(&mut s);
+    s
 }
 
 /// Compares some output with `tests/snapshots/<name>.txt`.
@@ -48,4 +65,5 @@ pub fn expect_saved(name: &str, now: &str) {
 }
 
 pub const POWER: &str = include_str!("../../metron-sampler/tests/fixtures/m5pro_power.json");
+pub const EXTRAS: &str = include_str!("../../metron-sampler/tests/fixtures/m5pro_extras.json");
 pub const QOS: &str = include_str!("../../metron-sampler/tests/fixtures/m5pro_qos.json");

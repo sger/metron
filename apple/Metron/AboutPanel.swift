@@ -21,6 +21,7 @@ enum AboutPanel {
             string: """
                 Metron only reads. It never changes a process.
                 No sudo, no kernel extension, no telemetry, no network connections.
+                It never keeps command lines or looks at what goes over the network.
                 Background recording is off until you turn it on, and stays on this Mac.
 
                 """,

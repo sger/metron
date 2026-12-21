@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use metron_sampler::QosClass;
 
-use super::record::{Memory, SampleProcess, TierLoad, Watts};
+use super::record::{Battery, DiskTraffic, Memory, SampleProcess, TierLoad, Traffic, Watts};
 use super::{Header, SCHEMA, Sample};
 
 const MIB: f64 = 1024.0 * 1024.0;
@@ -128,6 +128,24 @@ fn parse_system(text: &str) -> io::Result<Recording> {
                 pressure_pct: num("mem_pressure_pct").map(|v| v as u8),
             }),
             thermal: None,
+            traffic: num("net_in_per_s")
+                .zip(num("net_out_per_s"))
+                .map(|(received, sent)| Traffic {
+                    received: received as u64,
+                    sent: sent as u64,
+                }),
+            disk: num("disk_read_per_s")
+                .zip(num("disk_written_per_s"))
+                .map(|(read, written)| DiskTraffic {
+                    read: read as u64,
+                    written: written as u64,
+                }),
+            battery: num("battery_pct").map(|charge_pct| Battery {
+                charge_pct,
+                power_w: num("battery_w"),
+            }),
+            gpu_span_ms: None, // from the process file
+            net_span_ms: None,
             processes: Vec::new(),
             events: Vec::new(),
         });
@@ -183,14 +201,25 @@ fn add_processes(samples: &mut [Sample], text: &str) -> io::Result<()> {
             pid: pid as i32,
             start_time_ms: None,
             name: name.to_owned(),
-            cpu_pct,
+            cpu_pct: Some(cpu_pct),
             top_tier_cpu_pct: num("top_tier_cpu_pct"),
             memory_mib: num("footprint_bytes").map(|b| (b / MIB) as u64),
             qos: columns.text(&row, "qos").and_then(qos),
+            gpu_pct: num("gpu_pct"),
+            traffic: num("net_in_per_s")
+                .zip(num("net_out_per_s"))
+                .map(|(received, sent)| Traffic {
+                    received: received as u64,
+                    sent: sent as u64,
+                }),
         });
     }
     for s in samples {
         s.processes = by_time.remove(&s.time_ms).unwrap_or_default();
+        // A recording reads these on every tick, unlike the recorder.
+        let read = |found: bool| found.then_some(s.interval_ms);
+        s.gpu_span_ms = read(s.processes.iter().any(|p| p.gpu_pct.is_some()));
+        s.net_span_ms = read(s.processes.iter().any(|p| p.traffic.is_some()));
     }
     Ok(())
 }

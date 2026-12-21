@@ -39,6 +39,9 @@ Units are in the names: `_pct` is percent, `_mhz` megahertz, `_w` watts, `_c` de
 | `power_status` | Its `state` is `available`, or `unavailable` with a `reason`. Unavailable means no frequency, active time, power, temperature, fan or memory figures; the rest is unaffected. |
 | `power_note` | Why frequencies couldn't be matched to cores, if they couldn't. |
 | `power`, `gpu`, `temps`, `fans`, `memory` | See below. |
+| `network`, `disk`, `battery` | See below. `battery` is `null` on a Mac without one. |
+| `process_gpu`, `process_network` | Whether GPU and network use per process could be read: `state` and `reason` as in `power_status`, and `interval_ms`, the time those figures cover. In the first line `interval_ms` is `null`, because there is nothing to compare with yet. |
+| `apps` | See below. |
 | `processes` | See below. Ordered by PID. |
 | `process_count` | Number of processes. |
 | `restricted_count` | How many of them belong to root or another user, so most of their figures can't be read. |
@@ -78,6 +81,33 @@ Units are in the names: `_pct` is percent, `_mhz` megahertz, `_w` watts, `_c` de
 | `memory`: `ram_total`, `ram_used`, `swap_total`, `swap_used` | Bytes. |
 | `memory`: `pressure_pct` | Memory pressure. |
 
+### `network`, `disk` and `battery`
+
+| Field | Meaning |
+|---|---|
+| `network`: `in_per_s`, `out_per_s` | Bytes per second over Wi-Fi, Ethernet and other real interfaces. Traffic inside the Mac isn't counted. |
+| `network`: `vpn_in_per_s`, `vpn_out_per_s` | Bytes per second through VPNs. They travel over a real interface too, so don't add them. |
+| `disk`: `read_per_s`, `written_per_s` | Bytes per second, all drives together. |
+| `disk`: `drives` | Internal drives first: `name`, `internal`, and `health`, which is `null` when the drive doesn't report it, as most external ones don't. |
+| `health`: `warning` | The drive itself reports a critical problem. |
+| `health`: `used_pct` | How much of its rated life is used up, by the drive's own estimate. It can pass 100. |
+| `health`: `spare_pct`, `media_errors` | Spare blocks left, and how often data couldn't be read back. |
+| `health`: `written_bytes`, `temp_c` | Written since the drive was made, and its temperature. |
+| `battery`: `charge_pct`, `state` | How full it is, and `charging`, `discharging` or `idle`. |
+| `battery`: `plugged_in` | On a charger. The battery can still be discharging when the charger is too weak. |
+| `battery`: `power_w` | Watts into the battery; negative while it is being used up. |
+| `battery`: `minutes_left` | Until it is empty, or full while charging. `null` while macOS is still working it out. |
+| `battery`: `cycles`, `temp_c`, `max_capacity_pct` | Charge cycles, temperature, and the maximum capacity as System Settings shows it. |
+
+### `apps`
+
+An app with everything that runs for it, as macOS groups it: helpers, and what was started inside it. A command started in a terminal belongs to the terminal.
+
+| Field | Meaning |
+|---|---|
+| `id` | What a process's `app_id` refers to. Only valid until the app quits. |
+| `name`, `path` | The app, or the process that started the group when there is no app. Then `path` is `null`. |
+
 ### `processes`
 
 | Field | Meaning |
@@ -86,6 +116,8 @@ Units are in the names: `_pct` is percent, `_mhz` megahertz, `_w` watts, `_c` de
 | `start_time_ms` | When it started. Use it together with `pid`, because macOS reuses PIDs. |
 | `name`, `path` | Its name and the path of its program. |
 | `uid`, `user` | Its owner. |
+| `app_id` | The `id` of its entry in `apps`, or `null` when it is on its own. |
+| `script` | For Python, Node and other interpreters, the file name of the script they run. Never its other arguments. |
 | `status` | `idle`, `running`, `sleeping`, `stopped` or `zombie`. Nearly every process says `running`, even while it waits. |
 | `threads` | Number of threads. |
 | `cpu_pct` | CPU over the interval; 100 is one core. |
@@ -95,6 +127,9 @@ Units are in the names: `_pct` is percent, `_mhz` megahertz, `_w` watts, `_c` de
 | `qos` | The quality-of-service class most of its CPU time went to: `user_interactive`, `user_initiated`, `default`, `utility`, `background`, `maintenance`, or `unspecified` when it never asked for one. |
 | `qos_times` | CPU time since it started for each class, in nanoseconds: `user_interactive`, `user_initiated`, `default`, `utility`, `background`, `maintenance`, `unspecified`. |
 | `footprint_bytes` | Memory, as Activity Monitor shows it. |
+| `neural_bytes` | Memory it uses for the Neural Engine. |
+| `gpu_pct` | Share of the time the GPU worked for it, 0 to 100. |
+| `net_in_per_s`, `net_out_per_s` | Bytes per second over any interface, without traffic inside the Mac. Only your own processes. |
 | `disk_read`, `disk_written` | Bytes since it started. |
 | `disk_read_per_s`, `disk_written_per_s` | Bytes per second over the interval. |
 | `wakeups`, `wakeups_per_s` | How often it woke the CPU, since it started and per second. |
@@ -137,14 +172,18 @@ jq -r '.t as $t | .events[]? | select(.kind == "spike")
 | `cpu_c`, `gpu_c`, `rpm` | Temperatures and the speed of each fan. |
 | `mem` | `used` and `swap` in MiB, `press` in %. |
 | `thermal` | `nominal`, `fair`, `serious` or `critical`. |
-| `procs` | Up to 10 processes using at least 0.5 % CPU, busiest first: `pid`, `start`, `name`, `cpu` %, `top` (the part on the fastest tier), `mem` in MiB, `qos`. |
+| `net` | Bytes per second received (`in`) and sent (`out`). |
+| `disk` | Bytes per second read (`r`) and written (`w`). |
+| `bat` | Battery: charge `pct`, and `w`, watts into it (negative while it is being used up). |
+| `gdt`, `ndt` | Only every 10 seconds, when GPU and network per process are read: how many milliseconds the `gpu` and `net` figures in `procs` cover. |
+| `procs` | Up to 10 processes using at least 0.5 % CPU, busiest first: `pid`, `start`, `name`, `cpu` %, `top` (the part on the fastest tier), `mem` in MiB, `qos`. With `gdt` or `ndt` also `gpu` % and `net` (`in` and `out`, bytes per second), and after them up to three more processes each that used the GPU or the network most. Those of other users have no `cpu`. |
 | `events` | See below. |
 
 ### A minute
 
-`t` is the start of the minute, and `dt` how much of it was recorded. `cpu`, `cpu_w`, `chip_w`, `sys_w`, `gpu`, `cpu_c`, `mem`, `press`, and each tier's `load` and `cap` are averages with a peak: `{"avg": 13.8, "max": 16.9}`. `thermal` is the worst state seen.
+`t` is the start of the minute, and `dt` how much of it was recorded. `cpu`, `cpu_w`, `chip_w`, `sys_w`, `gpu`, `cpu_c`, `mem`, `press`, `net_in`, `net_out`, `disk_r`, `disk_w` (bytes per second), `bat` (charge, %), and each tier's `load` and `cap` are averages with a peak: `{"avg": 13.8, "max": 16.9}`. `thermal` is the worst state seen.
 
-`procs` lists every process name Metron could read that did something: `s` is its CPU time in seconds, `peak` its highest CPU %, and `starts`, `exits` and `spikes` are counts, left out when 0.
+`procs` lists every process name Metron could read that did something: `s` is its CPU time in seconds, `peak` its highest CPU %, and `starts`, `exits` and `spikes` are counts, `gpu_s` is its GPU time in seconds, and `in` and `out` are the bytes it received and sent. All of these are left out when 0.
 
 When the recorder stops in the middle of a minute, that minute's line is missing or covers only part of it. Metron's Timeline then works the minute out from its samples, whose `procs` only have the busiest processes.
 

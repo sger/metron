@@ -57,6 +57,8 @@ Both build it from source and install `metron`. The crates aren't published on c
 - **Never changes a process.** No priority, QoS or affinity calls, and nothing to quit or kill a process with.
 - **No sudo, no kernel extension, no helper running as root.** What macOS doesn't show without root, Metron marks as [restricted](#without-root).
 - **No telemetry and no outbound network connections.** "Check for Updates" only opens the release page in your browser.
+- **Never keeps command lines.** Arguments can hold passwords. Metron reads them only to tell five `python3` apart, and keeps nothing but the script's file name, for the live figures and JSON. The history and the Prometheus endpoint don't have it.
+- **Never looks at what goes over the network.** It counts bytes per process, and doesn't read addresses, ports or host names.
 - **Nothing in the background unless you ask.** The [recorder](#recording-in-the-background), the menu-bar item and the [Prometheus endpoint](#prometheus) are all off until you turn them on. The history stays on your Mac, and the endpoint can't be reached from other computers.
 
 ## What it shows
@@ -127,8 +129,8 @@ metron record idle.csv --duration 60
 metron record session.csv
 ```
 
-- `build.csv` has one wide row per tick: total, tier, cluster and per-core load, MHz and active residency; CPU/GPU/ANE/DRAM/chip/system watts; GPU MHz; temperatures; memory; process counts.
-- `build-procs.csv` (with `--procs`) has one row per process per tick at or above `--procs-min-cpu` (default 0.5%).
+- `build.csv` has one wide row per tick: total, tier, cluster and per-core load, MHz and active residency; CPU/GPU/ANE/DRAM/chip/system watts; GPU MHz; temperatures; memory; process counts; network and disk traffic; battery.
+- `build-procs.csv` (with `--procs`) has one row per process per tick at or above `--procs-min-cpu` (default 0.5%), with its GPU and network use.
 
 Every row is flushed as it is written, so stopping with Ctrl-C loses nothing.
 
@@ -142,7 +144,7 @@ metron agent status      # is it recording, and how much is there (--json for sc
 metron agent uninstall   # stop; add --delete-history to delete the history too
 ```
 
-- **What it records:** every 2 seconds, each tier's and cluster's load, power, temperatures, fans, memory, thermal state and the 10 busiest processes, plus process starts, exits, CPU spikes and alerts. Every minute, a summary with the CPU time of each process name it can read.
+- **What it records:** every 2 seconds, each tier's and cluster's load, power, temperatures, fans, memory, thermal state, network and disk traffic, battery and the 10 busiest processes, plus process starts, exits, CPU spikes and alerts. Every minute, a summary with the CPU time of each process name it can read. Every 10 seconds it also reads each process's GPU and network use.
 - **Where:** `~/Library/Application Support/Metron/history`, readable only by you. Nothing leaves your Mac, and it stores process names and the account they belong to, but no paths or arguments.
 - **How much:** the last 7 days, up to 500 MB. On a Mac mini M5 Pro it writes about 50 MB a day when lightly loaded and about 80 MB during builds. If the limit is reached early, the 2-second files go first and the minute summaries stay.
 - **What it costs:** about 1.4% of one Performance core, 2.4 mW and 18 MB of memory, measured on the same Mac. It runs at background priority, so it stays off the Super cores.
@@ -167,7 +169,7 @@ scrape_configs:
       - targets: ["localhost:9470"]
 ```
 
-- **What it has:** load, capacity and frequency per tier and cluster, load per core, GPU, power, temperatures, fans, memory, thermal state, and CPU and memory of the 10 busiest process names.
+- **What it has:** load, capacity and frequency per tier and cluster, load per core, GPU, power, temperatures, fans, memory, thermal state, network and disk traffic, drive health, battery, and CPU, memory, GPU and network of the 10 busiest process names.
 - **Who can read it:** programs and users on this Mac, while it runs. It refuses to listen on any other address, and it only answers requests addressed to `localhost` or a loopback address, so a web page can't read it either.
 - **What it costs:** nothing between scrapes. A scrape takes about 12 ms of CPU time on a Mac mini M5 Pro, and it samples at most once a second.
 - **What the figures cover:** the time since the previous scrape, so a second reader shortens the first one's interval. `metron_sample_interval_seconds` says how long it was.
@@ -176,6 +178,14 @@ scrape_configs:
 ### JSON for scripts
 
 [docs/json.md](docs/json.md) describes every field of `metron top --json` and `--ndjson`, and the history files. Both have a schema version, and within a version fields are only added.
+
+### Network, disk, battery and GPU per process
+
+`metron top --json`, `metron serve`, CSV recordings and the background recorder have these. The app doesn't show them yet.
+
+- **GPU and network per process** come from macOS interfaces Apple doesn't document, like the power figures. If an update breaks one, Metron says so and everything else keeps working. Network use is only readable for your own processes.
+- **Battery** figures haven't been tested on a real battery yet: Metron is developed on a Mac mini. Please report what looks wrong.
+- **Drive health** is what the drive says about itself. Most external drives don't.
 
 ### Without root
 

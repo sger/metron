@@ -14,12 +14,14 @@ use metron_model::AlertRule;
 use metron_model::history::{
     Header, Info, LOCK_FILE, Limits, Reader, Recorder, Writer, delete_history, is_locked, lock,
 };
-use metron_sampler::Sampler;
+use metron_sampler::{Extras, Sampler};
 use serde_json::{Value, json};
 
 use crate::launchd;
 
 const INTERVAL: Duration = Duration::from_secs(2);
+/// GPU and network per process: reading them each time would cost too much.
+const EXTRAS_INTERVAL: Duration = Duration::from_secs(10);
 /// How long a new agent gets to start recording before `install` says so.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// `status` holds the lock for an instant; try again for this long.
@@ -110,6 +112,7 @@ fn record(paths: &Paths, args: &RunArgs) -> Result<()> {
     state.write(None);
 
     let mut sampler = Sampler::new().context("starting sampler")?;
+    sampler.set_extras(Extras::every(EXTRAS_INTERVAL));
     let topology = sampler.topology();
     let tiers = topology.tiers.iter().map(|t| t.name.clone()).collect();
     let header = Header::new(env!("CARGO_PKG_VERSION"), &topology.chip, tiers);

@@ -80,7 +80,20 @@ impl<W: Write> SystemCsv<W> {
         // Added in 0.2.0. New columns go last, so readers that count on
         // positions keep working.
         h.extend(tiers.iter().map(|t| format!("{t}_capacity_pct")));
-        h.extend(["cpu_w_source", "cpu_w_age_ms", "fan_rpm"].map(String::from));
+        h.extend(
+            [
+                "cpu_w_source",
+                "cpu_w_age_ms",
+                "fan_rpm",
+                "net_in_per_s",
+                "net_out_per_s",
+                "disk_read_per_s",
+                "disk_written_per_s",
+                "battery_pct",
+                "battery_w",
+            ]
+            .map(String::from),
+        );
         writeln!(out, "{}", h.join(","))?;
         Ok(Self {
             out,
@@ -149,6 +162,12 @@ impl<W: Write> SystemCsv<W> {
         r.opt_int(p.map(|p| p.cpu_age_ms));
         // The fastest fan: the one you hear.
         r.opt_int(s.fans.iter().map(|f| f.rpm).max());
+        r.opt(s.network.map(|n| n.in_per_s), 0);
+        r.opt(s.network.map(|n| n.out_per_s), 0);
+        r.opt(s.disk.as_ref().map(|d| d.read_per_s), 0);
+        r.opt(s.disk.as_ref().map(|d| d.written_per_s), 0);
+        r.opt(s.battery.as_ref().map(|b| b.charge_pct), 0);
+        r.opt(s.battery.as_ref().and_then(|b| b.power_w), 2);
         writeln!(self.out, "{}", r.finish())?;
         self.out.flush()
     }
@@ -172,7 +191,7 @@ impl<W: Write> ProcessCsv<W> {
             out,
             "t_ms,elapsed_s,pid,ppid,name,user,cpu_pct,cpu_avg_pct,cpu_time_ns,footprint_bytes,threads,\
              disk_read_per_s,disk_written_per_s,wakeups_per_s,power_w,demoted,\
-             top_tier_cpu_pct,qos"
+             top_tier_cpu_pct,qos,gpu_pct,net_in_per_s,net_out_per_s"
         )?;
         Ok(Self {
             out,
@@ -220,6 +239,9 @@ impl<W: Write> ProcessCsv<W> {
             });
             r.opt(p.top_tier_cpu_pct, 2);
             r.text(p.qos.map_or("", QosClass::name));
+            r.opt(p.gpu_pct, 2);
+            r.opt(p.net_in_per_s, 0);
+            r.opt(p.net_out_per_s, 0);
             writeln!(self.out, "{}", r.finish())?;
         }
         self.out.flush()?;

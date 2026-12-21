@@ -1,7 +1,7 @@
 //! Calls the real macOS APIs once. No sleeps and no timing assertions: this
 //! only checks that each source returns sane, non-empty data on this machine.
 
-use metron_sampler::{Sampler, SourceStatus, TopologySource};
+use metron_sampler::{Extras, Sampler, SourceStatus, TopologySource};
 
 #[test]
 fn real_sampler_returns_data() {
@@ -78,4 +78,25 @@ fn sampler_without_power_still_samples() {
     let snap = sampler.tick().expect("tick succeeds");
     assert!(snap.power.is_none());
     assert!(!snap.cores.is_empty());
+}
+
+/// The undocumented sources may break with any macOS update. Then they say so.
+#[test]
+fn network_drives_and_usage_per_process() {
+    let mut sampler = Sampler::without_power().expect("sampler starts");
+    sampler.set_extras(Extras::ALL);
+    let first = sampler.tick().expect("tick succeeds");
+    assert!(first.network.is_some());
+    assert!(!first.disk.expect("drives").drives.is_empty());
+    let snap = sampler.tick().expect("tick succeeds");
+    for (what, reading) in [("GPU", snap.process_gpu), ("network", snap.process_network)] {
+        match reading.expect("asked for").status {
+            SourceStatus::Available => {}
+            SourceStatus::Unavailable { reason } => {
+                eprintln!("note: {what} per process unavailable: {reason}");
+            }
+        }
+    }
+    let gpu = snap.processes.iter().filter_map(|p| p.gpu_pct);
+    assert!(gpu.sum::<f64>() < 200.0);
 }

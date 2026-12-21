@@ -3,6 +3,7 @@ use crate::power::{PowerAge, PowerSource};
 use crate::raw::{PowerReading, RawSample};
 use crate::snapshot::{Snapshot, build_snapshot};
 use crate::topology::Topology;
+use crate::usage::{Extras, Meter};
 use crate::{Result, sys};
 
 /// Pull-based sampler. Call [`Sampler::tick`] about once a second; each call
@@ -17,6 +18,8 @@ pub struct Sampler {
     power: Result<Box<dyn PowerSource>, String>,
     history: CpuHistory,
     power_age: PowerAge,
+    gpu: Meter,
+    network: Meter,
 }
 
 // The app (M3) drives the sampler from a background actor through UniFFI,
@@ -59,11 +62,24 @@ impl Sampler {
             power,
             history: CpuHistory::default(),
             power_age: PowerAge::default(),
+            gpu: Meter::default(),
+            network: Meter::default(),
         })
     }
 
     pub fn topology(&self) -> &Topology {
         &self.topology
+    }
+
+    /// How often to read GPU and network per process; never by default. The
+    /// first tick after turning one on covers the time since.
+    pub fn set_extras(&mut self, extras: Extras) {
+        let now = sys::now_ns();
+        self.gpu
+            .set(extras.process_gpu, now, || Box::new(sys::GpuClients));
+        self.network.set(extras.process_network, now, || {
+            Box::<sys::NetworkClients>::default()
+        });
     }
 
     /// Take a new sample and build a snapshot against the previous one.
@@ -77,6 +93,13 @@ impl Sampler {
         let mut snapshot = build_snapshot(&self.topology, &self.prev, &cur, &reading)?;
         self.history.apply(&cur, &mut snapshot);
         self.power_age.apply(&mut snapshot);
+        let now = sys::now_ns();
+        if let Some(usage) = self.gpu.tick(now) {
+            usage.apply_gpu(&mut snapshot);
+        }
+        if let Some(usage) = self.network.tick(now) {
+            usage.apply_network(&mut snapshot);
+        }
         self.prev = cur;
         Ok(snapshot)
     }

@@ -70,6 +70,13 @@ pub struct InsightRow {
     pub last_spike_ms: Option<u64>,
     pub starts: u32,
     pub exits: u32,
+    /// GPU time and network bytes, while Metron read them per process.
+    #[uniffi(default = 0.0)]
+    pub gpu_seconds: f64,
+    #[uniffi(default = 0)]
+    pub received_bytes: u64,
+    #[uniffi(default = 0)]
+    pub sent_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -154,6 +161,9 @@ impl From<mm::InsightRow> for InsightRow {
             last_spike_ms: r.last_spike_ms,
             starts: r.starts,
             exits: r.exits,
+            gpu_seconds: r.gpu_seconds,
+            received_bytes: r.received_bytes,
+            sent_bytes: r.sent_bytes,
         }
     }
 }

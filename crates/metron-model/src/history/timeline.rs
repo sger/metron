@@ -294,6 +294,9 @@ impl Timeline {
                 row.starts += p.starts;
                 row.exits += p.exits;
                 row.spikes += p.spikes;
+                row.gpu_seconds += p.gpu_seconds;
+                row.received_bytes += p.received_bytes;
+                row.sent_bytes += p.sent_bytes;
             }
             for e in m.events.iter().filter(|e| e.kind == EventKind::Spike) {
                 last_spike.insert(&e.name, e.time_ms.unwrap_or(m.time_ms));

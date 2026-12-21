@@ -7,7 +7,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use metron_sampler::{CpuPowerSource, Snapshot, SourceStatus, ThermalState};
+use metron_sampler::{
+    CpuPowerSource, DriveHealth, ProcessRow, Snapshot, SourceStatus, ThermalState,
+};
 
 pub const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 /// Every name that was ever busy becomes a series, so only list a few.
@@ -92,6 +94,20 @@ fn busiest(s: &Snapshot) -> Vec<(&str, Name)> {
     busy
 }
 
+/// The names with the highest total of a figure, highest first.
+fn top_names(s: &Snapshot, figure: fn(&ProcessRow) -> Option<f64>) -> Vec<(&str, f64)> {
+    let mut names: BTreeMap<&str, f64> = BTreeMap::new();
+    for p in &s.processes {
+        if let Some(value) = figure(p).filter(|&v| v > 0.0) {
+            *names.entry(&p.name).or_default() += value;
+        }
+    }
+    let mut top: Vec<_> = names.into_iter().collect();
+    top.sort_by(|(_, a), (_, b)| b.total_cmp(a));
+    top.truncate(TOP_NAMES);
+    top
+}
+
 pub fn page(version: &str, s: &Snapshot, thermal: Option<ThermalState>) -> String {
     let mut page = Page::default();
     page.gauges(
@@ -107,6 +123,8 @@ pub fn page(version: &str, s: &Snapshot, thermal: Option<ThermalState>) -> Strin
     load(&mut page, s);
     power(&mut page, s);
     memory(&mut page, s);
+    network_and_disk(&mut page, s);
+    battery(&mut page, s);
 
     page.gauge(
         "metron_thermal_state",
@@ -161,6 +179,28 @@ pub fn page(version: &str, s: &Snapshot, thermal: Option<ThermalState>) -> Strin
         "Memory footprint of all processes of this name. Only the 10 busiest names.",
         busy.iter()
             .map(|(name, n)| (vec![("name", *name)], n.memory_bytes.map(|b| b as f64))),
+    );
+    let top = |figure, value: fn(f64) -> f64| {
+        top_names(s, figure)
+            .into_iter()
+            .map(move |(name, v)| (vec![("name", name)], Some(value(v))))
+    };
+    page.gauges(
+        "metron_process_gpu_ratio",
+        "Share of the time the GPU worked for processes of this name. Only the 10 highest.",
+        top(|p| p.gpu_pct, ratio),
+    );
+    page.gauges(
+        "metron_process_network_receive_bytes_per_second",
+        "Received by processes of this name, over any interface. Only the 10 highest, and only \
+         your own processes.",
+        top(|p| p.net_in_per_s, f64::round),
+    );
+    page.gauges(
+        "metron_process_network_transmit_bytes_per_second",
+        "Sent by processes of this name, over any interface. Only the 10 highest, and only \
+         your own processes.",
+        top(|p| p.net_out_per_s, f64::round),
     );
     page.0
 }
@@ -360,18 +400,144 @@ fn memory(page: &mut Page, s: &Snapshot) {
     );
 }
 
+fn network_and_disk(page: &mut Page, s: &Snapshot) {
+    let mut rate = |name: &str, help: &str, value: Option<f64>| {
+        page.gauge(name, help, value.map(f64::round));
+    };
+    let n = s.network;
+    rate(
+        "metron_network_receive_bytes_per_second",
+        "Received over Wi-Fi, Ethernet and other real interfaces.",
+        n.map(|n| n.in_per_s),
+    );
+    rate(
+        "metron_network_transmit_bytes_per_second",
+        "Sent over Wi-Fi, Ethernet and other real interfaces.",
+        n.map(|n| n.out_per_s),
+    );
+    rate(
+        "metron_vpn_receive_bytes_per_second",
+        "Received through VPNs. Already part of the network figures.",
+        n.map(|n| n.vpn_in_per_s),
+    );
+    rate(
+        "metron_vpn_transmit_bytes_per_second",
+        "Sent through VPNs. Already part of the network figures.",
+        n.map(|n| n.vpn_out_per_s),
+    );
+    let d = s.disk.as_ref();
+    rate(
+        "metron_disk_read_bytes_per_second",
+        "Read from all drives.",
+        d.map(|d| d.read_per_s),
+    );
+    rate(
+        "metron_disk_written_bytes_per_second",
+        "Written to all drives.",
+        d.map(|d| d.written_per_s),
+    );
+
+    // Two of the same model need two names: Prometheus refuses the whole page
+    // when a series comes twice.
+    let mut names: Vec<String> = Vec::new();
+    for d in s.disk.iter().flat_map(|d| &d.drives) {
+        let mut name = d.name.clone();
+        let mut n = 1;
+        while names.contains(&name) {
+            n += 1;
+            name = format!("{} ({n})", d.name);
+        }
+        names.push(name);
+    }
+    let drives = |value: fn(&DriveHealth) -> Option<f64>| {
+        let drives = s.disk.iter().flat_map(|d| &d.drives);
+        drives.zip(&names).map(move |(d, name)| {
+            let value = d.health.as_ref().and_then(value);
+            (vec![("drive", name.as_str())], value)
+        })
+    };
+    page.gauges(
+        "metron_drive_warning",
+        "1 when the drive itself reports a critical problem, else 0.",
+        drives(|h| Some(f64::from(u8::from(h.warning)))),
+    );
+    page.gauges(
+        "metron_drive_life_used_ratio",
+        "Share of the drive's rated life used up, by its own estimate. Can go above 1.",
+        drives(|h| Some(ratio(f64::from(h.used_pct)))),
+    );
+    page.gauges(
+        "metron_drive_written_bytes",
+        "Written to the drive since it was made.",
+        drives(|h| Some(h.written_bytes as f64)),
+    );
+    page.gauges(
+        "metron_drive_temperature_celsius",
+        "The drive's temperature.",
+        drives(|h| h.temp_c),
+    );
+}
+
+fn battery(page: &mut Page, s: &Snapshot) {
+    let b = s.battery.as_ref();
+    page.gauge(
+        "metron_battery_charge_ratio",
+        "How full the battery is.",
+        b.map(|b| ratio(b.charge_pct)),
+    );
+    page.gauge(
+        "metron_battery_power_watts",
+        "Power into the battery; negative while it is being used up.",
+        b.and_then(|b| b.power_w),
+    );
+    page.gauge(
+        "metron_battery_plugged_in",
+        "1 on a charger, 0 on battery.",
+        b.map(|b| f64::from(u8::from(b.plugged_in))),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use metron_sampler::raw::PowerReading;
 
     use super::*;
-    use crate::testing::{QOS, expect_saved, recorded};
+    use crate::testing::{EXTRAS, QOS, expect_saved, recorded, with_usage};
 
     #[test]
     fn everything_available() {
         let (s, _) = recorded(QOS, None);
         let page = page("1.2.3", &s, Some(ThermalState::Fair));
         expect_saved("metrics", &page);
+    }
+
+    #[test]
+    fn network_disk_battery_and_gpu_per_process() {
+        let (s, _) = recorded(EXTRAS, None);
+        let s = with_usage(s, EXTRAS);
+        let page = page("1.2.3", &s, None);
+        expect_saved("metrics-extras", &page);
+        // What a script is called can say too much.
+        assert!(s.processes.iter().any(|p| p.script.is_some()));
+        assert!(!page.contains("train.py"));
+    }
+
+    #[test]
+    fn no_series_comes_twice() {
+        let (mut s, _) = recorded(EXTRAS, None);
+        let drives = &mut s.disk.as_mut().unwrap().drives;
+        drives.push(drives[0].clone());
+        let page = page("1.2.3", &s, None);
+        let mut series: Vec<_> = page
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| l.rsplit_once(' ').unwrap().0)
+            .collect();
+        let count = series.len();
+        series.sort_unstable();
+        series.dedup();
+        assert_eq!(series.len(), count);
+        assert!(page.contains(r#"{drive="APPLE SSD AP0512Z (2)"}"#));
     }
 
     /// Figures that are missing must not look like zeros.
