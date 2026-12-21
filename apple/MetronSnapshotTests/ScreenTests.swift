@@ -289,7 +289,10 @@ import Testing
     // MARK: Quit
 
     @Test(arguments: [(false, "quit"), (true, "force-quit")]) func quitting(_ force: Bool, _ name: String) {
-        let target = ProcessActions.Target(pid: 2101, startTimeMs: 1, name: "Orbit", isApp: true, others: 3)
+        let helpers = (1...3).map { ProcessActions.Helper(pid: 2101 + $0, startTimeMs: 1) }
+        let target = ProcessActions.Target(
+            pid: 2101, startTimeMs: 1, name: "Orbit", isApp: true, helpers: helpers
+        )
         let alert = ProcessActions.confirmation(target, force: force)
         alert.icon = NSImage(size: NSSize(width: 64, height: 64)) // there is no app here
         alert.layout()

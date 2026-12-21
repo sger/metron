@@ -14,8 +14,17 @@ import MetronKit
         var name: String
         /// An app can still ask to save; anything else just ends.
         var isApp: Bool
-        /// Other processes of the same app.
+        /// The app's other processes that run from inside its bundle, such as
+        /// a crash reporter. They don't always end with it, so Force Quit
+        /// ends them too.
+        var helpers: [Helper] = []
+        /// What else belongs to the app, such as programs started from it.
         var others = 0
+    }
+
+    struct Helper: Equatable {
+        var pid: Int32
+        var startTimeMs: UInt64
     }
 
     enum Refusal: Error, Equatable {
@@ -35,24 +44,49 @@ import MetronKit
 
     // MARK: Who
 
-    /// The process behind a row of the grid, or why it can't be quit.
-    static func target(_ pid: Int32, in arrangement: ProcessArrangement) -> Result<Target, Refusal> {
-        if let group = arrangement.groups[pid] {
-            // An app's row stands for its main process: the rest end with it.
-            guard let app = arrangement.rows[pid], let path = app.path else { return .failure(.noMainProcess) }
-            let members = arrangement.rows.values
-                .filter { $0.pid > 0 && $0.appId == app.appId && !arrangement.exited.contains($0.pid) }
-                .sorted { $0.pid < $1.pid }
-            let main = members.first { NSRunningApplication(processIdentifier: $0.pid)?.bundleURL?.path == path }
-            guard let main else { return .failure(.noMainProcess) }
-            return target(main).map {
-                var target = $0
-                target.others = group.count - 1
-                return target
-            }
+    /// The process behind a row of the grid, or why it can't be quit. An
+    /// app's main process, or its row, stands for the whole app.
+    static func target(
+        _ pid: Int32, in arrangement: ProcessArrangement,
+        isMain: (Int32, _ bundle: String) -> Bool = {
+            NSRunningApplication(processIdentifier: $0)?.bundleURL?.path == $1
         }
+    ) -> Result<Target, Refusal> {
         guard let row = arrangement.rows[pid], !arrangement.exited.contains(pid) else { return .failure(.gone) }
-        return target(row)
+        let isGroup = arrangement.groups[pid] != nil
+        guard let bundle = isGroup ? row.path : row.path.flatMap(outermostBundle) else {
+            return isGroup ? .failure(.noMainProcess) : target(row)
+        }
+        if !isGroup, row.appId == nil || !isMain(pid, bundle) { return target(row) }
+
+        let members = arrangement.rows.values
+            .filter { $0.pid > 0 && $0.appId == row.appId && !arrangement.exited.contains($0.pid) }
+            .sorted { $0.pid < $1.pid }
+        let main = members.first { isMain($0.pid, bundle) }
+        var helpers = members
+            .filter { $0.pid != main?.pid && $0.path?.hasPrefix(bundle + "/") == true }
+            .compactMap { try? target($0).get() }
+        var result: Target
+        if let main {
+            switch target(main) {
+            case .success(let target): result = target
+            case .failure(let refusal): return .failure(refusal)
+            }
+        } else {
+            // The app has quit and left these behind.
+            guard !helpers.isEmpty else { return .failure(.noMainProcess) }
+            result = helpers.removeFirst()
+            (result.name, result.isApp) = (row.name, false)
+        }
+        result.helpers = helpers.map { Helper(pid: $0.pid, startTimeMs: $0.startTimeMs) }
+        result.others = members.count - 1 - helpers.count
+        return .success(result)
+    }
+
+    /// `/Applications/A.app` for anything inside it, also inside a helper's
+    /// own bundle.
+    private static func outermostBundle(_ path: String) -> String? {
+        path.range(of: ".app/").map { String(path[..<$0.lowerBound]) + ".app" }
     }
 
     static func target(_ row: ProcessRow) -> Result<Target, Refusal> {
@@ -82,11 +116,25 @@ import MetronKit
         } else {
             text.append("It is asked to end, and may lose what it hasn’t saved.")
         }
-        if target.others > 0 {
+        // Quit leaves them to the app, which may still ask to save.
+        let ended = force || !target.isApp ? target.helpers.count : 0
+        if ended > 0 {
             text.append(
-                target.others == 1
+                ended == 1 ? "Its other process is ended too." : "Its \(ended) other processes are ended too."
+            )
+        }
+        let others = target.others + target.helpers.count - ended
+        if others > 0, ended > 0 {
+            text.append(
+                others == 1
+                    ? "One more was started from it and may end with it."
+                    : "\(others) more were started from it and may end with it."
+            )
+        } else if others > 0 {
+            text.append(
+                others == 1
                     ? "One other process belongs to it and normally ends with it."
-                    : "\(target.others) other processes belong to it and normally end with it."
+                    : "\(others) other processes belong to it and normally end with it."
             )
         }
         alert.informativeText = text.joined(separator: " ")
@@ -128,15 +176,34 @@ import MetronKit
 
     /// Ends it, if it is still the process the user saw.
     static func quit(_ target: Target, force: Bool) throws(Refusal) {
-        guard target.pid > 1 else { throw .notYours }
-        guard target.pid != getpid() else { throw .metron }
-        let now = try identity(target.pid)
-        guard now.uid == getuid() else { throw .notYours }
-        guard now.startTimeMs == target.startTimeMs else { throw .gone }
+        try check(target.pid, startTimeMs: target.startTimeMs)
         // An app gets the chance to save. If it can't be asked that way, the
         // signal below does the same as for any other process.
         if !force, let app = NSRunningApplication(processIdentifier: target.pid), app.terminate() { return }
-        guard kill(target.pid, force ? SIGKILL : SIGTERM) == 0 else {
+        try send(force ? SIGKILL : SIGTERM, to: target.pid)
+        guard force || !target.isApp else { return }
+        for helper in target.helpers {
+            do {
+                try check(helper.pid, startTimeMs: helper.startTimeMs)
+                try send(force ? SIGKILL : SIGTERM, to: helper.pid)
+            } catch .gone {
+                // Most end by themselves as soon as the app is gone.
+            }
+        }
+    }
+
+    /// Throws unless the pid is one the user may end, and still belongs to
+    /// the process they saw.
+    private static func check(_ pid: Int32, startTimeMs: UInt64) throws(Refusal) {
+        guard pid > 1 else { throw .notYours }
+        guard pid != getpid() else { throw .metron }
+        let now = try identity(pid)
+        guard now.uid == getuid() else { throw .notYours }
+        guard now.startTimeMs == startTimeMs else { throw .gone }
+    }
+
+    private static func send(_ signal: Int32, to pid: Int32) throws(Refusal) {
+        guard kill(pid, signal) == 0 else {
             throw errno == ESRCH ? .gone : .failed(String(cString: strerror(errno)))
         }
     }

@@ -75,8 +75,66 @@ import Testing
             if case .failure(let r) = ProcessActions.target(pid, in: model.arrangement) { r } else { nil }
         }
         #expect(refusal(Fixture.compiler) == .gone && refusal(99_999) == .gone)
-        // Nothing that runs here is Orbit's main process.
-        #expect(refusal(Fixture.orbit) == .noMainProcess)
+    }
+
+    /// An app made of processes that sleep: its main one, a crash reporter that
+    /// runs on its own, and a program started from it. Only the paths are made
+    /// up: macOS kills copies of its own programs at once.
+    private func madeUpApp() throws -> (processes: [Process], rows: [ProcessRow], app: AppInfo) {
+        let app = AppInfo(id: 7, name: "Quitter", path: "/Applications/Quitter.app")
+        let paths = [app.path! + "/Contents/MacOS/Quitter", app.path! + "/Contents/Helpers/crash", "/usr/local/bin/build"]
+        var processes: [Process] = [], rows: [ProcessRow] = []
+        for path in paths {
+            let (process, target) = try sleeper()
+            var row = Self.row(target.pid, startTimeMs: target.startTimeMs)
+            (row.name, row.path, row.appId) = (URL(filePath: path).lastPathComponent, path, app.id)
+            processes.append(process)
+            rows.append(row)
+        }
+        return (processes, rows, app)
+    }
+
+    /// Whether the user picks the app's row or its main process in the tree.
+    @Test(arguments: [ProcessLayout.apps, .tree]) func forceQuitEndsTheWholeApp(_ layout: ProcessLayout) throws {
+        let (processes, rows, app) = try madeUpApp()
+        defer { processes.forEach { if $0.isRunning { $0.terminate() } } }
+        var query = ProcessQuery()
+        (query.layout, query.scope) = (layout, .all)
+        let arrangement = arrange(rows, apps: [app], query: query)
+        let main = rows[0].pid
+        let target = try ProcessActions.target(layout == .apps ? app.rowId : main, in: arrangement) { pid, bundle in
+            pid == main && bundle == app.path
+        }.get()
+        #expect(target.pid == main && target.helpers.map(\.pid) == [rows[1].pid] && target.others == 1)
+
+        #expect(processes.allSatisfy { $0.isRunning })
+        try ProcessActions.quit(target, force: true)
+        processes[0].waitUntilExit()
+        processes[1].waitUntilExit()
+        #expect(processes[0].terminationStatus == SIGKILL && processes[1].terminationStatus == SIGKILL)
+        #expect(processes[2].isRunning) // not part of the app, only started from it
+
+        // A helper alone is only itself.
+        let helper = try ProcessActions.target(rows[1].pid, in: arrangement) { _, _ in false }.get()
+        #expect(helper.helpers.isEmpty && helper.others == 0)
+    }
+
+    /// The app is gone, its crash reporter isn't.
+    @Test func leftoversCanBeQuit() throws {
+        let (processes, rows, app) = try madeUpApp()
+        defer { processes.forEach { if $0.isRunning { $0.terminate() } } }
+        var query = ProcessQuery()
+        (query.layout, query.scope) = (.apps, .all)
+        func target(_ rows: [ProcessRow]) -> Result<ProcessActions.Target, ProcessActions.Refusal> {
+            ProcessActions.target(app.rowId, in: arrange(rows, apps: [app], query: query))
+        }
+        let left = try target(Array(rows[1...])).get()
+        #expect(left.pid == rows[1].pid && left.name == "Quitter" && !left.isApp && left.others == 1)
+        try ProcessActions.quit(left, force: false)
+        processes[1].waitUntilExit()
+        #expect(processes[1].terminationStatus == SIGTERM && processes[2].isRunning)
+        // Nothing of the app itself is left.
+        #expect(target([rows[2]]) == .failure(.noMainProcess))
     }
 
     @Test func theQuestionSaysWhatHappens() {
@@ -90,6 +148,17 @@ import Testing
         #expect(text(others: 58).informativeText.contains("58 other processes"))
         #expect(text(isApp: false).informativeText.contains("may lose"))
         #expect(text("loginwindow").informativeText.contains("logs you out"))
+        func whole(_ helpers: Int, others: Int, force: Bool) -> String {
+            let helpers = (0..<helpers).map { ProcessActions.Helper(pid: 3000 + Int32($0), startTimeMs: 1) }
+            return ProcessActions.confirmation(
+                .init(pid: 2101, startTimeMs: 1, name: "Orbit", isApp: true, helpers: helpers, others: others),
+                force: force
+            ).informativeText
+        }
+        #expect(whole(3, others: 2, force: false).hasSuffix("5 other processes belong to it and normally end with it."))
+        #expect(whole(3, others: 0, force: true).hasSuffix("Its 3 other processes are ended too."))
+        #expect(whole(1, others: 2, force: true)
+            .hasSuffix("Its other process is ended too. 2 more were started from it and may end with it."))
         let force = text(force: true)
         #expect(force.messageText == "Force “Orbit” to quit?")
         // Return cancels.

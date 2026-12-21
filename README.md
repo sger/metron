@@ -201,7 +201,8 @@ scrape_configs:
 Right-click a row, or use the button in the inspector or ⌥⌘Q. Metron names the process and its PID and asks first.
 
 - **Quit** asks the process to end. Apps can still ask you to save.
-- **Force Quit** ends it at once, and unsaved changes are lost.
+- **Force Quit** ends it at once, and unsaved changes are lost. For an app it also ends the app's own helpers, such as a crash reporter that would keep running. Programs you started from the app aren't killed directly.
+- If an app has quit and left helpers behind, you can quit those from the app's row in the Apps layout.
 - Both only work for your own processes, and not for Metron itself. Metron checks again just before that the PID still belongs to the same process.
 
 ### Network, disk, battery and GPU per process
