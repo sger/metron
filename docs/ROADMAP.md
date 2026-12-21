@@ -22,6 +22,7 @@ This roadmap takes Metron from a Mac app to macOS and Windows. Mac and Windows m
 | M8 | macOS | What happened while you weren't looking *(done, 0.2.0)* |
 | W2 | Windows | The Windows app |
 | M9 | Both | Developer integrations *(JSON and Prometheus done on the Mac, 0.2.0)* |
+| M10 | macOS | A task manager for the Mac *(done, 0.3.0)* |
 | W3 | Windows | Windows depth |
 | Later | Both | Deep trace (opt-in) |
 
@@ -85,6 +86,13 @@ It ships as a zip and through winget.
 - `metron serve`: an opt-in Prometheus/OpenMetrics endpoint, bound to localhost only.
 - `metron replay`: plays a recording or the recorder's history back.
 - `metron-sampler` and `metron-model` documented as libraries for process sampling and core-tier topology.
+
+## M10: A task manager for the Mac (macOS)
+
+- **Pause and Background Mode** for your own processes, only on a click. Metron resumes what it paused when it quits.
+- **Signature and open files** in the inspector.
+- **Totals above the columns,** and cells shaded by how much a process uses.
+- **An overview strip** in the Timeline.
 
 ## W3: Windows depth
 

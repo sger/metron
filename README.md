@@ -80,7 +80,7 @@ The macOS app adds:
   - **Zoom** around the pointer with ⌘-scroll or a pinch.
   - **From an alert to its cause:** a click on a notification, a spike or an alert opens that moment with its processes drawn.
   - **What a gap means:** up to 3 hours, lines come from records that list the ten busiest processes. When a process wasn't among them and may have used more than 1% of a core, its line has a gap, not a 0. Longer views use the summary of every minute, which lists every process that used at least 0.01 s of CPU time.
-- **Menu bar** (Settings › General, off by default): the CPU load at a glance, orange after a spike and red after an alert. Its panel has load and frequency per tier and the five busiest apps. With only the menu-bar item, Metron samples every 3 seconds and uses 1–2% of one core, against 5–7% with its window open.
+- **Menu bar** (Settings › General, off by default): the CPU load at a glance, orange after a spike and red after an alert. Its panel has load and frequency per tier and the five busiest apps. With only the menu-bar item, Metron samples every 3 seconds and uses 1.5–2% of one core, against 5–7% with its window open.
 - **Alerts** (Settings): "processes named `cargo*` above 300 % for 10 s" logs an event, marks the graph and can post a notification. Alerts only watch.
 - **Pinning:** pin a process name (right-click a row) to keep it at the top of the grid and draw it on the graph.
 - **Recording:** the Record button writes the same CSV files as `metron record --procs` to `~/Documents/Metron`.
@@ -250,8 +250,8 @@ Measured on a Mac mini M5 Pro with 550 to 700 processes. Percentages are of one 
 
 | | CPU | Memory | Power |
 | --- | --- | --- | --- |
-| App, window open | 5–7% | about 230 MB | 35 mW |
-| App, only the menu-bar item | 1.2–1.6% | 170–190 MB | |
+| App, window open | 5–7% | about 240 MB | 35 mW |
+| App, only the menu-bar item | 1.5–2% | about 200 MB | |
 | `metron top` | about 1% | 13 MB | 24 mW |
 | `metron agent`, recording | 1.4% of a Performance core | 18 MB | 2.4 mW |
 | `metron serve` | 12 ms per scrape, nothing in between | 19 MB | |
@@ -301,6 +301,9 @@ The tests use [swift-snapshot-testing](https://github.com/pointfreeco/swift-snap
    - Menu bar: turn the item on in Settings › General and close every window. The Dock icon goes, the item stays. Click it and choose Open Metron: the window and the Dock icon come back. Close it again, wait two minutes, quit from the panel and start Metron: the window opens.
    - Turn the item off and close the window: Metron quits.
    - List: switch to Apps, open one, close a row in the tree and press Space to hold the order. Quit a harmless process (`sleep 600`) with a right-click. Pause another one, quit Metron, and check with `ps -o stat` that it runs again (no `T`).
+   - Background Mode: turn it on for a busy process of your own (`yes > /dev/null`) and watch the fastest tier in the inspector, then turn it off. The menu item's check mark follows.
+   - Columns: hover a header for its tooltip, drag a column's edge, and move a column. Names, totals and figures still end at the same edge.
+   - Inspector: the signature of an app you know, with Check All Files, and the open files of an editor with a document open.
    - Tiles: click each one, and a process in its details. Hover the graph; with the recorder on, click it: the Timeline opens at that moment.
    - First launch: `defaults delete com.spirosgerokostas.metron welcomed`, then open Metron. Not Now changes nothing and the sheet stays away. The empty Timeline has the switch for the recorder too. In System Settings › General › Login Items, see what name the recorder has.
    - Help › What Metron Can Read Here: nothing says "Not available", and Copy works.
