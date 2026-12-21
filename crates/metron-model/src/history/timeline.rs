@@ -1,0 +1,476 @@
+//! What the Timeline window asks: a graph of some hours or days, one moment
+//! of it, and the totals of a stretch.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+
+use super::names::Kind;
+use super::read::{Shared, still_there};
+use super::record::{MeanBuilder, minute_of, rebuild};
+use super::{GAP_MS, HOUR_MS, Header, MINUTE_MS, Mean, Minute, Reader, Sample, csv};
+use crate::{Event, EventKind, InsightRow};
+
+/// Up to this length a view is drawn from samples, beyond it from minutes.
+const SAMPLES_UP_TO_MS: u64 = 3 * HOUR_MS;
+
+/// A point of the graph: the records of a short stretch together.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewPoint {
+    /// The middle of the stretch, Unix ms.
+    pub time_ms: u64,
+    /// Points on either side of a gap have different segments: the line
+    /// must not connect them.
+    pub segment: u32,
+    pub cpu_pct: Mean,
+    /// In the order of [`View::tiers`].
+    pub tiers: Vec<Mean>,
+    pub pressure_pct: Option<Mean>,
+    pub chip_w: Option<Mean>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct View {
+    pub tiers: Vec<String>,
+    pub points: Vec<ViewPoint>,
+    /// Time without records, from and to.
+    pub gaps: Vec<(u64, u64)>,
+    /// Spikes, alerts and thermal changes, oldest first.
+    pub events: Vec<Event>,
+}
+
+/// The records closest to one point in time.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Moment {
+    Sample(Sample),
+    /// The samples of that time are already deleted.
+    Minute(Minute),
+}
+
+impl Moment {
+    pub fn time_ms(&self) -> u64 {
+        match self {
+            Self::Sample(s) => s.time_ms,
+            Self::Minute(m) => m.time_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Totals {
+    /// By name.
+    pub rows: Vec<InsightRow>,
+    /// Some of it only knows the busiest processes of each sample.
+    pub partial: bool,
+    /// How much of the stretch was recorded, in ms.
+    pub covered_ms: u64,
+}
+
+#[derive(Debug)]
+enum Source {
+    Folder(Reader),
+    /// A CSV file, all of it in memory.
+    Recording {
+        header: Header,
+        samples: Arc<Vec<Sample>>,
+        minutes: Arc<Vec<Minute>>,
+    },
+}
+
+/// A sample or a minute, as the graph sees it.
+struct Stretch<'a> {
+    start_ms: u64,
+    end_ms: u64,
+    weight: f64,
+    cpu: Mean,
+    tiers: &'a mut dyn Iterator<Item = Mean>,
+    pressure: Option<Mean>,
+    chip_w: Option<Mean>,
+}
+
+/// The history of this Mac, or one CSV recording.
+#[derive(Debug)]
+pub struct Timeline {
+    source: Source,
+}
+
+impl Timeline {
+    /// The background recorder's folder. It may be empty or missing.
+    pub fn open(dir: &Path) -> Self {
+        Self {
+            source: Source::Folder(Reader::new(dir)),
+        }
+    }
+
+    /// A CSV file from `metron record` or the app's Record button.
+    pub fn open_recording(path: &Path) -> io::Result<Self> {
+        let recording = csv::read(path)?;
+        let by_minute = recording
+            .samples
+            .chunk_by(|a, b| minute_of(a.time_ms) == minute_of(b.time_ms));
+        Ok(Self {
+            source: Source::Recording {
+                header: recording.header,
+                minutes: Arc::new(by_minute.filter_map(rebuild).collect()),
+                samples: Arc::new(recording.samples),
+            },
+        })
+    }
+
+    /// The first and the last record's time; `None` when there is nothing.
+    pub fn extent(&self) -> io::Result<Option<(u64, u64)>> {
+        match &self.source {
+            Source::Folder(reader) => {
+                let info = reader.info()?;
+                Ok(info.first_ms.zip(info.last_ms))
+            }
+            Source::Recording { samples, .. } => {
+                let first = samples.first().map(|s| s.time_ms - s.interval_ms);
+                Ok(first.zip(samples.last().map(|s| s.time_ms)))
+            }
+        }
+    }
+
+    /// The graph from `from_ms` to `to_ms`, in about `buckets` points at
+    /// most (a gap adds one).
+    pub fn view(&self, from_ms: u64, to_ms: u64, buckets: u32) -> io::Result<View> {
+        let mut view = ViewBuilder::new(from_ms, to_ms, buckets);
+        let header = if to_ms.saturating_sub(from_ms) <= SAMPLES_UP_TO_MS {
+            // A sample covers the time before it.
+            let (header, samples) = self.samples(from_ms + 1, to_ms + 1)?;
+            for s in &samples {
+                view.add(Stretch {
+                    start_ms: s.time_ms.saturating_sub(s.interval_ms),
+                    end_ms: s.time_ms,
+                    weight: s.interval_ms.max(1) as f64,
+                    cpu: Mean::of(s.cpu_pct),
+                    tiers: &mut s.tiers.iter().map(|t| Mean::of(t.load_pct)),
+                    pressure: s
+                        .memory
+                        .and_then(|m| m.pressure_pct)
+                        .map(|p| Mean::of(f64::from(p))),
+                    chip_w: s.watts.map(|w| Mean::of(w.chip)),
+                });
+                let marks = s.events.iter().filter(|e| is_mark(e.kind));
+                view.events.extend(marks.map(|e| e.event(s.time_ms)));
+            }
+            header
+        } else {
+            let (header, minutes) = self.minutes(from_ms, to_ms)?;
+            for m in &minutes {
+                view.add(Stretch {
+                    start_ms: m.time_ms,
+                    end_ms: m.time_ms + MINUTE_MS,
+                    weight: m.covered_ms.max(1) as f64,
+                    cpu: m.cpu_pct,
+                    tiers: &mut m.tiers.iter().map(|t| t.load_pct),
+                    pressure: m.pressure_pct,
+                    chip_w: m.chip_w,
+                });
+                view.events
+                    .extend(m.events.iter().map(|e| e.event(m.time_ms)));
+            }
+            header
+        };
+        // The record that is under way when the range ends.
+        if let Source::Recording { samples, .. } = &self.source
+            && let Some(next) = samples.iter().find(|s| s.time_ms > to_ms)
+        {
+            view.covered_from(next.time_ms.saturating_sub(next.interval_ms));
+        }
+        Ok(view.finish(header.map_or_else(Vec::new, |h| h.tiers)))
+    }
+
+    /// The record closest to `time_ms`; `None` inside a gap.
+    pub fn moment(&self, time_ms: u64) -> io::Result<Option<Moment>> {
+        // A sample covers the time before it, which can be long in a CSV.
+        let around = |s: &Shared<Sample>| {
+            let start = s.time_ms.saturating_sub(s.interval_ms);
+            start
+                .saturating_sub(time_ms)
+                .max(time_ms.saturating_sub(s.time_ms))
+                <= GAP_MS
+        };
+        let (_, samples) =
+            self.samples(time_ms.saturating_sub(HOUR_MS / 60), time_ms + MINUTE_MS)?;
+        let nearest = samples
+            .iter()
+            .filter(|s| around(s))
+            .min_by_key(|s| s.time_ms.abs_diff(time_ms));
+        if let Some(s) = nearest {
+            return Ok(Some(Moment::Sample(Sample::clone(s))));
+        }
+        let (_, minutes) = self.minutes(time_ms, time_ms + 1)?;
+        let minute = minutes.first();
+        Ok(minute.map(|m| Moment::Minute(Minute::clone(m))))
+    }
+
+    /// The time of the next or previous record, across gaps and files.
+    pub fn step(&self, time_ms: u64, forward: bool) -> io::Result<Option<u64>> {
+        let reader = match &self.source {
+            Source::Folder(reader) => reader,
+            Source::Recording { samples, .. } => return Ok(neighbour(samples, time_ms, forward)),
+        };
+        let files = reader.files()?;
+        let of = |kind| files.iter().filter(move |f| f.kind == kind);
+        // Before the oldest samples there are only minutes.
+        let samples_from = of(Kind::Samples).next().map_or(u64::MAX, |f| f.start_ms);
+
+        let next_minute = |time: u64| -> io::Result<Option<u64>> {
+            let first = of(Kind::Minutes).next().map_or(u64::MAX, |f| f.start_ms);
+            let (from, to) = if forward {
+                (time.saturating_add(1), samples_from)
+            } else {
+                (first, time.min(samples_from))
+            };
+            if from >= to {
+                return Ok(None);
+            }
+            let (_, minutes) = self.minutes(from, to)?;
+            let mut times = minutes.iter().map(|m| m.time_ms);
+            Ok(if forward {
+                times.find(|&t| t > time)
+            } else {
+                times.rfind(|&t| t < time)
+            })
+        };
+        let next_sample = || -> io::Result<Option<u64>> {
+            let mut candidates: Vec<_> = of(Kind::Samples)
+                .filter(|f| {
+                    if forward {
+                        f.start_ms + f.kind.span_ms() > time_ms
+                    } else {
+                        f.start_ms < time_ms
+                    }
+                })
+                .collect();
+            if !forward {
+                candidates.reverse();
+            }
+            for f in candidates {
+                let file = still_there(reader.samples_in(f))?;
+                let found = file.and_then(|file| neighbour(&file.records, time_ms, forward));
+                if found.is_some() {
+                    return Ok(found);
+                }
+            }
+            Ok(None)
+        };
+        Ok(if forward {
+            match next_minute(time_ms)? {
+                Some(t) => Some(t),
+                None => next_sample()?,
+            }
+        } else {
+            match next_sample()? {
+                Some(t) => Some(t),
+                None => next_minute(time_ms)?,
+            }
+        })
+    }
+
+    /// What each process name used in every minute from `from_ms` to
+    /// `to_ms`. Minutes count whole, so pass whole minutes for an exact
+    /// answer.
+    pub fn totals(&self, from_ms: u64, to_ms: u64) -> io::Result<Totals> {
+        let (_, minutes) = self.minutes(from_ms, to_ms)?;
+        let mut names: BTreeMap<&str, InsightRow> = BTreeMap::new();
+        let mut last_spike: HashMap<&str, u64> = HashMap::new();
+        let mut totals = Totals::default();
+        let mut rebuilt_ms = 0;
+        for m in &minutes {
+            totals.covered_ms += m.covered_ms;
+            if m.rebuilt {
+                rebuilt_ms += m.covered_ms;
+            }
+            for p in &m.processes {
+                let row = names.entry(&p.name).or_default();
+                row.cpu_seconds += p.cpu_seconds;
+                if p.peak_cpu_pct > row.peak_cpu_pct {
+                    row.peak_cpu_pct = p.peak_cpu_pct;
+                    row.peak_time_ms = Some(m.time_ms);
+                }
+                row.starts += p.starts;
+                row.exits += p.exits;
+                row.spikes += p.spikes;
+            }
+            for e in m.events.iter().filter(|e| e.kind == EventKind::Spike) {
+                last_spike.insert(&e.name, e.time_ms.unwrap_or(m.time_ms));
+            }
+        }
+        totals.partial =
+            matches!(self.source, Source::Recording { .. }) || rebuilt_ms * 20 > totals.covered_ms;
+        totals.rows = names
+            .into_iter()
+            .map(|(name, row)| InsightRow {
+                name: name.to_owned(),
+                last_spike_ms: last_spike.get(name).copied(),
+                ..row
+            })
+            .collect();
+        Ok(totals)
+    }
+
+    fn samples(&self, from: u64, to: u64) -> io::Result<(Option<Header>, Vec<Shared<Sample>>)> {
+        match &self.source {
+            Source::Folder(reader) => {
+                let found = reader.shared_samples(from, to)?;
+                Ok((found.header, found.records))
+            }
+            Source::Recording {
+                header, samples, ..
+            } => {
+                let inside = Shared::all(samples).filter(|s| (from..to).contains(&s.time_ms));
+                Ok((Some(header.clone()), inside.collect()))
+            }
+        }
+    }
+
+    fn minutes(&self, from: u64, to: u64) -> io::Result<(Option<Header>, Vec<Shared<Minute>>)> {
+        match &self.source {
+            Source::Folder(reader) => {
+                let found = reader.shared_minutes(from, to)?;
+                Ok((found.header, found.records))
+            }
+            Source::Recording {
+                header, minutes, ..
+            } => {
+                let range = minute_of(from)..to;
+                let inside = Shared::all(minutes).filter(|m| range.contains(&m.time_ms));
+                Ok((Some(header.clone()), inside.collect()))
+            }
+        }
+    }
+}
+
+fn is_mark(kind: EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Spike | EventKind::Alert | EventKind::Thermal
+    )
+}
+
+/// The time next to `time_ms` in one file. It may be out of order after the
+/// clock was set back, so this looks at all of it.
+fn neighbour(samples: &[Sample], time_ms: u64, forward: bool) -> Option<u64> {
+    let times = samples.iter().map(|s| s.time_ms);
+    if forward {
+        times.filter(|&t| t > time_ms).min()
+    } else {
+        times.filter(|&t| t < time_ms).max()
+    }
+}
+
+/// Puts records into buckets, starting a new one after every gap.
+struct ViewBuilder {
+    from_ms: u64,
+    to_ms: u64,
+    buckets: u64,
+    segment: u32,
+    /// The end of the last record.
+    end_ms: u64,
+    open: Option<Bucket>,
+    points: Vec<ViewPoint>,
+    gaps: Vec<(u64, u64)>,
+    events: Vec<Event>,
+}
+
+#[derive(Default)]
+struct Bucket {
+    index: u64,
+    segment: u32,
+    start_ms: u64,
+    end_ms: u64,
+    cpu: MeanBuilder,
+    tiers: Vec<MeanBuilder>,
+    pressure: MeanBuilder,
+    chip_w: MeanBuilder,
+}
+
+impl ViewBuilder {
+    fn new(from_ms: u64, to_ms: u64, buckets: u32) -> Self {
+        Self {
+            from_ms,
+            to_ms,
+            buckets: u64::from(buckets.max(1)),
+            segment: 0,
+            end_ms: from_ms,
+            open: None,
+            points: Vec::new(),
+            gaps: Vec::new(),
+            events: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, s: Stretch<'_>) {
+        if s.start_ms > self.end_ms + GAP_MS {
+            self.gaps.push((self.end_ms, s.start_ms));
+            self.segment += 1;
+        }
+        self.end_ms = self.end_ms.max(s.end_ms);
+
+        let span = (self.to_ms - self.from_ms).max(1);
+        let last_ms = s.end_ms.saturating_sub(1).min(self.to_ms);
+        let index = last_ms.saturating_sub(self.from_ms) * self.buckets / span;
+        let same = |b: &Bucket| b.index == index && b.segment == self.segment;
+        if !self.open.as_ref().is_some_and(same) {
+            self.close();
+            self.open = Some(Bucket {
+                index,
+                segment: self.segment,
+                start_ms: s.start_ms.max(self.from_ms),
+                ..Bucket::default()
+            });
+        }
+        let b = self.open.as_mut().expect("opened above");
+        b.end_ms = s.end_ms.min(self.to_ms);
+        b.cpu.add_mean(Some(s.cpu), s.weight);
+        for (i, load) in s.tiers.enumerate() {
+            if b.tiers.len() == i {
+                b.tiers.push(MeanBuilder::default());
+            }
+            b.tiers[i].add_mean(Some(load), s.weight);
+        }
+        b.pressure.add_mean(s.pressure, s.weight);
+        b.chip_w.add_mean(s.chip_w, s.weight);
+    }
+
+    /// Something after the range covers it from `start_ms` on.
+    fn covered_from(&mut self, start_ms: u64) {
+        if start_ms <= self.end_ms + GAP_MS {
+            self.end_ms = self.to_ms.max(self.end_ms);
+        }
+    }
+
+    fn close(&mut self) {
+        let Some(b) = self.open.take() else { return };
+        let none = Mean::of(0.0);
+        self.points.push(ViewPoint {
+            time_ms: b.start_ms.midpoint(b.end_ms),
+            segment: b.segment,
+            cpu_pct: b.cpu.finish().unwrap_or(none),
+            tiers: b
+                .tiers
+                .into_iter()
+                .map(|t| t.finish().unwrap_or(none))
+                .collect(),
+            pressure_pct: b.pressure.finish(),
+            chip_w: b.chip_w.finish(),
+        });
+    }
+
+    fn finish(mut self, tiers: Vec<String>) -> View {
+        self.close();
+        if self.to_ms > self.end_ms + GAP_MS {
+            self.gaps.push((self.end_ms, self.to_ms));
+        }
+        self.events.sort_by_key(|e| e.time_ms);
+        View {
+            tiers,
+            points: self.points,
+            gaps: self.gaps,
+            events: self.events,
+        }
+    }
+}

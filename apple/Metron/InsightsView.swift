@@ -5,7 +5,7 @@ import SwiftUI
 /// exits since launch or the last reset.
 struct InsightsView: View {
     let model: MetronModel
-    @State private var order = [KeyPathComparator(\InsightRow.cpuSeconds, order: .reverse)]
+    @State private var order = TotalsTable.byCpuTime
     @State private var filter = ""
 
     var body: some View {
@@ -13,44 +13,8 @@ struct InsightsView: View {
         let needle = filter.trimmingCharacters(in: .whitespaces)
         let rows = (insights?.rows ?? [])
             .filter { needle.isEmpty || $0.name.localizedCaseInsensitiveContains(needle) }
-            .sorted(using: order + [KeyPathComparator(\.name)])
 
-        Table(rows, sortOrder: $order) {
-            TableColumn("Name", value: \.name) { r in
-                Text(r.name).lineLimit(1).help(r.name)
-            }
-            .width(min: 140, ideal: 180)
-            TableColumn("CPU time", value: \.cpuSeconds) { r in
-                Text(ProcessFormat.cpuTime(UInt64(r.cpuSeconds * 1e9))).monospacedDigit()
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .width(min: 70, ideal: 90)
-            TableColumn("Peak CPU %", value: \.peakCpuPct) { r in
-                Text(ProcessFormat.percent(r.peakCpuPct)).monospacedDigit()
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .help(r.peakTime.map { "at \($0.formatted(date: .omitted, time: .standard))" } ?? "")
-            }
-            .width(min: 70, ideal: 90)
-            TableColumn("Spikes", value: \.spikes) { r in
-                Text(r.spikes == 0 ? "" : "\(r.spikes)").monospacedDigit()
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .width(min: 50, ideal: 60)
-            TableColumn("Last spike", value: \.lastSpikeOrder) { r in
-                Text(r.lastSpike?.formatted(date: .omitted, time: .standard) ?? "").monospacedDigit()
-            }
-            .width(min: 70, ideal: 90)
-            TableColumn("Starts", value: \.starts) { r in
-                Text(r.starts == 0 ? "" : "\(r.starts)").monospacedDigit()
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .width(min: 50, ideal: 60)
-            TableColumn("Exits", value: \.exits) { r in
-                Text(r.exits == 0 ? "" : "\(r.exits)").monospacedDigit()
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .width(min: 50, ideal: 60)
-        }
+        TotalsTable(rows: rows, order: $order)
         .searchable(text: $filter, placement: .toolbar, prompt: "Name")
         .navigationSubtitle(insights?.since.map { "since \($0.formatted(date: .omitted, time: .shortened))" } ?? "")
         .toolbar {
@@ -71,6 +35,62 @@ struct InsightsView: View {
                 )
             }
         }
+    }
+}
+
+/// Totals per process name, in the Insights window and the Timeline.
+struct TotalsTable: View {
+    let rows: [InsightRow]
+    @Binding var order: [KeyPathComparator<InsightRow>]
+    /// Times say their day too, for totals over more than one.
+    var showsDay = false
+
+    static let byCpuTime = [KeyPathComparator(\InsightRow.cpuSeconds, order: .reverse)]
+
+    var body: some View {
+        let day: Date.FormatStyle.DateStyle = showsDay ? .abbreviated : .omitted
+        Table(rows.sorted(using: order + [KeyPathComparator(\.name)]), sortOrder: $order) {
+            TableColumn("Name", value: \.name) { r in
+                Text(r.name).lineLimit(1).help(r.name)
+            }
+            .width(min: 140, ideal: 180)
+            TableColumn("CPU time", value: \.cpuSeconds) { r in
+                Text(ProcessFormat.cpuTime(UInt64(r.cpuSeconds * 1e9))).monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .width(min: 70, ideal: 90)
+            TableColumn("Peak CPU %", value: \.peakCpuPct) { r in
+                Text(ProcessFormat.percent(r.peakCpuPct)).monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .help(r.peakTime.map { "at \($0.formatted(date: day, time: .standard))" } ?? "")
+            }
+            .width(min: 70, ideal: 90)
+            TableColumn("Spikes", value: \.spikes) { r in
+                Text(r.spikes == 0 ? "" : "\(r.spikes)").monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .width(min: 50, ideal: 60)
+            TableColumn("Last spike", value: \.lastSpikeOrder) { r in
+                Text(r.lastSpike.map(spikeTime) ?? "").monospacedDigit()
+            }
+            .width(min: 70, ideal: showsDay ? 120 : 90)
+            TableColumn("Starts", value: \.starts) { r in
+                Text(r.starts == 0 ? "" : "\(r.starts)").monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .width(min: 50, ideal: 60)
+            TableColumn("Exits", value: \.exits) { r in
+                Text(r.exits == 0 ? "" : "\(r.exits)").monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .width(min: 50, ideal: 60)
+        }
+    }
+
+    private func spikeTime(_ time: Date) -> String {
+        showsDay
+            ? time.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+            : time.formatted(date: .omitted, time: .standard)
     }
 }
 

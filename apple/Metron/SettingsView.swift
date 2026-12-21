@@ -1,16 +1,25 @@
 import MetronKit
 import SwiftUI
 
+enum SettingsTab: String {
+    /// Saved, so that a button elsewhere can choose the tab to open.
+    static let key = "settingsTab"
+    case alerts, recording
+}
+
 struct SettingsView: View {
     @Bindable var model: MetronModel
     let recorder: BackgroundRecorder
+    @AppStorage(SettingsTab.key) private var tab = SettingsTab.alerts
 
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             AlertsSettings(rules: $model.alertRules)
                 .tabItem { Label("Alerts", systemImage: "bell") }
+                .tag(SettingsTab.alerts)
             RecordingSettings(recorder: recorder)
                 .tabItem { Label("Recording", systemImage: "record.circle") }
+                .tag(SettingsTab.recording)
         }
         .frame(width: 620, height: 360)
     }

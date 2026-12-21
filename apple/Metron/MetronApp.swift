@@ -5,6 +5,7 @@ import SwiftUI
 struct MetronApp: App {
     @State private var model = MetronModel()
     @State private var recorder = BackgroundRecorder()
+    @State private var timeline = TimelineModel()
 
     var body: some Scene {
         Window("Metron", id: "main") {
@@ -36,6 +37,14 @@ struct MetronApp: App {
         .defaultSize(width: 760, height: 460)
         // Window › Insights.
         .keyboardShortcut("i", modifiers: [.command, .shift])
+
+        Window("Timeline", id: "timeline") {
+            TimelineScreen(model: timeline)
+                .frame(minWidth: 760, minHeight: 480)
+        }
+        .defaultSize(width: 1040, height: 680)
+        // Window › Timeline.
+        .keyboardShortcut("t", modifiers: [.command, .shift])
 
         Settings {
             SettingsView(model: model, recorder: recorder)

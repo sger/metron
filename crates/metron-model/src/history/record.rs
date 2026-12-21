@@ -245,6 +245,16 @@ pub struct Mean {
     pub max: f64,
 }
 
+impl Mean {
+    /// One value on its own.
+    pub fn of(value: f64) -> Self {
+        Self {
+            avg: value,
+            max: value,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MinuteTier {
     #[serde(rename = "load")]
@@ -319,7 +329,7 @@ pub struct Minute {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-struct MeanBuilder {
+pub(super) struct MeanBuilder {
     sum: f64,
     weight: f64,
     max: Option<f64>,
@@ -327,14 +337,18 @@ struct MeanBuilder {
 
 impl MeanBuilder {
     fn add(&mut self, value: Option<f64>, weight: f64) {
-        if let Some(v) = value {
-            self.sum += v * weight;
+        self.add_mean(value.map(Mean::of), weight);
+    }
+
+    pub(super) fn add_mean(&mut self, mean: Option<Mean>, weight: f64) {
+        if let Some(m) = mean {
+            self.sum += m.avg * weight;
             self.weight += weight;
-            self.max = Some(self.max.map_or(v, |m| m.max(v)));
+            self.max = Some(self.max.map_or(m.max, |max| max.max(m.max)));
         }
     }
 
-    fn finish(self) -> Option<Mean> {
+    pub(super) fn finish(self) -> Option<Mean> {
         Some(Mean {
             avg: round2(self.sum / self.weight),
             max: self.max?,

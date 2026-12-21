@@ -52,4 +52,17 @@ import Testing
         let m = GraphMarkers(window: window, events: log.entries.lazy.map(\.event), recordings: [])
         #expect(m.markers.map(\.label) == ["x", "y"])
     }
+
+    @Test func wideGroupsShareAMarkerAtItsNewestEvent() {
+        let start = Date(timeIntervalSince1970: 1_768_471_200)
+        func event(_ second: Double, _ kind: EventKind, _ name: String) -> MetronEvent {
+            MetronEvent(time: start.addingTimeInterval(second), kind: kind, name: name, detail: "d")
+        }
+        let events = [event(0, .spike, "a"), event(50, .spike, "b"), event(55, .alert, "c"), event(61, .spike, "d")]
+        let window = start...start.addingTimeInterval(600)
+        let marks = GraphMarkers(window: window, events: events, recordings: [], groupedBy: 60).markers
+        #expect(marks.map(\.label) == ["a, b", "c", "d"])
+        // Its time is an event's own, so a click finds that record.
+        #expect(marks[0].time == start.addingTimeInterval(50))
+    }
 }

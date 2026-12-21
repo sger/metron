@@ -29,6 +29,12 @@ public struct GraphMarker: Sendable, Equatable, Identifiable {
     public let detail: String
 }
 
+/// Where a marker's events fall: the same kind in the same stretch of time.
+private struct Slot: Hashable {
+    let kind: GraphMarker.Kind
+    let number: Double
+}
+
 public struct GraphMarkers: Sendable, Equatable {
     /// Oldest first. Events of one kind in the same second share a marker.
     public private(set) var markers: [GraphMarker] = []
@@ -41,12 +47,16 @@ public struct GraphMarkers: Sendable, Equatable {
     public init() {}
 
     /// `events` oldest first, as the event log keeps them; only the tail
-    /// inside `window` is read.
+    /// inside `window` is read. Events of one kind share a marker when they
+    /// fall into the same `seconds`: one for the live graph, more when a
+    /// point of the graph covers more.
     public init(
         window: ClosedRange<Date>,
         events: some BidirectionalCollection<MetronEvent>,
-        recordings: [RecordingSpan]
+        recordings: [RecordingSpan],
+        groupedBy seconds: TimeInterval = 1
     ) {
+        var slots: [Slot: Int] = [:]
         var groups: [(time: Date, kind: GraphMarker.Kind, events: [MetronEvent])] = []
         for event in events.reversed() {
             if event.time < window.lowerBound { break }
@@ -57,12 +67,11 @@ public struct GraphMarkers: Sendable, Equatable {
             case .alert: kind = .alert
             default: continue
             }
-            let second = event.time.timeIntervalSince1970.rounded(.down)
-            if let i = groups.firstIndex(where: {
-                $0.kind == kind && $0.time.timeIntervalSince1970.rounded(.down) == second
-            }) {
+            let slot = Slot(kind: kind, number: (event.time.timeIntervalSince1970 / seconds).rounded(.down))
+            if let i = slots[slot] {
                 groups[i].events.append(event)
             } else {
+                slots[slot] = groups.count
                 groups.append((event.time, kind, [event]))
             }
         }

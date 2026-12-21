@@ -4,6 +4,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::Serialize;
 
@@ -103,6 +104,7 @@ pub(super) struct HistoryFile {
     pub(super) kind: Kind,
     pub(super) start_ms: u64,
     pub(super) bytes: u64,
+    pub(super) modified: Option<SystemTime>,
     pub(super) path: PathBuf,
 }
 
@@ -128,6 +130,7 @@ pub(super) fn list(dir: &Path) -> io::Result<Vec<HistoryFile>> {
                 kind,
                 start_ms,
                 bytes: meta.len(),
+                modified: meta.modified().ok(),
                 path: entry.path(),
             });
         }

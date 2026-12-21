@@ -1,0 +1,269 @@
+import Foundation
+import MetronKit
+import Observation
+
+/// Reads the history off the main thread.
+actor TimelineActor {
+    private var timeline: Timeline
+
+    init(folder: URL) {
+        timeline = Timeline.history(folder: folder.path)
+    }
+
+    func open(folder: URL) {
+        timeline = Timeline.history(folder: folder.path)
+    }
+
+    func open(recording: URL) throws {
+        timeline = try Timeline.recording(path: recording.path)
+    }
+
+    func extent() throws -> ClosedRange<Date>? {
+        try timeline.extent().map { Date(ms: $0.fromMs)...Date(ms: $0.toMs) }
+    }
+
+    func view(_ range: TimelineRange) throws -> HistoryView {
+        try timeline.view(fromMs: range.from.ms, toMs: range.to.ms, points: 600)
+    }
+
+    func moment(_ time: Date) throws -> HistoryMoment? {
+        try timeline.moment(timeMs: time.ms)
+    }
+
+    func step(_ time: Date, forward: Bool) throws -> Date? {
+        try timeline.step(timeMs: time.ms, forward: forward).map(Date.init(ms:))
+    }
+
+    func totals(_ range: ClosedRange<Date>) throws -> HistoryTotals {
+        try timeline.totals(fromMs: range.lowerBound.ms, toMs: range.upperBound.ms)
+    }
+}
+
+extension Date {
+    init(ms: UInt64) { self.init(timeIntervalSince1970: Double(ms) / 1000) }
+    var ms: UInt64 { UInt64(max(0, (timeIntervalSince1970 * 1000).rounded())) }
+}
+
+/// Where the background recorder writes. `-history <folder>` on the command
+/// line shows another one, for tests and made-up histories.
+enum HistoryFolder {
+    static var url: URL {
+        if let path = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["history"] as? String {
+            return URL(filePath: path, directoryHint: .isDirectory)
+        }
+        return .applicationSupportDirectory.appending(path: "Metron/history", directoryHint: .isDirectory)
+    }
+}
+
+/// What the Timeline window shows, and what is selected in it.
+@MainActor @Observable
+final class TimelineModel {
+    enum Selection: Equatable {
+        case nothing
+        case moment(Date)
+        case range(ClosedRange<Date>)
+    }
+
+    private(set) var range: TimelineRange
+    /// The part `graph` was read for; it trails `range` while loading.
+    private(set) var shownRange: TimelineRange
+    private(set) var graph: HistoryView?
+    private(set) var selection = Selection.nothing
+    /// The selected moment's record; nil also when nothing was recorded.
+    private(set) var moment: HistoryMoment?
+    /// Totals of the selected range, or of everything visible.
+    private(set) var totals: HistoryTotals?
+    private(set) var totalsRange: ClosedRange<Date>?
+    private(set) var error: String?
+    /// Nothing has ever been recorded.
+    private(set) var isEmpty = false
+    /// The open CSV file; nil while it shows this Mac's history.
+    private(set) var recording: URL?
+    /// The first and last record of `recording`.
+    private(set) var recordingExtent: ClosedRange<Date>?
+
+    /// The part of the graph the pointer is dragging over. Only the thin
+    /// layer above the graph reads it, so dragging never redraws the graph.
+    var drag: ClosedRange<Date>?
+
+    @ObservationIgnored private let reader: TimelineActor
+    @ObservationIgnored private let folder: URL
+    @ObservationIgnored private let clock: @MainActor () -> Date
+    /// Answers to older questions are dropped.
+    @ObservationIgnored private var question = 0
+    @ObservationIgnored private var selectionQuestion = 0
+
+    init(folder: URL = HistoryFolder.url, clock: @escaping @MainActor () -> Date = { .now }) {
+        self.folder = folder
+        self.clock = clock
+        reader = TimelineActor(folder: folder)
+        let hour = TimelineRange(.hour, endingAt: clock())
+        (range, shownRange) = (hour, hour)
+    }
+
+    var now: Date { clock() }
+
+    /// Where ▶ stops: now, or the recording's end.
+    private var limit: Date { recordingExtent?.upperBound ?? now }
+    var canMoveLater: Bool { recording == nil ? !range.follows : range.to < limit }
+    var canMoveEarlier: Bool { recordingExtent.map { range.from > $0.lowerBound } ?? true }
+
+    // MARK: Moving
+
+    func show(_ span: TimelineRange.Span) async {
+        // Keep the end in view, unless that is now.
+        let next = TimelineRange(span, endingAt: range.to)
+        await go(range.follows ? TimelineRange(span, endingAt: now) : next.moved(0, limit: now))
+    }
+
+    func move(_ steps: Int) async {
+        await go(range.moved(steps, limit: limit, following: recording == nil))
+    }
+
+    func goToNow() async {
+        await go(range.endingNow(now))
+    }
+
+    func showAll() async {
+        guard let all = recordingExtent else { return }
+        await go(TimelineRange(from: all.lowerBound, to: all.upperBound))
+    }
+
+    /// The last thing recorded, when the visible time has nothing.
+    func goToLastRecord() async {
+        guard let last = try? await reader.extent()?.upperBound else { return }
+        await go(TimelineRange(from: last.addingTimeInterval(-range.length), to: last))
+    }
+
+    func zoomToSelection() async {
+        guard case let .range(part) = selection else { return }
+        selection = .nothing
+        await go(TimelineRange(from: part.lowerBound, to: min(part.upperBound, limit)))
+    }
+
+    private func go(_ next: TimelineRange) async {
+        range = next
+        await load()
+    }
+
+    /// Keeps a range that ends now up to date, until cancelled.
+    func follow() async {
+        await load()
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(range.refreshSeconds))
+            if Task.isCancelled { return }
+            if range.follows { await goToNow() } else if isEmpty { await load() }
+        }
+    }
+
+    // MARK: Selecting
+
+    func select(_ time: Date) async {
+        selection = .moment(time)
+        await loadSelection()
+    }
+
+    func select(_ part: ClosedRange<Date>) async {
+        selection = .range(range.selection(part.lowerBound, part.upperBound))
+        await loadSelection()
+    }
+
+    func clearSelection() async {
+        guard selection != .nothing else { return }
+        selection = .nothing
+        await loadSelection()
+    }
+
+    /// The record before or after the selected one. The graph follows when
+    /// that is outside it.
+    func step(forward: Bool) async {
+        guard case let .moment(time) = selection else { return }
+        let from = moment.map { Date(ms: $0.timeMs) } ?? time
+        guard let next = try? await reader.step(from, forward: forward) else { return }
+        await select(next)
+        if next < range.from || next > range.to {
+            let end = next.addingTimeInterval(range.length / 2)
+            await go(TimelineRange(from: end.addingTimeInterval(-range.length), to: end).moved(0, limit: limit, following: false))
+        }
+    }
+
+    // MARK: Files
+
+    func open(recording url: URL) async {
+        do {
+            try await reader.open(recording: url)
+            guard let extent = try await reader.extent() else {
+                throw MetronError.History(message: "“\(url.lastPathComponent)” has no records.")
+            }
+            (recording, recordingExtent, selection, error) = (url, extent, .nothing, nil)
+            await showAll()
+        } catch {
+            // Keep showing what was there.
+            if let recording { try? await reader.open(recording: recording) } else { await reader.open(folder: folder) }
+            self.error = "Can't open “\(url.lastPathComponent)”: \(Self.text(error))"
+        }
+    }
+
+    func closeRecording() async {
+        await reader.open(folder: folder)
+        (recording, recordingExtent, selection, error) = (nil, nil, .nothing, nil)
+        await go(TimelineRange(.hour, endingAt: now))
+    }
+
+    func dismissError() { error = nil }
+
+    // MARK: Loading
+
+    private func load() async {
+        question += 1
+        let (asked, range) = (question, range)
+        do {
+            let graph = try await reader.view(range)
+            guard asked == question else { return }
+            if graph.points.isEmpty, recording == nil {
+                let extent = try await reader.extent()
+                guard asked == question else { return }
+                isEmpty = extent == nil
+            } else {
+                isEmpty = false
+            }
+            (self.graph, shownRange) = (graph, range)
+        } catch {
+            guard asked == question else { return }
+            self.error = Self.text(error)
+        }
+        // A selected moment doesn't change; totals of "everything" do.
+        if selection == .nothing || moment == nil && totals == nil { await loadSelection() }
+    }
+
+    private func loadSelection() async {
+        selectionQuestion += 1
+        let (asked, selection) = (selectionQuestion, selection)
+        do {
+            switch selection {
+            case .nothing:
+                let all = range.selection(range.from, range.to)
+                let totals = try await reader.totals(all)
+                guard asked == selectionQuestion else { return }
+                (self.totals, totalsRange, moment) = (totals, all, nil)
+            case let .range(part):
+                let totals = try await reader.totals(part)
+                guard asked == selectionQuestion else { return }
+                (self.totals, totalsRange, moment) = (totals, part, nil)
+            case let .moment(time):
+                let moment = try await reader.moment(time)
+                guard asked == selectionQuestion else { return }
+                (self.moment, totals, totalsRange) = (moment, nil, nil)
+            }
+        } catch {
+            self.error = Self.text(error)
+        }
+    }
+
+    private static func text(_ error: any Error) -> String {
+        switch error {
+        case let MetronError.History(message): message
+        default: error.localizedDescription
+        }
+    }
+}

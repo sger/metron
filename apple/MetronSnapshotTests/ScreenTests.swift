@@ -139,6 +139,62 @@ import Testing
         expectPicture(InsightsView(model: model), "insights-empty", .light, width: 760, height: 300)
     }
 
+    // MARK: Timeline
+
+    private func timeline(_ prepare: (TimelineModel) async -> Void = { _ in }) async -> TimelineScreen {
+        let model = TimelineModel(folder: HistoryFixture.folder, clock: { Fixture.now })
+        await model.goToNow()
+        await prepare(model)
+        return TimelineScreen(model: model)
+    }
+
+    /// The last hour, with a gap, a spike and an alert.
+    @Test(arguments: Look.allCases) func timeline(_ look: Look) async {
+        expectPicture(await timeline(), "timeline", look, width: 1040, height: 640)
+    }
+
+    /// The spike's own record.
+    @Test(arguments: Look.allCases) func timelineMoment(_ look: Look) async {
+        let view = await timeline { await $0.select(HistoryFixture.spike) }
+        expectPicture(view, "timeline-moment", look, width: 1040, height: 640)
+    }
+
+    @Test func timelineMomentInGap() async {
+        let view = await timeline { await $0.select(HistoryFixture.gap) }
+        expectPicture(view, "timeline-moment-gap", .light, width: 1040, height: 640)
+    }
+
+    @Test func timelineRange() async {
+        let view = await timeline {
+            await $0.select(Fixture.now.addingTimeInterval(-26 * 60)...Fixture.now.addingTimeInterval(-15 * 60))
+        }
+        expectPicture(view, "timeline-range", .light, width: 1040, height: 640)
+    }
+
+    @Test(arguments: Look.allCases) func timelineWeek(_ look: Look) async {
+        expectPicture(await timeline { await $0.show(.week) }, "timeline-week", look, width: 1040, height: 640)
+    }
+
+    /// Two days back only the minute is left.
+    @Test func timelineOldMoment() async {
+        let view = await timeline {
+            await $0.show(.week)
+            await $0.select(Fixture.now.addingTimeInterval(-2 * 86_400 - 1320))
+        }
+        expectPicture(view, "timeline-moment-old", .light, width: 1040, height: 640)
+    }
+
+    @Test func timelineRecording() async {
+        let view = await timeline { await $0.open(recording: HistoryFixture.recording) }
+        expectPicture(view, "timeline-recording", .light, width: 1040, height: 640)
+    }
+
+    @Test func timelineEmpty() async {
+        let model = TimelineModel(folder: URL(filePath: "/nowhere"), clock: { Fixture.now })
+        await model.goToNow()
+        expectPicture(TimelineScreen(model: model), "timeline-empty", .light, width: 1040, height: 480)
+    }
+
     /// The tab's content: Settings shows its tabs in the window's toolbar.
     @Test(arguments: Look.allCases) func settingsAlerts(_ look: Look) {
         let view = AlertsSettings(rules: .constant(Fixture.alertRules))

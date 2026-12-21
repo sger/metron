@@ -4,114 +4,16 @@
 mod common;
 
 use std::fs;
-use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::Path;
 
-use common::{row, snapshot, started};
+use common::history::{DAY, Dir, HOUR, TEN, busy, header, ms, record, tick, writer};
+use common::{row, started};
 use metron_model::history::{
-    Header, Limits, MinuteProcess, Reader, Recorder, Records, Writer, delete_history, gaps,
-    is_locked, lock,
+    Limits, MinuteProcess, Recorder, Timeline, Writer, delete_history, is_locked, lock,
 };
 use metron_model::{AlertRule, EventKind};
-use metron_sampler::{ProcessRow, Snapshot, ThermalState, TierInfo};
-
-/// 2026-12-21 10:00:00 UTC, in seconds.
-const TEN: u64 = 1_797_847_200;
-const HOUR: u64 = 3600;
-const DAY: u64 = 24 * HOUR;
-
-/// A folder of its own, deleted at the end.
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("metron-history-{}-{n}", std::process::id());
-        Self(std::env::temp_dir().join(name))
-    }
-
-    fn names(&self) -> Vec<String> {
-        let entries = fs::read_dir(&self.0).unwrap();
-        let mut names: Vec<_> = entries
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
-    }
-
-    fn append(&self, name: &str, bytes: &[u8]) {
-        let path = self.0.join(name);
-        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
-        file.write_all(bytes).unwrap();
-    }
-
-    fn reader(&self) -> Reader {
-        Reader::new(&self.0)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn header() -> Header {
-    Header::new("0.2.0", "Test", vec!["Super".into(), "Performance".into()])
-}
-
-fn writer(dir: &Path) -> Writer {
-    Writer::new(dir, header(), Limits::default())
-}
-
-/// A two-second tick.
-fn tick(second: u64, processes: Vec<ProcessRow>) -> Snapshot {
-    Snapshot {
-        interval_ms: 2000.0,
-        ..snapshot(second, processes)
-    }
-}
-
-/// `cargo` at `cpu` % and a restricted process.
-fn busy(second: u64, cpu: f64) -> Snapshot {
-    let mut s = tick(
-        second,
-        vec![started(7, "cargo", cpu, 5), row(1, "launchd", None)],
-    );
-    s.cpu_total_pct = cpu / 10.0;
-    s.tiers = vec![TierInfo {
-        index: 0,
-        name: "Super".into(),
-        core_count: 5,
-        cluster_ids: vec![2],
-        load_pct: cpu / 5.0,
-        freq_mhz: Some(4000),
-        active_pct: None,
-        max_freq_mhz: None,
-        capacity_pct: Some(cpu / 6.0),
-    }];
-    s
-}
-
-/// Records one tick every two seconds from `from` until before `to`.
-fn record(recorder: &mut Recorder, writer: &mut Writer, from: u64, to: u64) -> Vec<Records> {
-    let ticks = (from..to).step_by(2);
-    ticks
-        .map(|t| {
-            let records = recorder.ingest(&busy(t, 50.0), None);
-            writer.write(&records);
-            records
-        })
-        .collect()
-}
-
-fn ms(second: u64) -> u64 {
-    second * 1000
-}
+use metron_sampler::ThermalState;
 
 #[test]
 fn samples_come_back_as_written() {
@@ -316,14 +218,14 @@ fn sleep_and_a_stopped_recorder_are_gaps() {
     let (mut recorder, mut writer) = (Recorder::default(), writer(&dir.0));
     record(&mut recorder, &mut writer, TEN, TEN + 4);
     record(&mut recorder, &mut writer, TEN + 600, TEN + 604);
-    let read = dir.reader().samples(0, u64::MAX).unwrap();
-    let times = read.records.iter().map(|s| s.time_ms);
-    assert_eq!(gaps(times), [(ms(TEN + 2), ms(TEN + 600))]);
+    let view = Timeline::open(&dir.0)
+        .view(ms(TEN - 2), ms(TEN + 602), 10)
+        .unwrap();
+    assert_eq!(view.gaps, [(ms(TEN + 2), ms(TEN + 598))]);
     // Nothing is made up for the minutes in between.
     let minutes = dir.reader().minutes(0, u64::MAX).unwrap().records;
     let times: Vec<u64> = minutes.iter().map(|m| m.time_ms).collect();
     assert_eq!(times, [ms(TEN), ms(TEN + 600)]);
-    assert_eq!(gaps([0, 10_000, 20_001]), [(10_000, 20_001)]);
 }
 
 #[test]

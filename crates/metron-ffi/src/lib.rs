@@ -7,6 +7,7 @@
 //! types, so they stay free of UniFFI.
 
 mod model;
+mod timeline;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -20,6 +21,10 @@ use metron_sampler as ms;
 use metron_sampler::record::{Session, Summary};
 
 pub use model::{AlertFiring, AlertRule, EventKind, InsightRow, Insights, MetronEvent, Tick};
+pub use timeline::{
+    HistoryMoment, HistoryPoint, HistoryTotals, HistoryView, Mean, MomentProcess, MomentTier,
+    TimeSpan, Timeline,
+};
 
 uniffi::setup_scaffolding!();
 
@@ -29,14 +34,16 @@ pub enum MetronError {
     Sampling { message: String },
     /// A recording couldn't start.
     Recording { message: String },
+    /// The history or a CSV file couldn't be read.
+    History { message: String },
 }
 
 impl std::fmt::Display for MetronError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MetronError::Sampling { message } | MetronError::Recording { message } => {
-                f.write_str(message)
-            }
+            MetronError::Sampling { message }
+            | MetronError::Recording { message }
+            | MetronError::History { message } => f.write_str(message),
         }
     }
 }

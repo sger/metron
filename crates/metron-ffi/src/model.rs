@@ -136,17 +136,24 @@ impl From<&mm::Insights> for Insights {
             rows: i
                 .rows()
                 .into_iter()
-                .map(|r| InsightRow {
-                    name: r.name.clone(),
-                    cpu_seconds: r.cpu_seconds,
-                    peak_cpu_pct: r.peak_cpu_pct,
-                    peak_time_ms: r.peak_time_ms,
-                    spikes: r.spikes,
-                    last_spike_ms: r.last_spike_ms,
-                    starts: r.starts,
-                    exits: r.exits,
-                })
+                .cloned()
+                .map(InsightRow::from)
                 .collect(),
+        }
+    }
+}
+
+impl From<mm::InsightRow> for InsightRow {
+    fn from(r: mm::InsightRow) -> Self {
+        Self {
+            name: r.name,
+            cpu_seconds: r.cpu_seconds,
+            peak_cpu_pct: r.peak_cpu_pct,
+            peak_time_ms: r.peak_time_ms,
+            spikes: r.spikes,
+            last_spike_ms: r.last_spike_ms,
+            starts: r.starts,
+            exits: r.exits,
         }
     }
 }

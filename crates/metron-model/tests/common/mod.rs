@@ -1,6 +1,8 @@
 //! Made-up snapshots with only the fields the model reads.
 #![allow(dead_code)] // each test file uses some of it
 
+pub mod history;
+
 use metron_sampler::{ProcessRow, Snapshot, SourceStatus, TopologySource};
 
 /// A row owned by "dev", with its average equal to its CPU %.

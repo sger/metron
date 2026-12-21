@@ -2,7 +2,7 @@
 
 use metron_ffi::{
     AlertRule, CpuPowerSource, EventKind, LoadAverage, MetronError, ProcessStatus, QosClass,
-    Sampler, Snapshot, SourceStatus, TopologySource,
+    Sampler, Snapshot, SourceStatus, Timeline, TopologySource,
 };
 use metron_sampler as ms;
 use metron_sampler::raw::{PowerReading, RawSample, RawTopologyInput};
@@ -273,4 +273,39 @@ fn recording_into_a_missing_folder_fails_to_start() {
         "{err}"
     );
     assert_eq!(sampler.recording_status(), None);
+}
+
+/// What the app does with a recording: record, open, look.
+#[test]
+fn a_recording_opens_in_the_timeline() {
+    let dir = std::env::temp_dir().join(format!("metron-ffi-timeline-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (system, procs) = (dir.join("a.csv"), dir.join("a-procs.csv"));
+    let s = fixture_snapshot();
+    let mut session =
+        ms::record::Session::create(&system, Some(&procs), 0.0, s.taken_at_ms).unwrap();
+    session.write(&s).unwrap();
+    drop(session);
+
+    let timeline = Timeline::recording(system.to_str().unwrap().into()).unwrap();
+    let extent = timeline.extent().unwrap().unwrap();
+    assert_eq!(extent.to_ms, s.taken_at_ms);
+    let view = timeline.view(extent.from_ms, extent.to_ms, 600).unwrap();
+    assert_eq!(view.tiers, ["Super", "Performance"]);
+    assert_eq!(view.points.len(), 1);
+    let moment = timeline.moment(s.taken_at_ms).unwrap().unwrap();
+    assert!(!moment.is_minute);
+    assert_eq!(moment.tiers.len(), 2);
+    assert!((moment.cpu_pct - s.cpu_total_pct).abs() < 0.01);
+    assert!(!moment.processes.is_empty() && moment.processes.len() <= 10);
+    assert!(timeline.totals(0, u64::MAX).unwrap().partial);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // A missing folder is an empty history; a missing file is an error.
+    let none = Timeline::history(dir.to_str().unwrap().into());
+    assert_eq!(none.extent().unwrap(), None);
+    assert!(matches!(
+        Timeline::recording(system.to_str().unwrap().into()),
+        Err(MetronError::History { .. })
+    ));
 }

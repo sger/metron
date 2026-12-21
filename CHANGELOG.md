@@ -5,6 +5,7 @@
 ### New
 
 - Background recording, off by default: `metron agent install`, or Settings › Recording in the app. It keeps the last 7 days (up to 500 MB) of load, power, temperatures, the busiest processes, spikes and alerts on your Mac, and a summary per minute. The app now contains the `metron` command.
+- Timeline window (⇧⌘T): the recorded hour, 24 hours or 7 days as a graph, with the time the Mac slept shaded. Click a moment to see what ran then, or drag across a stretch for its totals per process name. It also opens the CSV files Metron writes.
 - Capacity: the share of each tier's and cluster's top speed in use, not just how busy it is.
 - For your own processes: how much of their CPU ran on the fastest tier, and their QoS class.
 - CPU power says whether it is measured or estimated. Fan speed.

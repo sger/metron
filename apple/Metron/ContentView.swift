@@ -61,6 +61,14 @@ struct ContentView: View {
             }
             ToolbarItem {
                 Button {
+                    openWindow(id: "timeline")
+                } label: {
+                    Label("Timeline", systemImage: "clock.arrow.circlepath")
+                }
+                .help("Look back at what was recorded in the background")
+            }
+            ToolbarItem {
+                Button {
                     openWindow(id: "insights")
                 } label: {
                     Label("Insights", systemImage: "chart.bar.doc.horizontal")

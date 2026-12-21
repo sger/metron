@@ -13,19 +13,22 @@
 //! This is the only module of the crate that touches files. It takes the time
 //! from the records, never from the clock.
 
+mod csv;
 mod names;
 mod read;
 mod record;
 mod store;
+mod timeline;
 
-pub use read::{History, Info, Reader, gaps};
+pub use read::{History, Info, Reader};
 pub use record::{
     Header, MIN_CPU_PCT, Mean, Memory, Minute, MinuteProcess, MinuteTier, Recorder, Records,
     SCHEMA, Sample, SampleProcess, StoredEvent, TOP_PROCESSES, TierLoad, Watts,
 };
 pub use store::{LOCK_FILE, Limits, Writer, delete_history, is_locked, lock};
+pub use timeline::{Moment, Timeline, Totals, View, ViewPoint};
 
-/// Two records further apart than this have a gap between them: the Mac
+/// Time that no record covers is a gap when it is longer than this: the Mac
 /// slept, or nothing was recording.
 pub const GAP_MS: u64 = 10_000;
 
