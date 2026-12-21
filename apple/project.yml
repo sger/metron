@@ -55,8 +55,8 @@ targets:
       base:
         PRODUCT_NAME: Metron
         PRODUCT_BUNDLE_IDENTIFIER: com.spirosgerokostas.metron
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Metron
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools

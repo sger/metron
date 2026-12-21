@@ -89,17 +89,19 @@ hdiutil verify -quiet "$DMG"
 
 # Release notes: this version's CHANGELOG entry plus install steps.
 {
-    awk -v v="$VERSION" '$0 ~ "^## "v" " {p=1; next} p && /^## / {exit} p' CHANGELOG.md
+    awk -v v="$VERSION" '$0 ~ "^## "v" " {p=1; next} p && /^## / {exit} p' CHANGELOG.md |
+        sed "s|](docs/|](https://github.com/sger/metron/blob/v$VERSION/docs/|g" # a release page has no relative links
     echo
     echo "### Install"
     echo
-    echo "Download \`Metron-$VERSION.dmg\` and drag Metron to Applications."
+    echo "\`brew install --cask sger/metron/metron\`, or download \`Metron-$VERSION.dmg\` and drag Metron to Applications."
     echo "Metron is open source and not notarized, so the first launch needs one approval:"
     echo "open it once, then choose **Open Anyway** in System Settings › Privacy & Security."
     echo "Or clear the quarantine flag: \`xattr -dr com.apple.quarantine /Applications/Metron.app\`."
     echo "You can also build it from source: see the README."
     echo
-    echo "The command line tool: \`cargo install --git https://github.com/sger/metron metron-cli\`."
+    echo "The command line tool: \`brew install sger/metron/metron-cli\`, or"
+    echo "\`cargo install --git https://github.com/sger/metron metron-cli\`."
     echo
     echo "SHA-256: \`$(cut -d' ' -f1 "$DMG.sha256")\`"
 } > "$DIST/release-notes.md"

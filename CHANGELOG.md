@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-21
+
+What happened while you weren't looking: Metron can now record in the background and show you any moment of the last week.
 
 ### New
 
@@ -13,7 +15,9 @@
 - For your own processes: how much of their CPU ran on the fastest tier, and their QoS class.
 - CPU power says whether it is measured or estimated. Fan speed.
 - New processes are highlighted green and exited ones red for a moment (View menu), and a column draws each process's last 60 seconds of CPU.
-- The status bar shows Metron's own CPU and memory use.
+- The status bar shows Metron's own CPU and memory use, and the About panel says what Metron never does.
+- Homebrew: `brew install --cask sger/metron/metron` for the app and `brew install sger/metron/metron-cli` for the command line tool.
+- [Why Metron's CPU % differs from Activity Monitor's](docs/cpu-percent.md).
 
 ### Changed
 

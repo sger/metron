@@ -1,18 +1,72 @@
 # Metron
 
-A read-only process and core inspector for Apple Silicon Macs, laid out like Process Lasso. Metron shows what the scheduler is doing without changing anything. It needs no root.
+**What was your Mac doing while you weren't looking?** Metron is a process and core inspector for Apple Silicon. It shows what every process does and which core tier it runs on, and it can record that in the background, so you can look up last night's fan noise in the morning.
 
-*Metron* is Greek for "measure".
+It only reads. It needs no root and never changes a process.
 
-> **Status:** version 0.1.0. It includes the macOS app (graph and core tiles, process grid, inspector, event log, Insights, alerts, recording), the `metron` command line tool and the `metron-sampler` library. See [CHANGELOG.md](CHANGELOG.md). Windows support is planned: see the [roadmap](docs/ROADMAP.md).
+![The Timeline window: an hour of load per core tier, with a spike selected and the processes that caused it](apple/MetronSnapshotTests/__Snapshots__/ScreenTests/timeline-moment.light.png)
+
+*The Timeline, with made-up processes. Click a moment to see what ran then.*
+
+![The main window: a live graph, a tile per core cluster, and the process tree](apple/MetronSnapshotTests/__Snapshots__/ScreenTests/window.light.png)
+
+*The live window: load per tier and cluster, and every process.*
+
+*Metron* is Greek for "measure". See [what's new](CHANGELOG.md) and the [roadmap](docs/ROADMAP.md), which includes Windows.
+
+## Install
+
+Requires an Apple Silicon Mac with macOS 15 or later.
+
+### The app
+
+With [Homebrew](https://brew.sh):
+
+```sh
+brew install --cask sger/metron/metron
+```
+
+Or download `Metron-<version>.dmg` from [Releases](https://github.com/sger/metron/releases) and drag Metron to Applications.
+
+**macOS will refuse to open it the first time.** Metron is open source and made for developers, so the app isn't notarized by Apple. Approve it once:
+
+1. Open Metron, and dismiss the warning.
+2. Open System Settings › Privacy & Security and scroll down to "Metron was blocked".
+3. Choose **Open Anyway** and confirm.
+
+Or do the same in Terminal: `xattr -dr com.apple.quarantine /Applications/Metron.app`. Or [build it yourself](#development).
+
+To check a download, compare `shasum -a 256 Metron-<version>.dmg` with the `.sha256` file next to it on the release page. Updates are published there too; **Metron › Check for Updates…** opens that page. macOS may ask you to approve an update again.
+
+### The command line tool
+
+```sh
+brew install sger/metron/metron-cli
+```
+
+Or with Rust 1.88 or later:
+
+```sh
+cargo install --git https://github.com/sger/metron metron-cli
+```
+
+Both build it from source and install `metron`. The crates aren't published on crates.io.
+
+## What Metron never does
+
+- **Never changes a process.** No priority, QoS or affinity calls, and nothing to quit or kill a process with.
+- **No sudo, no kernel extension, no helper running as root.** What macOS doesn't show without root, Metron marks as [restricted](#without-root).
+- **No telemetry and no outbound network connections.** "Check for Updates" only opens the release page in your browser.
+- **Nothing in the background unless you ask.** The [recorder](#recording-in-the-background), the menu-bar item and the [Prometheus endpoint](#prometheus) are all off until you turn them on. The history stays on your Mac, and the endpoint can't be reached from other computers.
 
 ## What it shows
 
-- **Core tiers**, named as macOS reports them: Super / Performance on M5 Pro and Max, Performance / Efficiency on M1–M4. Tier names come from `sysctl` and are never hardcoded.
+- **Core tiers**, named as macOS reports them: Super / Performance on M5 Pro and Max, Performance / Efficiency on M1–M4. Tier names come from macOS and are never hardcoded.
+- **Capacity:** how much of each tier's top speed is in use, not just how busy it is.
 - **Per-core load**, grouped by tier and cluster. Cluster membership comes from the IODeviceTree. On M5 Pro the Super cores are logical CPUs 10–14, not 0–4.
 - **Frequency and residency** per core, per cluster and per tier, from IOReport via [macmon](https://github.com/vladkens/macmon).
-- **Power:** CPU, GPU, ANE, DRAM, whole chip and whole system. Also GPU frequency, CPU and GPU temperatures, and memory pressure.
-- **Processes:** CPU %, 60 s average CPU, CPU time, memory footprint, threads, disk I/O, wakeups, energy (power), nice, status, executable path and the Darwin background ("demoted") flag. In the app they appear as a parent/child tree or a flat list, sortable by any column, with a filter and an All/Active toggle.
+- **Power:** CPU, GPU, ANE, DRAM, whole chip and whole system. CPU power says whether it is measured or estimated. Also GPU frequency, temperatures, fans and memory pressure.
+- **Processes:** CPU %, 60 s average CPU, the part that ran on the fastest tier, QoS class, CPU time, memory footprint, threads, disk I/O, wakeups, energy (power), nice, status, executable path and the Darwin background ("demoted") flag. In the app they appear as a parent/child tree or a flat list, sortable by any column, with a filter and an All/Active toggle.
 - **System:** load average and uptime.
 
 The macOS app adds:
@@ -23,7 +77,7 @@ The macOS app adds:
 - **An event log:** process starts and exits, CPU spikes (≥ 80 % after a quiet minute), alerts, thermal state changes and switches of the frontmost app. When a build starts dozens of processes a second, they are summarised in one line.
 - **Insights** (⇧⌘I): CPU time, peak CPU, spikes, starts and exits per process name since launch.
 - **Timeline** (⇧⌘T): what happened while you weren't looking. It shows the last hour, 24 hours or 7 days of [background recording](#recording-in-the-background); click a moment for its processes, drag across a stretch for totals per process name.
-- **Menu bar** (Settings › General, off by default): the CPU load at a glance, orange after a spike and red after an alert. With only the menu-bar item, Metron samples every 2 seconds and uses about 1% of one core, against about 15% with its window open.
+- **Menu bar** (Settings › General, off by default): the CPU load at a glance, orange after a spike and red after an alert. With only the menu-bar item, Metron samples every 2 seconds and uses about 1% of one core, against 10–15% with its window open.
 - **Alerts** (Settings): "processes named `cargo*` above 300 % for 10 s" logs an event, marks the graph and can post a notification. Alerts only watch.
 - **Pinning:** pin a process name (right-click a row) to keep it at the top of the grid and draw it on the graph.
 - **Recording:** the Record button writes the same CSV files as `metron record --procs` to `~/Documents/Metron`.
@@ -49,39 +103,6 @@ Performance — 10 cores — load 19% · active 20% · 1811 MHz
    PID NAME                     USER   THR   CPU%   AVG%    CPU TIME  FOOTPRNT  WAKE/s   POWER  R
   1638 Code Helper              you     20   12.7    9.4     8:20.90  419.0 MB     259    58mW
 ```
-
-## Install
-
-Requires an Apple Silicon Mac.
-
-### The app (macOS 15 or later)
-
-Download `Metron-<version>.dmg` from [Releases](https://github.com/sger/metron/releases) and drag Metron to Applications.
-
-Metron is open source and made for developers, so the app is ad-hoc signed rather than notarized. On first launch, macOS will refuse to open it. To approve it once:
-
-1. Open Metron, and dismiss the warning.
-2. In System Settings › Privacy & Security, choose **Open Anyway** next to "Metron was blocked".
-
-Or clear the download's quarantine flag in Terminal:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/Metron.app
-```
-
-Or build the app yourself (see [Development](#development)).
-
-To check the download, compare `shasum -a 256 Metron-<version>.dmg` with the `.sha256` file next to it on the release page. Updates are published there too; **Metron › Check for Updates…** opens the page.
-
-### The command line tool
-
-Requires Rust 1.88 or later.
-
-```sh
-cargo install --git https://github.com/sger/metron metron-cli    # installs `metron`
-```
-
-Or from a clone: `cargo install --path crates/metron-cli`. The crates aren't published on crates.io.
 
 ## Usage
 
@@ -160,6 +181,8 @@ scrape_configs:
 
 macOS refuses most per-process reads for processes owned by root or other users. Metron still shows their name, owner, parent, nice value, path and status, but marks them restricted (`*`). Their CPU and memory columns show `—`. Per-core and total CPU load always cover every process.
 
+[Why Metron's CPU % differs from Activity Monitor's](docs/cpu-percent.md) explains this and other differences.
+
 ## How it works
 
 Rust does the sampling. The SwiftUI app only displays it: once a second it pulls a finished `Snapshot` through [UniFFI](https://github.com/mozilla/uniffi-rs).
@@ -172,20 +195,25 @@ Rust does the sampling. The SwiftUI app only displays it: once a second it pulls
 | `metron-ffi` | UniFFI bindings for the macOS app: a `Sampler` object and flat snapshot records. |
 | `apple/` | The macOS app (SwiftUI) and the `MetronKit` Swift package. See [apple/README.md](apple/README.md). |
 
-Metron only reads. It never changes priority, QoS or affinity, and macOS has no core-pinning API anyway.
+## What it costs
 
-### Cost of a tick
+Measured on a Mac mini M5 Pro with about 700 processes. Percentages are of one core.
 
-Measured on a Mac mini M5 Pro with about 600 processes (Debug build):
+| | CPU | Memory | Power |
+| --- | --- | --- | --- |
+| App, window open | 10–15% | 200–340 MB | about 0.3–0.5 W |
+| App, only the menu-bar item | about 1% | 190 MB | |
+| `metron top` | about 1% | 13 MB | 24 mW |
+| `metron agent`, recording | 1.4% of a Performance core | 18 MB | 2.4 mW |
+| `metron serve` | 12 ms per scrape, nothing in between | 19 MB | |
 
-- A Rust sample plus its conversion through UniFFI takes about 30–50 ms, on a background actor. About 30 ms of it is the IOReport read, and about 14 ms the conversion to Swift.
-- Updating the process grid on the main thread takes about 5 ms at the median and 7–16 ms at the 99th percentile.
+The status bar shows Metron's own CPU and memory use while it runs.
 
-The app can still drop a frame now and then when the grid updates: Instruments shows occasional 8–40 ms hitches with 600 rows, more when the machine is busy. That is still open.
+With many processes on a busy Mac, the app can still drop a frame when the grid updates.
 
 ## Roadmap
 
-0.1.0 completes the first six milestones (sampler and CLI, cluster metrics, app shell, process grid, inspector and events, release). Next come honest CPU % and power figures, Windows support, a background recorder with a Timeline, and developer integrations. See [docs/ROADMAP.md](docs/ROADMAP.md).
+Next is Windows, then `metron replay` and more. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Development
 
@@ -221,7 +249,9 @@ The tests use [swift-snapshot-testing](https://github.com/pointfreeco/swift-snap
    - Timeline: click a moment, step with ← and →, drag across a stretch and zoom into it.
    - Menu bar: turn the item on in Settings › General and close every window. The Dock icon goes, the item stays. Click it and choose Open Metron: the window and the Dock icon come back.
    - Turn the item off and close the window: Metron quits.
+   - Metron › About Metron: the version, and what Metron never does.
 4. Publish: tag `v<version>` and attach the DMG and checksum to a GitHub release, with `release-notes.md` as its notes. The crates aren't published to crates.io.
+5. Homebrew: `scripts/homebrew.sh` fills in the formula and the cask from `packaging/homebrew` for that tag and that DMG. Copy `dist/homebrew/Formula` and `dist/homebrew/Casks` into [sger/homebrew-metron](https://github.com/sger/homebrew-metron) and push.
 
 `swift scripts/make-icon.swift` redraws the app icon into `apple/Metron/Assets.xcassets`.
 

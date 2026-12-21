@@ -23,6 +23,9 @@ struct MetronApp: App {
         // Wide enough for the graph and every tile.
         .defaultSize(width: 1280, height: 800)
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Metron") { AboutPanel.show() }
+            }
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") {
                     NSWorkspace.shared.open(URL(string: "https://github.com/sger/metron/releases")!)

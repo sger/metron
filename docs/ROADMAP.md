@@ -8,7 +8,7 @@ This roadmap takes Metron from a Mac app to macOS and Windows. Mac and Windows m
 
 - **Read-only.** Metron never changes a process's priority, QoS, affinity or anything else.
 - **No sudo, kernel extension or driver.** Everything is read from user space.
-- **No telemetry and no outbound network.** The only network feature planned is an optional local endpoint, in M9.
+- **No telemetry and no outbound network.** The only network feature is an optional endpoint that other computers can't reach.
 - **Tier names come from the operating system.** Metron never hardcodes "P" or "E".
 - **Builds are unsigned.** The Mac app isn't notarized and Windows builds aren't code-signed. Both READMEs explain how to approve the app on first launch, or how to build it from source.
 
@@ -17,11 +17,11 @@ This roadmap takes Metron from a Mac app to macOS and Windows. Mac and Windows m
 | Milestone | Platform | Theme |
 | --- | --- | --- |
 | M1–M6 | macOS | Sampler, CLI, app, process grid, inspector, release 0.1.0 *(done)* |
-| M7 | macOS | Trust and honest numbers |
+| M7 | macOS | Trust and honest numbers *(done, 0.2.0)* |
 | W1 | Windows | Cross-platform sampler and CLI |
-| M8 | macOS | What happened while you weren't looking |
+| M8 | macOS | What happened while you weren't looking *(done, 0.2.0)* |
 | W2 | Windows | The Windows app |
-| M9 | Both | Developer integrations |
+| M9 | Both | Developer integrations *(JSON and Prometheus done on the Mac, 0.2.0)* |
 | W3 | Windows | Windows depth |
 | Later | Both | Deep trace (opt-in) |
 
@@ -29,7 +29,7 @@ This roadmap takes Metron from a Mac app to macOS and Windows. Mac and Windows m
 
 - **CPU % that accounts for frequency.** Each tier and cluster gets a "capacity used" figure: active residency × frequency ÷ the tier's top frequency. It sits next to the tick-based load. Every CPU % column says which figure it shows, for example "% of one core" or "% of tier capacity".
 - **"Why Metron's CPU % differs from Activity Monitor":** a short explainer in the docs.
-- **Honest power.** On macOS 27, CPU watts are estimates. Metron will label them that way and show how old each reading is.
+- **Honest power.** On macOS 27, CPU watts are estimates on some chips. Metron labels them that way and says when a reading is stuck.
 - **Trust statement.** The README and the About panel list what Metron does not do. The overhead per tick is published, and Metron's own CPU and memory use appear in the status bar.
 - **Process Explorer touches:**
   - new processes are highlighted briefly;
