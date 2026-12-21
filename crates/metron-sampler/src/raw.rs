@@ -172,6 +172,39 @@ pub struct RawPowerTier {
     pub max_freq_mhz: Option<u32>,
 }
 
+/// The system's thermal state, coolest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThermalState {
+    Nominal,
+    Fair,
+    Serious,
+    Critical,
+}
+
+impl ThermalState {
+    /// From macOS's `OSThermalPressureLevel`: nominal, moderate, heavy,
+    /// trapping, sleeping.
+    pub fn from_level(level: u64) -> Option<Self> {
+        match level {
+            0 => Some(Self::Nominal),
+            1 => Some(Self::Fair),
+            2 => Some(Self::Serious),
+            3 | 4 => Some(Self::Critical),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Nominal => "Nominal",
+            Self::Fair => "Fair",
+            Self::Serious => "Serious",
+            Self::Critical => "Critical",
+        }
+    }
+}
+
 /// Where the CPU power figure comes from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

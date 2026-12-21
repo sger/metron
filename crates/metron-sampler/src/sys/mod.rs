@@ -8,10 +8,12 @@ mod libproc;
 mod mach;
 mod macmon;
 mod sysctl;
+mod thermal;
 mod time;
 mod users;
 
 pub(crate) use macmon::MacmonWorker;
+pub(crate) use thermal::thermal_state;
 
 use std::collections::HashMap;
 

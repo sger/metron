@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct MetronApp: App {
     @State private var model = MetronModel()
+    @State private var recorder = BackgroundRecorder()
 
     var body: some Scene {
         Window("Metron", id: "main") {
@@ -11,6 +12,10 @@ struct MetronApp: App {
                 .frame(minWidth: 900, minHeight: 640)
                 // Runs the sampling loop; cancelled when the window closes.
                 .task { await model.run() }
+                .task {
+                    await recorder.refresh()
+                    if recorder.problem != nil { model.reportStoppedRecorder() }
+                }
         }
         .windowResizability(.contentMinSize)
         .commands {
@@ -33,7 +38,7 @@ struct MetronApp: App {
         .keyboardShortcut("i", modifiers: [.command, .shift])
 
         Settings {
-            SettingsView(model: model)
+            SettingsView(model: model, recorder: recorder)
         }
     }
 }

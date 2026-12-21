@@ -100,6 +100,16 @@ impl Insights {
         *self = Self::default();
     }
 
+    /// Hand over the totals and start new ones from the next snapshot.
+    /// Unlike [`reset`](Self::reset) this remembers which processes are
+    /// running, so no start or exit goes uncounted.
+    pub fn take(&mut self) -> Vec<InsightRow> {
+        self.since_ms = None;
+        let mut rows: Vec<InsightRow> = std::mem::take(&mut self.rows).into_values().collect();
+        rows.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        rows
+    }
+
     fn row(&mut self, name: &str) -> &mut InsightRow {
         if !self.rows.contains_key(name) {
             let row = InsightRow {

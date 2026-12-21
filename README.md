@@ -109,6 +109,25 @@ metron record session.csv
 
 Every row is flushed as it is written, so stopping with Ctrl-C loses nothing.
 
+### Recording in the background
+
+`metron agent` keeps a history while nothing is open, so you can look up what happened later. It is off until you turn it on, in the app (Settings › Recording) or here:
+
+```sh
+metron agent install     # record now and after every login
+metron agent status      # is it recording, and how much is there (--json for scripts)
+metron agent uninstall   # stop; add --delete-history to delete the history too
+```
+
+- **What it records:** every 2 seconds, each tier's and cluster's load, power, temperatures, fans, memory, thermal state and the 10 busiest processes, plus process starts, exits, CPU spikes and alerts. Every minute, a summary with the CPU time of each process name it can read.
+- **Where:** `~/Library/Application Support/Metron/history`, readable only by you. Nothing leaves your Mac, and it stores process names but no paths or arguments.
+- **How much:** the last 7 days, up to 500 MB. On a Mac mini M5 Pro it writes about 50 MB a day when lightly loaded and about 80 MB during builds. If the limit is reached early, the 2-second files go first and the minute summaries stay.
+- **What it costs:** about 1.4% of one Performance core, 2.4 mW and 18 MB of memory, measured on the same Mac. It runs at background priority, so it stays off the Super cores.
+- **Files:** `samples-<date>T<hour>.ndjson` and `minutes-<date>.ndjson`, in UTC, one JSON object per line.
+- **After an update,** macOS may not let the new copy run until you approve the app. The recorder doesn't restart itself, so open Metron once and check Settings › Recording.
+
+Alerts you set up in the app are recorded too, but notifications need the app to be open.
+
 ### Without root
 
 macOS refuses most per-process reads for processes owned by root or other users. Metron still shows their name, owner, parent, nice value, path and status, but marks them restricted (`*`). Their CPU and memory columns show `—`. Per-core and total CPU load always cover every process.
@@ -120,8 +139,8 @@ Rust does the sampling. The SwiftUI app only displays it: once a second it pulls
 | Crate | Role |
 | --- | --- |
 | `metron-sampler` | Topology, per-core load, the process table, cluster frequency/residency/power (macmon, on its own thread, degrading to "unavailable"), and the CSV recorder. All macOS FFI is isolated in `src/sys/`. Snapshots are built by pure functions and tested against recorded fixtures. |
-| `metron-cli` | The `metron` binary. |
-| `metron-model` | What happened between two snapshots: process starts, exits and CPU spikes, alerts, and totals per process name. Pure computation, shared by the app and (next) the background recorder. |
+| `metron-cli` | The `metron` binary, including the background recorder. The app has a copy inside. |
+| `metron-model` | What happened between two snapshots: process starts, exits and CPU spikes, alerts, and totals per process name. Also the history files. Shared by the app and the background recorder. |
 | `metron-ffi` | UniFFI bindings for the macOS app: a `Sampler` object and flat snapshot records. |
 | `apple/` | The macOS app (SwiftUI) and the `MetronKit` Swift package. See [apple/README.md](apple/README.md). |
 

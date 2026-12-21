@@ -1,0 +1,34 @@
+//! History on disk: what the background recorder writes and the app reads.
+//!
+//! A [`Recorder`] turns each snapshot into a [`Sample`] and, once a minute, a
+//! [`Minute`]. A [`Writer`] appends them as NDJSON to two sets of files:
+//!
+//! - `samples-2026-12-21T10.ndjson`: every sample of one UTC hour;
+//! - `minutes-2026-12-21.ndjson`: every minute of one UTC day.
+//!
+//! The first line of a file (and the first one after each restart) is a
+//! [`Header`]. A [`Reader`] skips lines it can't read, so a file cut short by
+//! a crash or a full disk costs one record.
+//!
+//! This is the only module of the crate that touches files. It takes the time
+//! from the records, never from the clock.
+
+mod names;
+mod read;
+mod record;
+mod store;
+
+pub use read::{History, Info, Reader, gaps};
+pub use record::{
+    Header, MIN_CPU_PCT, Mean, Memory, Minute, MinuteProcess, MinuteTier, Recorder, Records,
+    SCHEMA, Sample, SampleProcess, StoredEvent, TOP_PROCESSES, TierLoad, Watts,
+};
+pub use store::{LOCK_FILE, Limits, Writer, delete_history, is_locked, lock};
+
+/// Two records further apart than this have a gap between them: the Mac
+/// slept, or nothing was recording.
+pub const GAP_MS: u64 = 10_000;
+
+const MINUTE_MS: u64 = 60_000;
+const HOUR_MS: u64 = 60 * MINUTE_MS;
+const DAY_MS: u64 = 24 * HOUR_MS;

@@ -144,4 +144,40 @@ import Testing
         let view = AlertsSettings(rules: .constant(Fixture.alertRules))
         expectPicture(view, "settings-alerts", look, width: 620, height: 320)
     }
+
+    /// Settings › Recording in each of its states. The history starts on the
+    /// fixtures' day.
+    @Test(arguments: Look.allCases) func settingsRecording(_ look: Look) {
+        let status = AgentStatus(
+            state: .recording, installed: true, program: "/metron", programExists: true, version: "0.2.0",
+            history: "/history", historyBytes: 48_300_000,
+            firstRecordMs: 1_768_384_800_000, lastRecordMs: 1_768_471_200_000
+        )
+        expectPicture(recording(status), "settings-recording", look, width: 620, height: 360)
+    }
+
+    @Test func settingsRecordingOff() {
+        let off = AgentStatus(state: .off, installed: false, history: "/history")
+        expectPicture(recording(off), "settings-recording-off", .light, width: 620, height: 360)
+        expectPicture(recording(off, .temporary), "settings-recording-not-installed", .light, width: 620, height: 360)
+    }
+
+    @Test func settingsRecordingProblems() {
+        var status = AgentStatus(
+            state: .stopped, installed: true, program: "/metron", programExists: true,
+            history: "/history", historyBytes: 820_000, firstRecordMs: 1_768_384_800_000
+        )
+        expectPicture(recording(status), "settings-recording-stopped", .light, width: 620, height: 360)
+        status.state = .waiting
+        expectPicture(recording(status), "settings-recording-waiting", .light, width: 620, height: 360)
+        status.state = .recording
+        status.error = "can't write the history: No space left on device (os error 28)"
+        expectPicture(recording(status), "settings-recording-failing", .light, width: 620, height: 360)
+    }
+
+    private func recording(_ status: AgentStatus, _ location: AppLocation = .permanent) -> some View {
+        RecordingSettingsContent(
+            status: status, problem: status.problem(appVersion: "0.2.0"), location: location
+        )
+    }
 }

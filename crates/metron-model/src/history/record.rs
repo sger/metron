@@ -1,0 +1,555 @@
+//! The records themselves. Field names are short because there are 43,200
+//! samples a day; a value that wasn't available is left out.
+
+use std::collections::BTreeMap;
+
+use metron_sampler::{CpuPowerSource, QosClass, Snapshot, ThermalState};
+use serde::{Deserialize, Serialize};
+
+use super::MINUTE_MS;
+use crate::{AlertRule, Event, EventKind, InsightRow, Monitor};
+
+/// Version of the format. Within one version fields are only added.
+pub const SCHEMA: u32 = 1;
+/// A sample lists at most this many processes…
+pub const TOP_PROCESSES: usize = 10;
+/// …and only those using at least this much CPU.
+pub const MIN_CPU_PCT: f64 = 0.5;
+/// A minute lists the names that used at least this much CPU time, started,
+/// exited or spiked.
+const MIN_CPU_SECONDS: f64 = 0.01;
+
+const MIB: u64 = 1024 * 1024;
+
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+/// The first line of a file: what the numbers below it belong to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Header {
+    pub schema: u32,
+    /// The Metron version that wrote it.
+    pub metron: String,
+    pub chip: String,
+    /// Tier names, in the order of `tiers` in each record.
+    pub tiers: Vec<String>,
+}
+
+impl Header {
+    pub fn new(version: &str, chip: &str, tiers: Vec<String>) -> Self {
+        Self {
+            schema: SCHEMA,
+            metron: version.to_owned(),
+            chip: chip.to_owned(),
+            tiers,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TierLoad {
+    #[serde(rename = "load")]
+    pub load_pct: f64,
+    #[serde(rename = "mhz", default, skip_serializing_if = "Option::is_none")]
+    pub freq_mhz: Option<u32>,
+    #[serde(rename = "cap", default, skip_serializing_if = "Option::is_none")]
+    pub capacity_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Watts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<f64>,
+    /// The CPU figure is an estimate, not an energy counter.
+    #[serde(rename = "est", default, skip_serializing_if = "std::ops::Not::not")]
+    pub cpu_estimated: bool,
+    pub gpu: f64,
+    pub ane: f64,
+    pub ram: f64,
+    pub chip: f64,
+    #[serde(rename = "sys", default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Memory {
+    #[serde(rename = "used")]
+    pub used_mib: u64,
+    #[serde(rename = "swap")]
+    pub swap_mib: u64,
+    #[serde(rename = "press", default, skip_serializing_if = "Option::is_none")]
+    pub pressure_pct: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SampleProcess {
+    pub pid: i32,
+    #[serde(rename = "start", default, skip_serializing_if = "Option::is_none")]
+    pub start_time_ms: Option<u64>,
+    pub name: String,
+    #[serde(rename = "cpu")]
+    pub cpu_pct: f64,
+    /// The part of `cpu_pct` that ran on the fastest tier.
+    #[serde(rename = "top", default, skip_serializing_if = "Option::is_none")]
+    pub top_tier_cpu_pct: Option<f64>,
+    #[serde(rename = "mem", default, skip_serializing_if = "Option::is_none")]
+    pub memory_mib: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qos: Option<QosClass>,
+}
+
+/// An [`Event`] without its time when that is the sample's own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredEvent {
+    #[serde(rename = "t", default, skip_serializing_if = "Option::is_none")]
+    pub time_ms: Option<u64>,
+    pub kind: EventKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<i32>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
+impl StoredEvent {
+    fn new(event: Event, record_ms: u64) -> Self {
+        Self {
+            time_ms: (event.time_ms != record_ms).then_some(event.time_ms),
+            kind: event.kind,
+            pid: event.pid,
+            name: event.name,
+            detail: event.detail,
+        }
+    }
+
+    /// The event, given the time of the record it is stored in.
+    pub fn event(&self, record_ms: u64) -> Event {
+        Event {
+            time_ms: self.time_ms.unwrap_or(record_ms),
+            kind: self.kind,
+            pid: self.pid,
+            name: self.name.clone(),
+            detail: self.detail.clone(),
+        }
+    }
+}
+
+/// One tick of the recorder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sample {
+    /// Wall clock, Unix ms: the end of the interval the figures cover.
+    #[serde(rename = "t")]
+    pub time_ms: u64,
+    #[serde(rename = "dt")]
+    pub interval_ms: u64,
+    #[serde(rename = "cpu")]
+    pub cpu_pct: f64,
+    #[serde(rename = "user")]
+    pub cpu_user_pct: f64,
+    pub tiers: Vec<TierLoad>,
+    /// Load of each cluster, %.
+    pub clusters: Vec<f64>,
+    #[serde(rename = "w", default, skip_serializing_if = "Option::is_none")]
+    pub watts: Option<Watts>,
+    #[serde(rename = "gpu", default, skip_serializing_if = "Option::is_none")]
+    pub gpu_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_c: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_c: Option<f64>,
+    #[serde(rename = "rpm", default, skip_serializing_if = "Vec::is_empty")]
+    pub fans_rpm: Vec<u32>,
+    #[serde(rename = "mem", default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Memory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal: Option<ThermalState>,
+    /// The busiest processes, busiest first.
+    #[serde(rename = "procs", default, skip_serializing_if = "Vec::is_empty")]
+    pub processes: Vec<SampleProcess>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<StoredEvent>,
+}
+
+impl Sample {
+    pub fn new(s: &Snapshot, thermal: Option<ThermalState>, events: Vec<Event>) -> Self {
+        let mut busy: Vec<_> = s
+            .processes
+            .iter()
+            .filter_map(|p| Some((p.cpu_pct.filter(|&cpu| cpu >= MIN_CPU_PCT)?, p)))
+            .collect();
+        busy.sort_by(|(a, p), (b, q)| b.total_cmp(a).then(p.pid.cmp(&q.pid)));
+        Self {
+            time_ms: s.taken_at_ms,
+            interval_ms: s.interval_ms.round() as u64,
+            cpu_pct: round1(s.cpu_total_pct),
+            cpu_user_pct: round1(s.cpu_user_pct),
+            tiers: s
+                .tiers
+                .iter()
+                .map(|t| TierLoad {
+                    load_pct: round1(t.load_pct),
+                    freq_mhz: t.freq_mhz,
+                    capacity_pct: t.capacity_pct.map(round1),
+                })
+                .collect(),
+            clusters: s.clusters.iter().map(|c| round1(c.load_pct)).collect(),
+            watts: s.power.as_ref().map(|p| Watts {
+                cpu: p.cpu_w.map(round2),
+                cpu_estimated: p.cpu_source == CpuPowerSource::Estimated,
+                gpu: round2(p.gpu_w),
+                ane: round2(p.ane_w),
+                ram: round2(p.ram_w),
+                chip: round2(p.chip_w),
+                system: p.system_w.map(round2),
+            }),
+            gpu_pct: s.gpu.as_ref().map(|g| round1(g.active_pct)),
+            cpu_c: s.temps.as_ref().and_then(|t| t.cpu_c).map(round1),
+            gpu_c: s.temps.as_ref().and_then(|t| t.gpu_c).map(round1),
+            fans_rpm: s.fans.iter().map(|f| f.rpm).collect(),
+            memory: s.memory.as_ref().map(|m| Memory {
+                used_mib: m.ram_used / MIB,
+                swap_mib: m.swap_used / MIB,
+                pressure_pct: m.pressure_pct,
+            }),
+            thermal,
+            processes: busy
+                .into_iter()
+                .take(TOP_PROCESSES)
+                .map(|(cpu, p)| SampleProcess {
+                    pid: p.pid,
+                    start_time_ms: p.start_time_ms,
+                    name: p.name.clone(),
+                    cpu_pct: round1(cpu),
+                    top_tier_cpu_pct: p.top_tier_cpu_pct.map(round1),
+                    memory_mib: p.footprint_bytes.map(|b| b / MIB),
+                    qos: p.qos,
+                })
+                .collect(),
+            events: events
+                .into_iter()
+                .map(|e| StoredEvent::new(e, s.taken_at_ms))
+                .collect(),
+        }
+    }
+}
+
+/// Average over the minute, weighted by each sample's length, and the peak.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Mean {
+    pub avg: f64,
+    pub max: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MinuteTier {
+    #[serde(rename = "load")]
+    pub load_pct: Mean,
+    #[serde(rename = "cap", default, skip_serializing_if = "Option::is_none")]
+    pub capacity_pct: Option<Mean>,
+}
+
+/// Every process of one name together.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MinuteProcess {
+    pub name: String,
+    #[serde(rename = "s")]
+    pub cpu_seconds: f64,
+    #[serde(rename = "peak")]
+    pub peak_cpu_pct: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub starts: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub exits: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub spikes: u32,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// One wall-clock minute.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Minute {
+    /// Start of the minute, Unix ms.
+    #[serde(rename = "t")]
+    pub time_ms: u64,
+    /// How much of it was recorded, in ms.
+    #[serde(rename = "dt")]
+    pub covered_ms: u64,
+    /// Put together from samples, because the recorder stopped before it
+    /// wrote this minute: `processes` only knows each sample's busiest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rebuilt: bool,
+    #[serde(rename = "cpu")]
+    pub cpu_pct: Mean,
+    pub tiers: Vec<MinuteTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_w: Option<Mean>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chip_w: Option<Mean>,
+    #[serde(rename = "sys_w", default, skip_serializing_if = "Option::is_none")]
+    pub system_w: Option<Mean>,
+    #[serde(rename = "gpu", default, skip_serializing_if = "Option::is_none")]
+    pub gpu_pct: Option<Mean>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_c: Option<Mean>,
+    #[serde(rename = "mem", default, skip_serializing_if = "Option::is_none")]
+    pub memory_used_mib: Option<Mean>,
+    #[serde(rename = "press", default, skip_serializing_if = "Option::is_none")]
+    pub pressure_pct: Option<Mean>,
+    /// The worst state seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal: Option<ThermalState>,
+    /// By name.
+    #[serde(rename = "procs", default, skip_serializing_if = "Vec::is_empty")]
+    pub processes: Vec<MinuteProcess>,
+    /// Spikes, alerts and thermal changes; starts and exits are only counted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<StoredEvent>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct MeanBuilder {
+    sum: f64,
+    weight: f64,
+    max: Option<f64>,
+}
+
+impl MeanBuilder {
+    fn add(&mut self, value: Option<f64>, weight: f64) {
+        if let Some(v) = value {
+            self.sum += v * weight;
+            self.weight += weight;
+            self.max = Some(self.max.map_or(v, |m| m.max(v)));
+        }
+    }
+
+    fn finish(self) -> Option<Mean> {
+        Some(Mean {
+            avg: round2(self.sum / self.weight),
+            max: self.max?,
+        })
+    }
+}
+
+/// Adds up the samples of one minute.
+#[derive(Debug, Default)]
+pub(super) struct MinuteBuilder {
+    time_ms: u64,
+    covered_ms: u64,
+    cpu: MeanBuilder,
+    tiers: Vec<(MeanBuilder, MeanBuilder)>,
+    cpu_w: MeanBuilder,
+    chip_w: MeanBuilder,
+    system_w: MeanBuilder,
+    gpu: MeanBuilder,
+    cpu_c: MeanBuilder,
+    memory: MeanBuilder,
+    pressure: MeanBuilder,
+    thermal: Option<ThermalState>,
+    events: Vec<StoredEvent>,
+}
+
+/// The minute `time_ms` falls in.
+pub(super) fn minute_of(time_ms: u64) -> u64 {
+    time_ms - time_ms % MINUTE_MS
+}
+
+impl MinuteBuilder {
+    pub(super) fn new(time_ms: u64) -> Self {
+        Self {
+            time_ms: minute_of(time_ms),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn add(&mut self, s: &Sample) {
+        // A weight of 0 would lose the sample (and divide by zero).
+        let w = s.interval_ms.max(1) as f64;
+        self.covered_ms += s.interval_ms;
+        self.cpu.add(Some(s.cpu_pct), w);
+        if self.tiers.len() < s.tiers.len() {
+            self.tiers.resize_with(s.tiers.len(), Default::default);
+        }
+        for ((load, capacity), t) in self.tiers.iter_mut().zip(&s.tiers) {
+            load.add(Some(t.load_pct), w);
+            capacity.add(t.capacity_pct, w);
+        }
+        self.cpu_w.add(s.watts.and_then(|p| p.cpu), w);
+        self.chip_w.add(s.watts.map(|p| p.chip), w);
+        self.system_w.add(s.watts.and_then(|p| p.system), w);
+        self.gpu.add(s.gpu_pct, w);
+        self.cpu_c.add(s.cpu_c, w);
+        self.memory.add(s.memory.map(|m| m.used_mib as f64), w);
+        let pressure = s.memory.and_then(|m| m.pressure_pct);
+        self.pressure.add(pressure.map(f64::from), w);
+        self.thermal = self.thermal.max(s.thermal);
+        self.events.extend(
+            s.events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e.kind,
+                        EventKind::Spike | EventKind::Alert | EventKind::Thermal
+                    )
+                })
+                .map(|e| StoredEvent::new(e.event(s.time_ms), self.time_ms)),
+        );
+    }
+
+    pub(super) fn finish(self, processes: Vec<MinuteProcess>) -> Minute {
+        let none = Mean { avg: 0.0, max: 0.0 };
+        Minute {
+            time_ms: self.time_ms,
+            covered_ms: self.covered_ms,
+            rebuilt: false,
+            cpu_pct: self.cpu.finish().unwrap_or(none),
+            tiers: self
+                .tiers
+                .into_iter()
+                .map(|(load, capacity)| MinuteTier {
+                    load_pct: load.finish().unwrap_or(none),
+                    capacity_pct: capacity.finish(),
+                })
+                .collect(),
+            cpu_w: self.cpu_w.finish(),
+            chip_w: self.chip_w.finish(),
+            system_w: self.system_w.finish(),
+            gpu_pct: self.gpu.finish(),
+            cpu_c: self.cpu_c.finish(),
+            memory_used_mib: self.memory.finish(),
+            pressure_pct: self.pressure.finish(),
+            thermal: self.thermal,
+            processes,
+            events: self.events,
+        }
+    }
+}
+
+/// A minute from its samples alone.
+pub(super) fn rebuild(samples: &[Sample]) -> Option<Minute> {
+    let mut builder = MinuteBuilder::new(samples.first()?.time_ms);
+    let mut names: BTreeMap<&str, MinuteProcess> = BTreeMap::new();
+    for s in samples {
+        builder.add(s);
+        let mut tick: BTreeMap<&str, f64> = BTreeMap::new();
+        for p in &s.processes {
+            *tick.entry(&p.name).or_default() += p.cpu_pct;
+        }
+        for (name, cpu) in tick {
+            let row = names.entry(name).or_default();
+            row.cpu_seconds += cpu / 100.0 * (s.interval_ms as f64 / 1000.0);
+            row.peak_cpu_pct = row.peak_cpu_pct.max(cpu);
+        }
+        // A flood summary has no pid and no process name.
+        for e in s.events.iter().filter(|e| e.pid.is_some()) {
+            let row = names.entry(&e.name).or_default();
+            match e.kind {
+                EventKind::Started => row.starts += 1,
+                EventKind::Exited => row.exits += 1,
+                EventKind::Spike => row.spikes += 1,
+                _ => {}
+            }
+        }
+    }
+    let processes = names
+        .into_iter()
+        .map(|(name, row)| MinuteProcess {
+            name: name.to_owned(),
+            cpu_seconds: round2(row.cpu_seconds),
+            peak_cpu_pct: round1(row.peak_cpu_pct),
+            ..row
+        })
+        .filter(worth_keeping)
+        .collect();
+    Some(Minute {
+        rebuilt: true,
+        ..builder.finish(processes)
+    })
+}
+
+fn worth_keeping(p: &MinuteProcess) -> bool {
+    p.cpu_seconds >= MIN_CPU_SECONDS || p.starts + p.exits + p.spikes > 0
+}
+
+impl From<InsightRow> for MinuteProcess {
+    fn from(row: InsightRow) -> Self {
+        Self {
+            name: row.name,
+            cpu_seconds: round2(row.cpu_seconds),
+            peak_cpu_pct: round1(row.peak_cpu_pct),
+            starts: row.starts,
+            exits: row.exits,
+            spikes: row.spikes,
+        }
+    }
+}
+
+/// What one tick adds to the history.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Records {
+    pub sample: Sample,
+    /// The minute before, when this tick is the first of a new one.
+    pub minute: Option<Minute>,
+}
+
+/// Turns snapshots into records: runs the [`Monitor`], adds thermal events
+/// and adds up minutes.
+#[derive(Debug, Default)]
+pub struct Recorder {
+    monitor: Monitor,
+    minute: Option<MinuteBuilder>,
+    thermal: Option<ThermalState>,
+}
+
+impl Recorder {
+    pub fn set_rules(&mut self, rules: Vec<AlertRule>) {
+        self.monitor.set_rules(rules);
+    }
+
+    pub fn ingest(&mut self, s: &Snapshot, thermal: Option<ThermalState>) -> Records {
+        // Close the last minute before this tick's CPU time is added.
+        let time = s.taken_at_ms;
+        let done = self.minute.take_if(|m| m.time_ms != minute_of(time));
+        let minute = done.map(|m| {
+            let rows = self.monitor.take_insights().into_iter();
+            m.finish(
+                rows.map(MinuteProcess::from)
+                    .filter(worth_keeping)
+                    .collect(),
+            )
+        });
+
+        let tick = self.monitor.ingest(s);
+        let mut events = tick.events;
+        events.extend(tick.alerts.into_iter().map(|a| a.event));
+        if let (Some(was), Some(now)) = (self.thermal, thermal)
+            && was != now
+        {
+            events.push(Event {
+                time_ms: time,
+                kind: EventKind::Thermal,
+                pid: None,
+                name: format!("Thermal state {}", now.name()),
+                detail: format!("was {}", was.name()),
+            });
+        }
+        self.thermal = thermal.or(self.thermal);
+
+        let sample = Sample::new(s, thermal, events);
+        self.minute
+            .get_or_insert_with(|| MinuteBuilder::new(time))
+            .add(&sample);
+        Records { sample, minute }
+    }
+}

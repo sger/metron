@@ -2,7 +2,8 @@
 //! spiked, CPU alerts that fired, and totals per process name.
 //!
 //! Everything here is plain computation on finished
-//! [`Snapshot`](metron_sampler::Snapshot)s, with no clock and no I/O.
+//! [`Snapshot`](metron_sampler::Snapshot)s, with no clock. Only [`history`]
+//! touches files.
 //! [`Monitor`] runs all of it in the right order; the app and the background
 //! recorder both use it, so they agree on what counts as an event.
 
@@ -10,6 +11,7 @@
 
 pub mod alert;
 pub mod event;
+pub mod history;
 pub mod insights;
 
 use metron_sampler::{ProcessRow, Snapshot};
@@ -60,6 +62,11 @@ impl Monitor {
 
     pub fn insights(&self) -> &Insights {
         &self.insights
+    }
+
+    /// Hand over the totals so far; see [`Insights::take`].
+    pub fn take_insights(&mut self) -> Vec<InsightRow> {
+        self.insights.take()
     }
 
     /// Start the totals again from the next tick.

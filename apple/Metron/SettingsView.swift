@@ -3,11 +3,14 @@ import SwiftUI
 
 struct SettingsView: View {
     @Bindable var model: MetronModel
+    let recorder: BackgroundRecorder
 
     var body: some View {
         TabView {
             AlertsSettings(rules: $model.alertRules)
                 .tabItem { Label("Alerts", systemImage: "bell") }
+            RecordingSettings(recorder: recorder)
+                .tabItem { Label("Recording", systemImage: "record.circle") }
         }
         .frame(width: 620, height: 360)
     }

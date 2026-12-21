@@ -96,6 +96,7 @@ final class MetronModel {
         didSet {
             guard alertRules != oldValue else { return }
             AlertDefaults.save(alertRules)
+            if sampler != nil { AlertDefaults.share(alertRules) }
             if alertRules.contains(where: { $0.enabled && $0.notify }) { Notifier.shared.requestPermission() }
         }
     }
@@ -148,6 +149,7 @@ final class MetronModel {
             return
         }
         self.sampler = sampler
+        AlertDefaults.share(alertRules)
         apply(topology: await sampler.topology())
         let frontmost = Task { await watchFrontmostApp() }
         defer { frontmost.cancel() }
@@ -244,6 +246,14 @@ final class MetronModel {
         if let insights = tick.insights { show(insights) }
         log(events)
         updateInspected()
+    }
+
+    /// The background recorder is installed but needs the user's help.
+    func reportStoppedRecorder() {
+        log([MetronEvent(
+            time: .now, kind: .recording, name: "Background recording needs attention",
+            detail: "see Settings › Recording"
+        )])
     }
 
     private func log(_ events: [MetronEvent]) {
@@ -413,6 +423,26 @@ private enum AlertDefaults {
     static func save(_ rules: [AlertRule]) {
         if let data = try? JSONEncoder().encode(rules) {
             UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    /// Copies the rules to where the background recorder looks for them. It
+    /// reads the file again whenever it changes.
+    static func share(_ rules: [AlertRule]) {
+        let file = URL.applicationSupportDirectory.appending(path: "Metron/alert-rules.json")
+        let files = FileManager.default
+        guard !rules.isEmpty || files.fileExists(atPath: file.path) else { return }
+        do {
+            let data = try JSONEncoder().encode(rules)
+            // Unchanged: leave the file, and its date, alone.
+            if (try? Data(contentsOf: file)) == data { return }
+            try files.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try data.write(to: file, options: .atomic)
+        } catch {
+            Perf.log.error("can't share the alert rules: \(error)")
         }
     }
 }

@@ -29,7 +29,7 @@ pub mod topology;
 pub use error::{Error, Result};
 pub use history::CpuHistory;
 pub use power::PowerSource;
-pub use raw::{CpuPowerSource, FanInfo, QosTimes};
+pub use raw::{CpuPowerSource, FanInfo, QosTimes, ThermalState};
 pub use sampler::{Sampler, start_power_source};
 pub use snapshot::{
     ClusterSample, CoreSample, FailedField, FieldSource, GpuInfo, MemoryInfo, PowerInfo,
@@ -46,6 +46,12 @@ pub fn read_topology_input() -> Result<raw::RawTopologyInput> {
 /// The uid Metron runs as; processes of other uids are usually `restricted`.
 pub fn current_uid() -> u32 {
     sys::current_uid()
+}
+
+/// How hard macOS is throttling for heat right now; the same four states as
+/// `ProcessInfo.thermalState`, for programs without Foundation.
+pub fn thermal_state() -> Option<ThermalState> {
+    sys::thermal_state()
 }
 
 /// Take one raw sample of per-core ticks and the process table.

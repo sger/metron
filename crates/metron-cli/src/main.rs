@@ -1,5 +1,7 @@
 //! `metron`: a read-only `top` for Apple Silicon.
 
+mod agent;
+mod launchd;
 mod probe;
 mod record;
 mod render;
@@ -31,6 +33,12 @@ enum Command {
     ///
     /// Example: metron record build.csv --procs build-procs.csv -- cargo build --release
     Record(record::RecordArgs),
+    /// Record in the background, even while the Metron app is closed.
+    ///
+    /// Off until you run `metron agent install`. The history stays on this
+    /// Mac, in ~/Library/Application Support/Metron/history.
+    #[command(subcommand)]
+    Agent(agent::AgentCommand),
     /// Report which per-process reads fail (EPERM etc.) and for whom.
     #[command(hide = true)]
     ProbePerms {
@@ -75,6 +83,7 @@ fn main() -> Result<()> {
             let code = record::run(&args)?;
             std::process::exit(code)
         }
+        Command::Agent(command) => agent::run(&command),
         Command::ProbePerms { interval_ms } => probe::run(Duration::from_millis(interval_ms)),
         Command::RecordFixture { pids, interval_ms } => {
             record_fixture(&pids, Duration::from_millis(interval_ms))

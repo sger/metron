@@ -59,11 +59,20 @@ xcodebuild -project apple/Metron.xcodeproj -scheme Metron -configuration Release
 ditto "$ROOT/build/DerivedData/Build/Products/Release/Metron.app" "$APP"
 
 echo "==> codesign (ad hoc, hardened runtime)"
+# From the inside out: the app's signature covers the bundled command's.
+CLI="$APP/Contents/Helpers/metron"
+codesign --force --options runtime --identifier com.spirosgerokostas.metron.cli --sign - "$CLI"
 codesign --force --options runtime --sign - "$APP"
-codesign --verify --strict --verbose=1 "$APP"
-SIGNATURE="$(codesign --display --verbose=2 "$APP" 2>&1)"
-if [[ "$SIGNATURE" != *"flags="*"runtime"* ]]; then
-    echo "error: the app isn't signed with the hardened runtime" >&2
+codesign --verify --deep --strict --verbose=1 "$APP"
+for signed in "$APP" "$CLI"; do
+    SIGNATURE="$(codesign --display --verbose=2 "$signed" 2>&1)"
+    if [[ "$SIGNATURE" != *"flags="*"runtime"* ]]; then
+        echo "error: $signed isn't signed with the hardened runtime" >&2
+        exit 1
+    fi
+done
+if [[ "$("$CLI" --version)" != "metron $VERSION" ]]; then
+    echo "error: the bundled command is $("$CLI" --version), not $VERSION" >&2
     exit 1
 fi
 

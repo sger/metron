@@ -43,6 +43,14 @@ targets:
           "$SRCROOT/../scripts/build-xcframework.sh"
         basedOnDependencyAnalysis: false
         showEnvVars: false
+    # The background recorder (`metron agent`), signed inside the bundle
+    # before Xcode signs the app around it.
+    postBuildScripts:
+      - name: Build and embed the metron command
+        script: |
+          "$SRCROOT/../scripts/build-cli.sh" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH"
+        basedOnDependencyAnalysis: false
+        showEnvVars: false
     settings:
       base:
         PRODUCT_NAME: Metron

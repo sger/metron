@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- Background recording, off by default: `metron agent install`, or Settings › Recording in the app. It keeps the last 7 days (up to 500 MB) of load, power, temperatures, the busiest processes, spikes and alerts on your Mac, and a summary per minute. The app now contains the `metron` command.
+- Capacity: the share of each tier's and cluster's top speed in use, not just how busy it is.
+- For your own processes: how much of their CPU ran on the fastest tier, and their QoS class.
+- CPU power says whether it is measured or estimated. Fan speed.
+- New processes are highlighted green and exited ones red for a moment (View menu), and a column draws each process's last 60 seconds of CPU.
+- The status bar shows Metron's own CPU and memory use.
+
+### Changed
+
+- Reading a snapshot in the app is about nine times faster.
+- Alerts list processes with equal CPU by name, and an alert's hold time restarts when the clock is set back.
+
+### Fixed
+
+- PIDs no longer have a thousands separator in the inspector.
+- No "0 more processes exited" line in the event log.
+
 ## 0.1.0 — 2026-12-20
 
 The first release: a read-only process and core inspector for Apple Silicon Macs. No root needed.
