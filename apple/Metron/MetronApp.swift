@@ -18,6 +18,7 @@ struct MetronApp: App {
                 .frame(minWidth: 900, minHeight: 640)
                 .samples(model, for: .main)
                 .opensTimeline(timeline)
+                .modifier(WelcomeSheet(recorder: recorder))
                 .task {
                     await recorder.refresh()
                     if recorder.problem != nil { model.reportStoppedRecorder() }
@@ -42,6 +43,12 @@ struct MetronApp: App {
             }
             CommandGroup(after: .textEditing) { FindButton() }
             CommandMenu("Process") { QuitButtons(model: model) }
+            CommandGroup(replacing: .help) {
+                Button("Metron Help") {
+                    NSWorkspace.shared.open(URL(string: "https://github.com/sger/metron#readme")!)
+                }
+                Button("What Metron Can Read Here") { openWindow(id: "sources") }
+            }
         }
 
         Window("Insights", id: "insights") {
@@ -55,13 +62,22 @@ struct MetronApp: App {
         .keyboardShortcut("i", modifiers: [.command, .shift])
 
         Window("Timeline", id: "timeline") {
-            TimelineScreen(model: timeline)
+            TimelineScreen(model: timeline, recorder: recorder)
                 .frame(minWidth: 760, minHeight: 480)
                 .onAppear { AppDelegate.showInDock() }
         }
         .defaultSize(width: 1040, height: 680)
         // Window › Timeline.
         .keyboardShortcut("t", modifiers: [.command, .shift])
+
+        Window("What Metron Can Read Here", id: "sources") {
+            SourcesView(model: model)
+                .frame(minWidth: 520, minHeight: 360)
+                .samples(model, for: .sources)
+        }
+        .defaultSize(width: 620, height: 600)
+        // In the Help menu instead of the Window menu.
+        .commandsRemoved()
 
         Settings {
             SettingsView(model: model, recorder: recorder)
@@ -79,6 +95,10 @@ struct MetronApp: App {
             // Dragged out of the menu bar while no window was open: nothing
             // would be left to click.
             if !isOn, NSApp.activationPolicy() == .accessory, !AppDelegate.hasWindows { NSApp.terminate(nil) }
+        }
+        .onChange(of: delegate.opensMainWindow, initial: true) { _, opens in
+            // Only brings it to the front when it is open already.
+            if opens { openWindow(id: "main") }
         }
         .onChange(of: notifier.clicked, initial: true) { _, alert in
             guard let alert else { return }

@@ -4,9 +4,9 @@
 
 It needs no root, and it only reads. The one exception is Quit in the app, which you choose and confirm.
 
-![The Timeline window: an hour of load per core tier, with a spike selected and the processes that caused it](apple/MetronSnapshotTests/__Snapshots__/ScreenTests/timeline-moment.light.png)
+![The Timeline window: an hour of load per core tier, with three processes drawn as lines under it and the totals per process name](apple/MetronSnapshotTests/__Snapshots__/ScreenTests/timeline-lines.light.png)
 
-*The Timeline, with made-up processes. Click a moment to see what ran then.*
+*The Timeline, with made-up processes. Click a moment to see what ran then, or a name to draw it.*
 
 ![The main window: a live graph, a tile per core cluster, and the process tree](apple/MetronSnapshotTests/__Snapshots__/ScreenTests/window.light.png)
 
@@ -20,13 +20,7 @@ Requires an Apple Silicon Mac with macOS 15 or later.
 
 ### The app
 
-With [Homebrew](https://brew.sh):
-
-```sh
-brew install --cask sger/metron/metron
-```
-
-Or download `Metron-<version>.dmg` from [Releases](https://github.com/sger/metron/releases) and drag Metron to Applications.
+Download `Metron-<version>.dmg` from [Releases](https://github.com/sger/metron/releases) and drag Metron to Applications.
 
 **macOS will refuse to open it the first time.** Metron is open source and made for developers, so the app isn't notarized by Apple. Approve it once:
 
@@ -38,19 +32,17 @@ Or do the same in Terminal: `xattr -dr com.apple.quarantine /Applications/Metron
 
 To check a download, compare `shasum -a 256 Metron-<version>.dmg` with the `.sha256` file next to it on the release page. Updates are published there too; **Metron › Check for Updates…** opens that page. macOS may ask you to approve an update again.
 
+At first launch Metron offers to record in the background and to stay in the menu bar. Both are off until you turn them on, and Settings has both.
+
 ### The command line tool
 
-```sh
-brew install sger/metron/metron-cli
-```
-
-Or with Rust 1.88 or later:
+With Rust 1.88 or later:
 
 ```sh
 cargo install --git https://github.com/sger/metron metron-cli
 ```
 
-Both build it from source and install `metron`. The crates aren't published on crates.io.
+This builds it from source and installs `metron`. The crates aren't published on crates.io.
 
 ## What Metron never does
 
@@ -83,7 +75,7 @@ The macOS app adds:
   - **Zoom** around the pointer with ⌘-scroll or a pinch.
   - **From an alert to its cause:** a click on a notification, a spike or an alert opens that moment with its processes drawn.
   - **What a gap means:** up to 3 hours, lines come from records that list the ten busiest processes. When a process wasn't among them and may have used more than 1% of a core, its line has a gap, not a 0. Longer views use the summary of every minute, which lists every process that used at least 0.01 s of CPU time.
-- **Menu bar** (Settings › General, off by default): the CPU load at a glance, orange after a spike and red after an alert. Its panel has load and frequency per tier and the five busiest apps. With only the menu-bar item, Metron samples every 2 seconds and uses about 1% of one core, against about 5% with its window open.
+- **Menu bar** (Settings › General, off by default): the CPU load at a glance, orange after a spike and red after an alert. Its panel has load and frequency per tier and the five busiest apps. With only the menu-bar item, Metron samples every 2 seconds and uses about 1.5% of one core, against 5–7% with its window open.
 - **Alerts** (Settings): "processes named `cargo*` above 300 % for 10 s" logs an event, marks the graph and can post a notification. Alerts only watch.
 - **Pinning:** pin a process name (right-click a row) to keep it at the top of the grid and draw it on the graph.
 - **Recording:** the Record button writes the same CSV files as `metron record --procs` to `~/Documents/Metron`.
@@ -220,6 +212,10 @@ macOS refuses most per-process reads for processes owned by root or other users.
 
 [Why Metron's CPU % differs from Activity Monitor's](docs/cpu-percent.md) explains this and other differences.
 
+### What works on your Mac
+
+**Help › What Metron Can Read Here** lists every source, whether it works on your Mac, and why not. Its Copy button gives you a text for a [bug report](https://github.com/sger/metron/issues), without process or user names. That helps most on chips Metron hasn't been tried on: it is developed on an M5 Pro.
+
 ## How it works
 
 Rust does the sampling. The SwiftUI app only displays it: once a second it pulls a finished `Snapshot` through [UniFFI](https://github.com/mozilla/uniffi-rs).
@@ -234,12 +230,12 @@ Rust does the sampling. The SwiftUI app only displays it: once a second it pulls
 
 ## What it costs
 
-Measured on a Mac mini M5 Pro with about 700 processes. Percentages are of one core.
+Measured on a Mac mini M5 Pro with 550 to 700 processes. Percentages are of one core.
 
 | | CPU | Memory | Power |
 | --- | --- | --- | --- |
-| App, window open | 10–15% | 200–340 MB | about 0.3–0.5 W |
-| App, only the menu-bar item | about 1% | 190 MB | |
+| App, window open | 5–7% | about 230 MB | 35 mW |
+| App, only the menu-bar item | 1.2–1.6% | 170–190 MB | |
 | `metron top` | about 1% | 13 MB | 24 mW |
 | `metron agent`, recording | 1.4% of a Performance core | 18 MB | 2.4 mW |
 | `metron serve` | 12 ms per scrape, nothing in between | 19 MB | |
@@ -286,13 +282,14 @@ The tests use [swift-snapshot-testing](https://github.com/pointfreeco/swift-snap
 3. Check by hand what the tests can't, in the app from the DMG:
    - Timeline: click a moment, step with ← and →, drag across a stretch and zoom into it. Click two names in the table, switch to Network, then zoom with ⌘-scroll and with a pinch.
    - Alerts: with the recorder on, set one that fires soon (`*` above 50% for 5 s, with a notification). Click the notification: the Timeline opens at that moment. Do it again with every window closed and only the menu-bar item left.
-   - Menu bar: turn the item on in Settings › General and close every window. The Dock icon goes, the item stays. Click it and choose Open Metron: the window and the Dock icon come back.
+   - Menu bar: turn the item on in Settings › General and close every window. The Dock icon goes, the item stays. Click it and choose Open Metron: the window and the Dock icon come back. Close it again, wait two minutes, quit from the panel and start Metron: the window opens.
    - Turn the item off and close the window: Metron quits.
    - List: switch to Apps, open one, close a row in the tree and press Space to hold the order. Quit a harmless process (`sleep 600`) with a right-click.
    - Tiles: click each one, and a process in its details. Hover the graph; with the recorder on, click it: the Timeline opens at that moment.
+   - First launch: `defaults delete com.spirosgerokostas.metron welcomed`, then open Metron. Not Now changes nothing and the sheet stays away. The empty Timeline has the switch for the recorder too. In System Settings › General › Login Items, see what name the recorder has.
+   - Help › What Metron Can Read Here: nothing says "Not available", and Copy works.
    - Metron › About Metron: the version, and what Metron never does.
 4. Publish: tag `v<version>` and attach the DMG and checksum to a GitHub release, with `release-notes.md` as its notes. The crates aren't published to crates.io.
-5. Homebrew: `scripts/homebrew.sh` fills in the formula and the cask from `packaging/homebrew` for that tag and that DMG. Copy `dist/homebrew/Formula` and `dist/homebrew/Casks` into [sger/homebrew-metron](https://github.com/sger/homebrew-metron) and push.
 
 `swift scripts/make-icon.swift` redraws the app icon into `apple/Metron/Assets.xcassets`.
 

@@ -75,6 +75,12 @@ final class MetronModel {
         )
     }
 
+    /// The same for every window: the one on sources tries both.
+    private var wantedExtras: Extras {
+        if liveWindows.contains(.sources) { return Extras(processGpu: true, processNetwork: true) }
+        return liveWindows.contains(.main) ? extras : .none
+    }
+
     /// The tile whose details are open.
     var openTile: Tile?
     /// Tiles the user hid (View › Tiles), saved across launches.
@@ -163,7 +169,7 @@ final class MetronModel {
     // MARK: Who is looking
 
     /// Windows that show live figures.
-    enum LiveWindow { case main, insights }
+    enum LiveWindow { case main, insights, sources }
     @ObservationIgnored private var liveWindows: Set<LiveWindow> = []
     @ObservationIgnored private var sampling: Task<Void, Never>?
 
@@ -276,7 +282,7 @@ final class MetronModel {
                 let request = SamplerActor.Request(
                     inspecting: isLive ? selectedPid.flatMap { $0 > 0 ? $0 : nil } : nil, alertRules: alertRules,
                     resetInsights: insightsResetPending, insights: insightsOpen,
-                    extras: liveWindows.contains(.main) ? extras : .none
+                    extras: wantedExtras
                 )
                 insightsResetPending = false
                 let tick = try await sampler.tick(request)

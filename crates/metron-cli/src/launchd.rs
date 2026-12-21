@@ -16,6 +16,8 @@ pub const LABEL: &str = "com.spirosgerokostas.metron.agent";
 /// - No `KeepAlive`: after an update macOS may ask before it runs the new
 ///   copy, and every restart would ask again.
 /// - `Background` makes macOS treat Metron's own recorder as low priority.
+/// - The bundle identifier lets System Settings › Login Items name the app
+///   instead of the program, as far as it does that for unsigned ones.
 pub fn plist(program: &str, log: &str) -> String {
     let (program, log) = (escape(program), escape(log));
     format!(
@@ -35,6 +37,8 @@ pub fn plist(program: &str, log: &str) -> String {
 	<true/>
 	<key>ProcessType</key>
 	<string>Background</string>
+	<key>AssociatedBundleIdentifiers</key>
+	<string>com.spirosgerokostas.metron</string>
 	<key>StandardErrorPath</key>
 	<string>{log}</string>
 </dict>

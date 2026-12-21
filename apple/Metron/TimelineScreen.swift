@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 /// moment or the totals of a stretch.
 struct TimelineScreen: View {
     let model: TimelineModel
+    /// For the switch in an empty Timeline.
+    var recorder: BackgroundRecorder?
     /// Where the pointer is at first, for the pictures.
     var pointer: CGFloat?
     @FocusState private var graphFocused: Bool
@@ -20,7 +22,7 @@ struct TimelineScreen: View {
             Divider()
             if let error = model.error { TimelineError(text: error) { model.dismissError() } }
             if model.isEmpty {
-                NothingRecorded().frame(maxWidth: .infinity, maxHeight: .infinity)
+                NothingRecorded(recorder: recorder).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VSplitView {
                     graphs
@@ -163,6 +165,30 @@ private struct TimelineError: View {
 }
 
 private struct NothingRecorded: View {
+    let recorder: BackgroundRecorder?
+
+    var body: some View {
+        RecordingOffer(
+            status: recorder?.status, location: recorder?.location ?? .permanent,
+            isBusy: recorder?.isBusy ?? false, failure: recorder?.failure
+        ) { Task { await recorder?.turnOn() } }
+        .task {
+            while !Task.isCancelled {
+                await recorder?.refresh()
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+}
+
+/// An empty Timeline: turns the recorder on right here. When that isn't
+/// enough, Settings says why.
+struct RecordingOffer: View {
+    let status: AgentStatus?
+    var location = AppLocation.permanent
+    var isBusy = false
+    var failure: String?
+    let turnOn: () -> Void
     @Environment(\.openSettings) private var openSettings
     @AppStorage(SettingsTab.key) private var tab = SettingsTab.general
 
@@ -170,8 +196,19 @@ private struct NothingRecorded: View {
         ContentUnavailableView {
             Label("Nothing recorded yet", systemImage: "clock.arrow.circlepath")
         } description: {
-            Text("Turn on background recording and Metron keeps the last 7 days, also while it is closed.")
+            if let failure {
+                Text(failure)
+            } else if status?.state == .recording {
+                Text("Recording is on. The first records appear here in a few seconds.")
+            } else {
+                Text("Turn on background recording and Metron keeps the last 7 days, up to 500 MB, also while it is closed. Everything stays on this Mac.")
+            }
         } actions: {
+            if isBusy {
+                ProgressView().controlSize(.small)
+            } else if status?.installed == false, status?.state != .recording, location == .permanent {
+                Button("Turn On Background Recording", action: turnOn).buttonStyle(.borderedProminent)
+            }
             Button("Recording Settings…") {
                 tab = .recording
                 openSettings()

@@ -465,6 +465,46 @@ import Testing
         expectPicture(TimelineScreen(model: model), "timeline-empty", .light, width: 1040, height: 480)
     }
 
+    /// The switch in it, and once it is on.
+    @Test func recordingOffer() {
+        let off = AgentStatus(state: .off, installed: false, history: "/history")
+        let on = AgentStatus(state: .recording, installed: true, programExists: true, history: "/history")
+        let offers = VStack {
+            RecordingOffer(status: off) {}
+            RecordingOffer(status: on) {}
+            RecordingOffer(status: off, failure: "launchctl couldn't load the login item") {}
+        }
+        expectPicture(offers, "recording-offer", .light, width: 640, height: 720)
+    }
+
+    // MARK: First launch, Help
+
+    @Test(arguments: Look.allCases) func welcome(_ look: Look) {
+        expectPicture(WelcomeView(location: .permanent), "welcome", look, width: 520, height: 470)
+    }
+
+    @Test func welcomeProblems() {
+        // On the disk image, and when turning the recorder on failed.
+        expectPicture(WelcomeView(location: .temporary), "welcome-disk-image", .light, width: 520, height: 510)
+        let failed = WelcomeView(
+            location: .permanent, failure: "launchctl couldn't load the login item", records: true
+        )
+        expectPicture(failed, "welcome-failed", .light, width: 520, height: 510)
+    }
+
+    @Test(arguments: Look.allCases) func sources(_ look: Look) {
+        let report = SourceReport(Fixture.snapshot(), topology: Fixture.topology)
+        expectPicture(SourcesList(report: report) { "" }, "sources", look, width: 620, height: 620)
+    }
+
+    @Test func sourcesUnavailable() {
+        var snapshot = Fixture.snapshot(power: .unavailable, battery: Fixture.battery)
+        snapshot.processGpu = UsageReading(status: .unavailable(reason: "no GPU driver answers"), intervalMs: nil)
+        snapshot.processNetwork = nil
+        let report = SourceReport(snapshot, topology: Fixture.topology)
+        expectPicture(SourcesList(report: report) { "" }, "sources-unavailable", .light, width: 620, height: 720)
+    }
+
     /// The tab's content: Settings shows its tabs in the window's toolbar.
     @Test(arguments: Look.allCases) func settingsAlerts(_ look: Look) {
         let view = AlertsSettings(rules: .constant(Fixture.alertRules))

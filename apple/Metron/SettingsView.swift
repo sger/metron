@@ -51,7 +51,7 @@ struct AlertsSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Alert when processes with a matching name use at least this much CPU, summed, for the hold time. `*` matches anything, so `cargo*` covers cargo-clippy too. CPU is % of one core: 200% is two busy cores.")
+            Text("Alert when processes with a matching name use at least this much CPU, summed, for the hold time. `*` matches anything, so `cargo*` covers cargo-clippy too. CPU is % of one core: 200% is two busy cores. Alerts only watch: they never act on a process.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

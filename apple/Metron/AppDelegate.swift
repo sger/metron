@@ -1,12 +1,25 @@
 import AppKit
+import Observation
 
 /// What SwiftUI's scenes don't decide: when closing the last window quits,
 /// and when Metron has a Dock icon.
-@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+@MainActor @Observable final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// macOS restores a closed window as closed. That is right at login, but
+    /// whoever starts Metron themselves expects to see it.
+    private(set) var opensMainWindow = false
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        opensMainWindow = !Self.startedAtLogin
         NotificationCenter.default.addObserver(
             self, selector: #selector(windowCloses), name: NSWindow.willCloseNotification, object: nil
         )
+    }
+
+    private static var startedAtLogin: Bool {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        return event?.eventID == AEEventID(kAEOpenApplication)
+            && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
+                == OSType(keyAELaunchedAsLogInItem)
     }
 
     /// With the menu-bar item on, Metron stays there.

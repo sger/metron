@@ -28,8 +28,9 @@ What happened while you weren't looking: Metron can now record in the background
 - The status bar names the busiest process, and the menu-bar panel lists the five busiest apps and each tier's frequency.
 - The inspector shows GPU, network, Neural Engine memory, the app a process belongs to and, when you ask, its command line.
 - VoiceOver reads the figures of the tiles and the graph, not only their names.
-- Quit and Force Quit for your own processes, always with a confirmation. It is the only thing Metron changes, and only the app can do it.
-- Homebrew: `brew install --cask sger/metron/metron` for the app and `brew install sger/metron/metron-cli` for the command line tool.
+- Quit and Force Quit for your own processes, always with a confirmation. Force Quit on an app also ends its helpers. It is the only thing Metron changes, and only the app can do it.
+- The first launch offers background recording and the menu-bar item. Both stay off unless you turn them on. An empty Timeline has the switch for recording too.
+- Help › What Metron Can Read Here: every source, whether it works on this Mac and why not, with a Copy button for bug reports.
 - [Why Metron's CPU % differs from Activity Monitor's](docs/cpu-percent.md).
 
 ### Changed

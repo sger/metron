@@ -1,6 +1,6 @@
 # Roadmap
 
-Metron is a free, open-source, read-only inspector for processes and CPU cores. It shows both what each process did over time and how the load spreads over the CPU's core tiers, with their frequency, residency and power. Most tools show only one of these: hardware monitors list just the top few processes, and process explorers ignore core types.
+Metron is a free, open-source, read-only inspector for processes and CPU cores. It shows both what each process did over time and how the load spreads over the CPU's core tiers, with their frequency, residency and power. Several Mac apps now show core tiers, and several list every process. In December 2026 we found none that also keeps a history of each process next to the core tiers. That history is what Metron is about.
 
 This roadmap takes Metron from a Mac app to macOS and Windows. Mac and Windows milestones alternate.
 
@@ -37,9 +37,11 @@ This roadmap takes Metron from a Mac app to macOS and Windows. Mac and Windows m
   - a CPU sparkline column;
   - a tier summary in the status bar.
 - **Faster ticks.** A cheaper Rust-to-Swift conversion of each snapshot.
-- **Easier install:**
-  - a Homebrew tap, with a formula that builds the CLI from source and a cask for the app;
-  - a step-by-step "Open Anyway" guide.
+- **Easier install:** a step-by-step "Open Anyway" guide.
+- **Also in 0.2.0:**
+  - network, disk, drive health and battery, plus GPU and network use per process;
+  - processes grouped by app, a search by figures, and Quit with a confirmation;
+  - a window that says what Metron can read on your Mac.
 
 ## W1: Cross-platform sampler and CLI (Windows)
 
@@ -48,6 +50,8 @@ This roadmap takes Metron from a Mac app to macOS and Windows. Mac and Windows m
   - **Topology:** core tiers from the OS's efficiency classes, and clusters from shared L3 caches (CCDs on AMD, modules on Intel).
   - **Frequency:** effective frequency and a frequency-aware CPU %, the same figure as Task Manager's "CPU Utility".
   - **Residency:** C-state time per core.
+  - **GPU, network and disk:** totals, plus GPU time and disk traffic per process. Network per process only if it can be read without admin rights.
+  - **Battery and drive health,** where Windows reports them without admin rights.
   - **Power and temperature:** read where Windows exposes them, and reported as unavailable otherwise.
 - **Tier names:** Windows doesn't name its core tiers, so Metron labels them by rank ("Tier 1 · fastest") and never guesses "P" or "E".
 - **CLI:** `metron top` and `metron record` work on Windows, and the CSV format stays the same.
@@ -57,7 +61,7 @@ This roadmap takes Metron from a Mac app to macOS and Windows. Mac and Windows m
 ## M8: What happened while you weren't looking (macOS)
 
 - **Background recorder:** an opt-in agent that records a compact history while the window is closed. It runs as a per-user LaunchAgent, without root. Files rotate by age and size; by default it keeps 7 days, up to 500 MB.
-- **Timeline window:** pick a range (an hour, a day, a week) and see the graph with its spikes and alerts. Click any moment to see the top processes, tier load and power at that second. Questions such as "what used the CPU between 02:00 and 04:00?" become one click.
+- **Timeline window:** pick a range (an hour, a day, a week) and see the graph with its spikes and alerts. Click any moment to see the top processes, tier load and power at that second, or draw single processes as lines. Questions such as "what used the CPU between 02:00 and 04:00?" become one click.
 - **Menu-bar extra:** tier load and power at a glance, with the latest events and alerts.
 - **Shared model crate:** event detection, alerts, insights and history move into a shared Rust crate, `metron-model`, used by the app, the recorder and the Windows app.
 
@@ -66,7 +70,9 @@ This roadmap takes Metron from a Mac app to macOS and Windows. Mac and Windows m
 A native WinUI 3 app built on the same Rust core, with the Mac app's features:
 
 - a history graph, with tiles for each tier and cluster;
-- a process tree or flat list, with icons and pinning;
+- tiles for GPU, memory, network, disk and battery, with details on a click;
+- a process list as a tree, by app or flat, with icons, pinning and the same search;
+- Quit and End Process, always with a confirmation;
 - the inspector;
 - the event log and recording;
 - Insights and alerts, with alerts shown as Windows notifications.
@@ -84,7 +90,7 @@ It ships as a zip and through winget.
 
 - Effective clock and C-state residency per tier and cluster.
 - Performance-limit reasons, which explain why a core runs below its top frequency.
-- The background recorder on Windows, as a per-user task at logon, with the Timeline and a tray icon.
+- The background recorder on Windows, as a per-user task at logon, with the Timeline, its lines for single processes, and a tray icon.
 
 ## Later: Deep trace (optional, both)
 

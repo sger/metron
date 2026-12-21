@@ -94,13 +94,13 @@ hdiutil verify -quiet "$DMG"
     echo
     echo "### Install"
     echo
-    echo "\`brew install --cask sger/metron/metron\`, or download \`Metron-$VERSION.dmg\` and drag Metron to Applications."
+    echo "Download \`Metron-$VERSION.dmg\` and drag Metron to Applications."
     echo "Metron is open source and not notarized, so the first launch needs one approval:"
     echo "open it once, then choose **Open Anyway** in System Settings › Privacy & Security."
     echo "Or clear the quarantine flag: \`xattr -dr com.apple.quarantine /Applications/Metron.app\`."
     echo "You can also build it from source: see the README."
     echo
-    echo "The command line tool: \`brew install sger/metron/metron-cli\`, or"
+    echo "The command line tool, with Rust 1.88 or later:"
     echo "\`cargo install --git https://github.com/sger/metron metron-cli\`."
     echo
     echo "SHA-256: \`$(cut -d' ' -f1 "$DMG.sha256")\`"
