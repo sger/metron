@@ -431,10 +431,20 @@ dependencies = [
 name = "metron-ffi"
 version = "0.1.0"
 dependencies = [
+ "metron-model",
  "metron-sampler",
  "serde",
  "serde_json",
  "uniffi",
+]
+
+[[package]]
+name = "metron-model"
+version = "0.1.0"
+dependencies = [
+ "metron-sampler",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

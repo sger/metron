@@ -84,9 +84,12 @@ final class MetronModel {
     /// only when one starts or stops.
     private(set) var recordingSpans: [RecordingSpan] = []
 
-    /// Per-name session totals for the Insights window. Not observed: it
-    /// changes with `snapshot`.
-    @ObservationIgnored private(set) var insights = Insights()
+    /// Per-name session totals, counted in Rust. Only fetched while the
+    /// Insights window is open; nil until they arrive.
+    private(set) var insights: Insights?
+    @ObservationIgnored private var insightsOpen = false
+    /// Reset was clicked and no tick has carried it to Rust yet.
+    @ObservationIgnored private var insightsResetPending = false
 
     /// CPU alerts, edited in Settings and saved across launches.
     var alertRules: [AlertRule] {
@@ -96,10 +99,8 @@ final class MetronModel {
             if alertRules.contains(where: { $0.enabled && $0.notify }) { Notifier.shared.requestPermission() }
         }
     }
-    @ObservationIgnored private var alerts = AlertEvaluator()
 
     @ObservationIgnored private var sampler: SamplerActor?
-    @ObservationIgnored private var detector = EventDetector()
     @ObservationIgnored private var recordingFiles: [URL] = []
 
     private static let eventLogger = Logger(subsystem: Perf.subsystem, category: "events")
@@ -114,7 +115,26 @@ final class MetronModel {
 
     /// Start the Insights totals again from the next tick.
     func resetInsights() {
-        insights.reset()
+        insights = .empty
+        insightsResetPending = true
+    }
+
+    /// The Insights window opened: show the totals so far at once, and keep
+    /// them current from the next tick on.
+    func openInsights() async {
+        insightsOpen = true
+        guard let sampler else { return }
+        show(await sampler.insights())
+    }
+
+    func closeInsights() {
+        insightsOpen = false
+        insights = nil
+    }
+
+    /// Totals read before a pending reset are out of date.
+    private func show(_ insights: Insights) {
+        if !insightsResetPending { self.insights = insights }
     }
 
     func run() async {
@@ -144,9 +164,13 @@ final class MetronModel {
                 return // cancelled
             }
             do {
-                let inspecting = selectedPid
-                let tick = try await sampler.tick(inspecting: inspecting)
-                apply(tick, inspecting: inspecting, thermal: ProcessInfo.processInfo.thermalState)
+                let request = SamplerActor.Request(
+                    inspecting: selectedPid, alertRules: alertRules,
+                    resetInsights: insightsResetPending, insights: insightsOpen
+                )
+                insightsResetPending = false
+                let tick = try await sampler.tick(request)
+                apply(tick, inspecting: request.inspecting, thermal: ProcessInfo.processInfo.thermalState)
             } catch {
                 self.error = String(describing: error)
             }
@@ -182,7 +206,7 @@ final class MetronModel {
         if inspecting == selectedPid, !tick.qosTimes.isEmpty { inspectedQos = tick.qosTimes }
         rearrange()
         let (_, historyDuration) = Perf.timed("history") {
-            record(snapshot, recording: tick.recording, thermal: thermal)
+            record(tick, thermal: thermal)
         }
         PerfStats.shared.record("history", historyDuration)
         PerfStats.shared.tickDone(
@@ -192,11 +216,12 @@ final class MetronModel {
     }
 
     /// Histories, events, thermal state, recording and the inspected row.
-    private func record(_ snapshot: Snapshot, recording: RecordingStatus?, thermal: ProcessInfo.ThermalState) {
+    private func record(_ tick: SamplerActor.Tick, thermal: ProcessInfo.ThermalState) {
+        let (snapshot, recording) = (tick.snapshot, tick.recording)
         systemHistory.append(snapshot, pinned: query.pinned)
         processHistory.append(snapshot)
 
-        var events = detector.ingest(snapshot)
+        var events = tick.events
         if thermal != thermalState {
             events.append(MetronEvent(
                 time: snapshot.date, kind: .thermal, name: "Thermal state \(thermal.name)",
@@ -212,11 +237,11 @@ final class MetronModel {
             endRecordingSpan()
         }
         if recording != self.recording { self.recording = recording }
-        for firing in alerts.evaluate(snapshot, rules: alertRules) {
-            events.append(firing.event)
-            if firing.rule.notify { Notifier.shared.post(firing) }
+        for alert in tick.alerts {
+            events.append(alert.event)
+            if alert.notify { Notifier.shared.post(alert.event) }
         }
-        insights.ingest(snapshot, events: events)
+        if let insights = tick.insights { show(insights) }
         log(events)
         updateInspected()
     }
@@ -229,7 +254,7 @@ final class MetronModel {
         for e in events {
             let pid = e.pid.map(String.init) ?? "-"
             Self.eventLogger.debug(
-                "\(e.kind.rawValue, privacy: .public) \(pid, privacy: .public) \(e.name, privacy: .public) · \(e.detail, privacy: .public)"
+                "\(String(describing: e.kind), privacy: .public) \(pid, privacy: .public) \(e.name, privacy: .public) · \(e.detail, privacy: .public)"
             )
         }
         #endif
@@ -408,10 +433,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, Sendable {
         }
     }
 
-    func post(_ firing: AlertFiring) {
+    func post(_ alert: MetronEvent) {
         let content = UNMutableNotificationContent()
-        content.title = "Metron alert: \(firing.rule.nameMatch)"
-        content.body = firing.event.detail
+        content.title = "Metron alert: \(alert.name)"
+        content.body = alert.detail
         content.sound = .default
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         Task { try? await UNUserNotificationCenter.current().add(request) }

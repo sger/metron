@@ -20,6 +20,9 @@ enum Fixture {
         source: .deviceTree, note: nil
     )
 
+    /// When syncd spikes, for the graph and Insights.
+    static let spikeSecond = 250
+
     // MARK: Processes
 
     static let renderer: Int32 = 2140
@@ -85,8 +88,7 @@ enum Fixture {
         let firstTick = nowMs - UInt64(ticks - 1) * 1000
         let start = firstTick - p.age * 1000
         let seconds = Double(p.age) * 0.2 + Double(second)
-        // One CPU spike, for the graph and Insights.
-        let spiking = p.name == "syncd" && (250..<255).contains(second)
+        let spiking = p.name == "syncd" && (spikeSecond..<spikeSecond + 5).contains(second)
         let cpu = p.cpu.map { spiking ? 140 : wave($0, second, Int(p.pid)) }
         let average = p.cpu
         let cpuNs = p.cpu.map { UInt64($0 / 100 * seconds * 1e9) }
@@ -222,6 +224,7 @@ enum Fixture {
                 snapshot: snapshot(
                     second: second, power: power, extra: [last ? new : row(old, second: second)], without: last ? exits : []
                 ),
+                events: second == spikeSecond ? [spike] : [], insights: last ? insights : nil,
                 duration: .milliseconds(40), recording: nil,
                 qosTimes: readable && !(last && !exits.isEmpty) ? qosTimes : []
             )
@@ -229,6 +232,33 @@ enum Fixture {
         }
         return model
     }
+
+    /// Rust finds the events and adds up the totals (`metron-model`), which
+    /// made-up snapshots never reach, so both are written out here.
+    private static let spike = MetronEvent(
+        time: ago(Double(ticks - 1 - spikeSecond)), kind: .spike, pid: 940, name: "syncd",
+        detail: "140% CPU, 60 s average 1.2%"
+    )
+
+    static let insights: Insights = {
+        func row(
+            _ name: String, _ cpuSeconds: Double, _ peak: Double, starts: UInt32 = 0, exits: UInt32 = 0,
+            spike: MetronEvent? = nil
+        ) -> InsightRow {
+            InsightRow(
+                name: name, cpuSeconds: cpuSeconds, peakCpuPct: peak, peakTimeMs: peak > 0 ? nowMs : nil,
+                spikes: spike == nil ? 0 : 1, lastSpikeMs: spike?.timeMs, starts: starts, exits: exits
+            )
+        }
+        return Insights(sinceMs: nowMs - UInt64(ticks - 1) * 1000, rows: [
+            row("Orbit", 41.715, 18), row("Orbit Helper (GPU)", 27.085, 12.2),
+            row("Orbit Helper (Renderer)", 137.675, 62.4), row("Quill", 17.955, 7.8),
+            row("build", 9.075, 3.9), row("compiler", 924.075, 404.6), row("leftover", 0, 0),
+            row("linker", 1.005, 100.1, starts: 1), row("linter", 23.595, 91, starts: 7, exits: 7),
+            row("packager", 264.295, 120, exits: 1), row("paused-job", 0, 0), row("shell", 0, 0),
+            row("syncd", 10.585, 140, spike: spike),
+        ])
+    }()
 
     static let qosTimes = [
         QosTime(qos: .userInteractive, cpuNs: 0),

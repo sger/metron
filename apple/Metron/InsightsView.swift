@@ -9,13 +9,10 @@ struct InsightsView: View {
     @State private var filter = ""
 
     var body: some View {
-        // `insights` isn't observed; `snapshot` changes once a tick with it.
-        let _ = model.snapshot?.takenAtMs
         let insights = model.insights
         let needle = filter.trimmingCharacters(in: .whitespaces)
-        let rows = insights.rows.values
+        let rows = (insights?.rows ?? [])
             .filter { needle.isEmpty || $0.name.localizedCaseInsensitiveContains(needle) }
-            // Ties by name: a dictionary has no order of its own.
             .sorted(using: order + [KeyPathComparator(\.name)])
 
         Table(rows, sortOrder: $order) {
@@ -55,15 +52,18 @@ struct InsightsView: View {
             .width(min: 50, ideal: 60)
         }
         .searchable(text: $filter, placement: .toolbar, prompt: "Name")
-        .navigationSubtitle(insights.since.map { "since \($0.formatted(date: .omitted, time: .shortened))" } ?? "")
+        .navigationSubtitle(insights?.since.map { "since \($0.formatted(date: .omitted, time: .shortened))" } ?? "")
         .toolbar {
             ToolbarItem {
                 Button("Reset", systemImage: "arrow.counterclockwise") { model.resetInsights() }
                     .help("Start counting again from now")
             }
         }
+        .task { await model.openInsights() }
+        .onDisappear { model.closeInsights() }
         .overlay {
-            if insights.rows.isEmpty {
+            // Not while the window waits for its first totals.
+            if model.snapshot == nil || insights?.rows.isEmpty == true {
                 ContentUnavailableView(
                     "Collecting",
                     systemImage: "chart.bar.doc.horizontal",

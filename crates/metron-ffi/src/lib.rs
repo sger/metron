@@ -1,9 +1,12 @@
 //! UniFFI boundary between `metron-sampler` and the Swift app.
 //!
 //! The app pulls: it calls [`Sampler::tick`] about once a second from a
-//! background actor and gets back one immutable [`Snapshot`]. Nothing calls
-//! back across the boundary. The types here are flat mirrors of the sampler's
-//! own types, so `metron-sampler` stays free of UniFFI.
+//! background actor and gets back one immutable [`Tick`]: the snapshot, plus
+//! the events and alerts `metron-model` found in it. Nothing calls back
+//! across the boundary. The types here are flat mirrors of those crates' own
+//! types, so they stay free of UniFFI.
+
+mod model;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -12,8 +15,11 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use metron_model::Monitor;
 use metron_sampler as ms;
 use metron_sampler::record::{Session, Summary};
+
+pub use model::{AlertFiring, AlertRule, EventKind, InsightRow, Insights, MetronEvent, Tick};
 
 uniffi::setup_scaffolding!();
 
@@ -62,6 +68,7 @@ struct State {
     /// QoS split per pid as of the last tick, for [`Sampler::qos_times`].
     /// Kept here instead of on every row: only the inspector reads it.
     qos_times: HashMap<i32, ms::QosTimes>,
+    monitor: Monitor,
 }
 
 struct Recording {
@@ -134,14 +141,16 @@ impl Sampler {
                 sampler,
                 recording: None,
                 qos_times: HashMap::new(),
+                monitor: Monitor::default(),
             }),
         }))
     }
 
-    /// Take a sample and return the snapshot since the previous tick. While
+    /// Take a sample and return the snapshot since the previous tick, with
+    /// the process events and alerts it brought. While
     /// recording, the snapshot is written first; a write error stops the
     /// recording (see [`Sampler::recording_status`]) but not the tick.
-    pub fn tick(&self) -> Result<Snapshot, MetronError> {
+    pub fn tick(&self) -> Result<Tick, MetronError> {
         let mut state = self.lock();
         let snapshot = state.sampler.tick()?;
         if let Some(rec) = &mut state.recording
@@ -162,7 +171,29 @@ impl Sampler {
                 .iter()
                 .filter_map(|p| Some((p.pid, p.qos_times?))),
         );
-        Ok(snapshot.into())
+        let found = state.monitor.ingest(&snapshot);
+        Ok(Tick {
+            snapshot: snapshot.into(),
+            events: found.events.into_iter().map(Into::into).collect(),
+            alerts: found.alerts.into_iter().map(Into::into).collect(),
+        })
+    }
+
+    /// Replace the alert rules from the next tick on. A rule that stays
+    /// keeps counting its hold time.
+    pub fn set_alert_rules(&self, rules: Vec<AlertRule>) {
+        let rules = rules.into_iter().map(Into::into).collect();
+        self.lock().monitor.set_rules(rules);
+    }
+
+    /// Totals per process name as of the last tick, by name.
+    pub fn insights(&self) -> Insights {
+        self.lock().monitor.insights().into()
+    }
+
+    /// Start the totals again from the next tick.
+    pub fn reset_insights(&self) {
+        self.lock().monitor.reset_insights();
     }
 
     /// CPU time per QoS class for one process as of the last tick, most

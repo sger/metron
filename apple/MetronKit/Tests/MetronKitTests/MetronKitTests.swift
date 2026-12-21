@@ -5,7 +5,7 @@ import Testing
     @Test func ticksThroughTheRustCore() throws {
         let sampler = try Sampler(power: true)
         let topology = sampler.topology()
-        let snapshot = try sampler.tick()
+        let snapshot = try sampler.tick().snapshot
 
         #expect(snapshot.cores.count == topology.cpus.count)
         #expect(!snapshot.tiers.isEmpty)
@@ -27,7 +27,7 @@ import Testing
     }
 
     @Test func worksWithoutPower() throws {
-        let snapshot = try Sampler(power: false).tick()
+        let snapshot = try Sampler(power: false).tick().snapshot
         #expect(snapshot.power == nil)
         #expect(snapshot.powerUnavailableReason == "disabled")
     }

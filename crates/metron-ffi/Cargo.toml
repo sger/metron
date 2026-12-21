@@ -25,6 +25,7 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 metron-sampler.workspace = true
+metron-model.workspace = true
 uniffi.workspace = true
 
 [dev-dependencies]

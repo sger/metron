@@ -4,28 +4,59 @@ import MetronKit
 /// tens of milliseconds (process table + IOReport), so it never runs on the
 /// main actor.
 actor SamplerActor {
+    /// What the model wants from the next tick. Rules and the Insights reset
+    /// travel with it, so they reach Rust in the order the user made them.
+    struct Request: Sendable {
+        /// The process whose QoS split is wanted.
+        var inspecting: Int32?
+        var alertRules: [AlertRule] = []
+        /// Start the Insights totals again with this tick.
+        var resetInsights = false
+        /// The Insights window is open.
+        var insights = false
+    }
+
     struct Tick: Sendable {
         let snapshot: Snapshot
+        /// Process starts, exits and spikes.
+        var events: [MetronEvent] = []
+        var alerts: [AlertFiring] = []
+        /// Nil unless asked for.
+        var insights: Insights?
         let duration: Duration
         let recording: RecordingStatus?
         let qosTimes: [QosTime]
     }
 
     private let sampler: Sampler
+    /// The rules Rust has now.
+    private var alertRules: [AlertRule] = []
 
     init(power: Bool = true) throws {
         sampler = try Sampler(power: power)
     }
 
-    /// The next snapshot, how long the Rust tick plus FFI conversion took,
-    /// and the recording's state after this tick was written. `inspecting` is
-    /// the process whose QoS split is wanted.
-    func tick(inspecting pid: Int32?) throws -> Tick {
-        let (snapshot, duration) = try Perf.timed("tick") { try sampler.tick() }
+    /// The next snapshot with its events and alerts, how long the Rust tick
+    /// plus FFI conversion took, and the recording's state after this tick
+    /// was written.
+    func tick(_ request: Request) throws -> Tick {
+        if request.alertRules != alertRules {
+            alertRules = request.alertRules
+            sampler.setAlertRules(rules: alertRules)
+        }
+        if request.resetInsights { sampler.resetInsights() }
+        let (tick, duration) = try Perf.timed("tick") { try sampler.tick() }
         return Tick(
-            snapshot: snapshot, duration: duration, recording: sampler.recordingStatus(),
-            qosTimes: pid.map(sampler.qosTimes) ?? []
+            snapshot: tick.snapshot, events: tick.events, alerts: tick.alerts,
+            insights: request.insights ? sampler.insights() : nil,
+            duration: duration, recording: sampler.recordingStatus(),
+            qosTimes: request.inspecting.map(sampler.qosTimes) ?? []
         )
+    }
+
+    /// The totals as of the last tick.
+    func insights() -> Insights {
+        sampler.insights()
     }
 
     func topology() -> Topology {

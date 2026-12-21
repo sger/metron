@@ -1,0 +1,26 @@
+[package]
+name = "metron-model"
+description = "Process events, CPU alerts and per-name totals from metron-sampler snapshots"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["macos", "cpu", "process", "monitoring", "alerts"]
+categories = ["development-tools::profiling"]
+
+[package.metadata.docs.rs]
+default-target = "aarch64-apple-darwin"
+targets = ["aarch64-apple-darwin"]
+
+[dependencies]
+metron-sampler.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -121,6 +121,7 @@ Rust does the sampling. The SwiftUI app only displays it: once a second it pulls
 | --- | --- |
 | `metron-sampler` | Topology, per-core load, the process table, cluster frequency/residency/power (macmon, on its own thread, degrading to "unavailable"), and the CSV recorder. All macOS FFI is isolated in `src/sys/`. Snapshots are built by pure functions and tested against recorded fixtures. |
 | `metron-cli` | The `metron` binary. |
+| `metron-model` | What happened between two snapshots: process starts, exits and CPU spikes, alerts, and totals per process name. Pure computation, shared by the app and (next) the background recorder. |
 | `metron-ffi` | UniFFI bindings for the macOS app: a `Sampler` object and flat snapshot records. |
 | `apple/` | The macOS app (SwiftUI) and the `MetronKit` Swift package. See [apple/README.md](apple/README.md). |
 

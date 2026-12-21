@@ -1,8 +1,8 @@
 //! The FFI records carry every field across, and the exported object works.
 
 use metron_ffi::{
-    CpuPowerSource, LoadAverage, MetronError, ProcessStatus, QosClass, Sampler, Snapshot,
-    SourceStatus, TopologySource,
+    AlertRule, CpuPowerSource, EventKind, LoadAverage, MetronError, ProcessStatus, QosClass,
+    Sampler, Snapshot, SourceStatus, TopologySource,
 };
 use metron_sampler as ms;
 use metron_sampler::raw::{PowerReading, RawSample, RawTopologyInput};
@@ -156,13 +156,47 @@ fn unavailable_status_crosses_with_its_reason() {
 fn exported_sampler_ticks() {
     let sampler = Sampler::new(false).expect("sampler starts");
     let topo = sampler.topology();
-    let snap = sampler.tick().expect("tick");
+    let snap = sampler.tick().expect("tick").snapshot;
     assert_eq!(snap.cores.len(), topo.cpus.len());
     assert!(snap.process_count > 0);
     assert!(matches!(
         snap.power_status,
         SourceStatus::Unavailable { .. }
     ));
+}
+
+/// Rules, events, alerts and insights work through the exported object, and
+/// every field crosses. What counts as an event is tested in `metron-model`.
+#[test]
+fn alerts_and_insights_cross() {
+    let sampler = Sampler::new(false).expect("sampler starts");
+    let rule = |name: &str, threshold_pct| AlertRule {
+        id: name.into(),
+        enabled: true,
+        name_match: name.into(),
+        threshold_pct,
+        hold_seconds: 0.0,
+        notify: true,
+    };
+    // Every process together is at 0 % or more; none reaches the second.
+    sampler.set_alert_rules(vec![rule("*", 0.0), rule("nobody", 1.0)]);
+    let tick = sampler.tick().expect("tick");
+    assert!(tick.events.is_empty(), "the first tick is the baseline");
+    assert_eq!(tick.alerts.len(), 1);
+    let alert = &tick.alerts[0];
+    assert!(alert.notify);
+    assert_eq!(alert.event.kind, EventKind::Alert);
+    assert_eq!(alert.event.name, "*");
+    assert_eq!(alert.event.time_ms, tick.snapshot.taken_at_ms);
+    assert!(sampler.tick().expect("tick").alerts.is_empty());
+
+    let insights = sampler.insights();
+    assert_eq!(insights.since_ms, Some(tick.snapshot.taken_at_ms));
+    assert!(!insights.rows.is_empty());
+    assert!(insights.rows.is_sorted_by_key(|r| r.name.clone()));
+    sampler.reset_insights();
+    let empty = sampler.insights();
+    assert!(empty.since_ms.is_none() && empty.rows.is_empty());
 }
 
 /// A fresh, empty directory under the system temp dir.

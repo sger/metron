@@ -1,0 +1,152 @@
+//! Mirrors of `metron-model`: events, alerts and insights.
+
+use metron_model as mm;
+
+use crate::Snapshot;
+
+/// One tick: the numbers, and what changed since the last one.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Tick {
+    pub snapshot: Snapshot,
+    /// Exits, starts and spikes, in that order.
+    pub events: Vec<MetronEvent>,
+    pub alerts: Vec<AlertFiring>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum EventKind {
+    Started,
+    Exited,
+    Spike,
+    Alert,
+    /// The last three come from the app itself.
+    Thermal,
+    Frontmost,
+    Recording,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct MetronEvent {
+    /// Wall clock, Unix ms.
+    pub time_ms: u64,
+    pub kind: EventKind,
+    /// The process, when the event is about exactly one.
+    pub pid: Option<i32>,
+    pub name: String,
+    pub detail: String,
+}
+
+/// "When processes named `name_match` use at least `threshold_pct` CPU
+/// together for `hold_seconds`." `*` in the name matches anything.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AlertRule {
+    pub id: String,
+    pub enabled: bool,
+    pub name_match: String,
+    /// Percent of one core.
+    pub threshold_pct: f64,
+    pub hold_seconds: f64,
+    /// Also post a macOS notification when the alert fires.
+    pub notify: bool,
+}
+
+/// One alert that fired this tick.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AlertFiring {
+    pub notify: bool,
+    pub event: MetronEvent,
+}
+
+/// What the processes with one name did since counting began.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct InsightRow {
+    pub name: String,
+    /// Restricted processes don't report CPU, so they add none.
+    pub cpu_seconds: f64,
+    /// The highest per-tick CPU % of all of them together.
+    pub peak_cpu_pct: f64,
+    pub peak_time_ms: Option<u64>,
+    pub spikes: u32,
+    pub last_spike_ms: Option<u64>,
+    pub starts: u32,
+    pub exits: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Insights {
+    /// When counting began, Unix ms; `None` before the first tick.
+    pub since_ms: Option<u64>,
+    pub rows: Vec<InsightRow>,
+}
+
+// ---- Conversions ----------------------------------------------------------
+
+impl From<mm::EventKind> for EventKind {
+    fn from(k: mm::EventKind) -> Self {
+        match k {
+            mm::EventKind::Started => Self::Started,
+            mm::EventKind::Exited => Self::Exited,
+            mm::EventKind::Spike => Self::Spike,
+            mm::EventKind::Alert => Self::Alert,
+            mm::EventKind::Thermal => Self::Thermal,
+            mm::EventKind::Frontmost => Self::Frontmost,
+            mm::EventKind::Recording => Self::Recording,
+        }
+    }
+}
+
+impl From<mm::Event> for MetronEvent {
+    fn from(e: mm::Event) -> Self {
+        Self {
+            time_ms: e.time_ms,
+            kind: e.kind.into(),
+            pid: e.pid,
+            name: e.name,
+            detail: e.detail,
+        }
+    }
+}
+
+impl From<AlertRule> for mm::AlertRule {
+    fn from(r: AlertRule) -> Self {
+        Self {
+            id: r.id,
+            enabled: r.enabled,
+            name_match: r.name_match,
+            threshold_pct: r.threshold_pct,
+            hold_seconds: r.hold_seconds,
+            notify: r.notify,
+        }
+    }
+}
+
+impl From<mm::AlertFiring> for AlertFiring {
+    fn from(f: mm::AlertFiring) -> Self {
+        Self {
+            notify: f.notify,
+            event: f.event.into(),
+        }
+    }
+}
+
+impl From<&mm::Insights> for Insights {
+    fn from(i: &mm::Insights) -> Self {
+        Self {
+            since_ms: i.since_ms(),
+            rows: i
+                .rows()
+                .into_iter()
+                .map(|r| InsightRow {
+                    name: r.name.clone(),
+                    cpu_seconds: r.cpu_seconds,
+                    peak_cpu_pct: r.peak_cpu_pct,
+                    peak_time_ms: r.peak_time_ms,
+                    spikes: r.spikes,
+                    last_spike_ms: r.last_spike_ms,
+                    starts: r.starts,
+                    exits: r.exits,
+                })
+                .collect(),
+        }
+    }
+}
