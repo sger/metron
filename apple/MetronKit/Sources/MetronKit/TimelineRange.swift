@@ -77,6 +77,41 @@ public struct TimelineRange: Equatable, Sendable {
         return TimelineRange(from: from, to: to, follows: false)
     }
 
+    /// What of the range the user drags in the overview strip.
+    public enum Grip: Sendable {
+        case window, start, end
+    }
+
+    /// The range after its window or one edge was dragged by `seconds`. It
+    /// stays between `earliest` and `limit`, and follows now when it ends
+    /// there, unless `following` is false (a recording's end).
+    public func dragged(
+        _ grip: Grip, by seconds: TimeInterval, earliest: Date, limit: Date, following: Bool = true
+    ) -> TimelineRange {
+        var (from, to) = (from, to)
+        switch grip {
+        case .window:
+            to = min(max(to.addingTimeInterval(seconds), earliest.addingTimeInterval(length)), limit)
+            from = to.addingTimeInterval(-length)
+        case .start:
+            from = max(from.addingTimeInterval(seconds), min(earliest, from))
+            from = min(from, to.addingTimeInterval(-Self.shortest))
+        case .end:
+            to = max(to.addingTimeInterval(seconds), from.addingTimeInterval(Self.shortest))
+            to = min(to, max(limit, from.addingTimeInterval(Self.shortest)))
+        }
+        // Now has moved on since a range that follows it was read, so its end
+        // counts as now until it is dragged back.
+        let stays = follows && (grip == .start || seconds >= 0)
+        return TimelineRange(from: from, to: to, follows: following && (stays || to >= limit))
+    }
+
+    /// The same length with `time` in its middle.
+    public func centered(on time: Date, earliest: Date, limit: Date, following: Bool = true) -> TimelineRange {
+        let middle = from.addingTimeInterval(length / 2)
+        return dragged(.window, by: time.timeIntervalSince(middle), earliest: earliest, limit: limit, following: following)
+    }
+
     /// How often a range that follows now is worth reading again: a point of
     /// its graph is this wide, but the recorder writes no faster than this.
     public var refreshSeconds: Double { length <= Span.hour.seconds * 3 ? 5 : 60 }

@@ -72,6 +72,7 @@ The macOS app adds:
 - **An event log:** process starts and exits, CPU spikes (≥ 80 % after a quiet minute), alerts, thermal state changes and switches of the frontmost app. When a build starts dozens of processes a second, they are summarised in one line.
 - **Insights** (⇧⌘I): CPU time, peak CPU, spikes, starts and exits per process name since launch.
 - **Timeline** (⇧⌘T): what happened while you weren't looking. It shows the last hour, 24 hours or 7 days of [background recording](#recording-in-the-background); click a moment for its processes, drag across a stretch for totals per process name.
+  - **A strip under the graphs** shows the CPU load of everything recorded in the last 7 days, with a window over the part you see. Drag the window to move, drag its edges to see more or less, or click elsewhere to jump there. Its height is relative to the highest load in it.
   - **Lines for single processes:** click up to five names in the table to draw their CPU, GPU or network use over time. "Show in Timeline" in the process list, the inspector, Insights and the event log leads there too.
   - **Zoom** around the pointer with ⌘-scroll or a pinch.
   - **From an alert to its cause:** a click on a notification, a spike or an alert opens that moment with its processes drawn.
@@ -281,7 +282,7 @@ The tests use [swift-snapshot-testing](https://github.com/pointfreeco/swift-snap
 1. Bump `version` in `Cargo.toml` and `MARKETING_VERSION` in `apple/project.yml` (the packaging script refuses mismatches), and add a `CHANGELOG.md` entry.
 2. `scripts/package-app.sh` builds the Release app and signs it ad hoc with the hardened runtime. It writes `dist/Metron-<version>.dmg`, its `.sha256` and `dist/release-notes.md`. Releases aren't notarized.
 3. Check by hand what the tests can't, in the app from the DMG:
-   - Timeline: click a moment, step with ← and →, drag across a stretch and zoom into it. Click two names in the table, switch to Network, then zoom with ⌘-scroll and with a pinch.
+   - Timeline: click a moment, step with ← and →, drag across a stretch and zoom into it. Click two names in the table, switch to Network, then zoom with ⌘-scroll and with a pinch. Drag the strip's window and both of its edges, click beside it, and move it with ← and →.
    - Alerts: with the recorder on, set one that fires soon (`*` above 50% for 5 s, with a notification). Click the notification: the Timeline opens at that moment. Do it again with every window closed and only the menu-bar item left.
    - Menu bar: turn the item on in Settings › General and close every window. The Dock icon goes, the item stays. Click it and choose Open Metron: the window and the Dock icon come back. Close it again, wait two minutes, quit from the panel and start Metron: the window opens.
    - Turn the item off and close the window: Metron quits.

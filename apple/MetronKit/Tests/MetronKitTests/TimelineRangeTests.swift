@@ -54,6 +54,47 @@ import Testing
         #expect(hour.zoomed(by: 0.5, at: 1, limit: now).follows)
     }
 
+    @Test func draggingTheWindowStopsAtBothEnds() {
+        let start = now.addingTimeInterval(-86_400)
+        let hour = TimelineRange(.hour, endingAt: now)
+        func drag(_ range: TimelineRange, _ grip: TimelineRange.Grip, _ seconds: Double, following: Bool = true) -> TimelineRange {
+            range.dragged(grip, by: seconds, earliest: start, limit: now, following: following)
+        }
+        let earlier = drag(hour, .window, -7200)
+        #expect(earlier.to == now.addingTimeInterval(-7200) && earlier.length == 3600 && !earlier.follows)
+        #expect(drag(hour, .window, -1e6).from == start && drag(hour, .window, -1e6).length == 3600)
+        let back = drag(earlier, .window, 1e6)
+        #expect(back.to == now && back.follows && back.length == 3600)
+        #expect(!drag(earlier, .window, 1e6, following: false).follows)
+        // More than there is: it stays at now.
+        let week = TimelineRange(.week, endingAt: now)
+        #expect(drag(week, .window, -500) == week)
+    }
+
+    @Test func draggingAnEdgeKeepsTheOther() {
+        let start = now.addingTimeInterval(-86_400)
+        let part = TimelineRange(from: now.addingTimeInterval(-7200), to: now.addingTimeInterval(-3600))
+        func drag(_ grip: TimelineRange.Grip, _ seconds: Double) -> TimelineRange {
+            part.dragged(grip, by: seconds, earliest: start, limit: now)
+        }
+        #expect(drag(.start, -600).from == part.from.addingTimeInterval(-600) && drag(.start, -600).to == part.to)
+        #expect(drag(.start, -1e6).from == start && drag(.start, 1e6).length == TimelineRange.shortest)
+        #expect(drag(.end, 600).to == part.to.addingTimeInterval(600) && drag(.end, 600).from == part.from)
+        #expect(drag(.end, 1e6).to == now && drag(.end, 1e6).follows)
+        #expect(drag(.end, -1e6).length == TimelineRange.shortest && drag(.end, -1e6).from == part.from)
+        // The beginning of a range that follows now can move without letting go of it.
+        #expect(TimelineRange(.hour, endingAt: now).dragged(.start, by: -60, earliest: start, limit: now).follows)
+    }
+
+    @Test func aClickPutsItsTimeInTheMiddle() {
+        let start = now.addingTimeInterval(-86_400)
+        let hour = TimelineRange(.hour, endingAt: now)
+        let noon = now.addingTimeInterval(-40_000)
+        #expect(hour.centered(on: noon, earliest: start, limit: now).from == noon.addingTimeInterval(-1800))
+        #expect(hour.centered(on: now, earliest: start, limit: now).follows)
+        #expect(hour.centered(on: start, earliest: start, limit: now).from == start)
+    }
+
     @Test func zoomingHasLimits() {
         let hour = TimelineRange(.hour, endingAt: now)
         #expect(hour.zoomed(by: 0.001, at: 0.5, limit: now).length == 60)

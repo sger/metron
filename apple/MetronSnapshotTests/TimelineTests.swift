@@ -240,6 +240,98 @@ import Testing
         #expect(Notifier.alert([:]) == nil)
     }
 
+    // MARK: The strip
+
+    @Test func theStripShowsAWeekAndTheRecordingItsFile() async {
+        let model = await model()
+        #expect(model.overview == nil)
+        await model.loadOverview()
+        #expect(model.overview?.span == at(60 - 7 * 1440)...at(60))
+        #expect(model.overview?.view.gaps.isEmpty == false)
+        await model.open(recording: HistoryFixture.recording)
+        #expect(model.overview?.span == model.recordingExtent)
+        #expect(model.overview?.view.points.isEmpty == false)
+        await model.closeRecording()
+        #expect(model.overview?.span.upperBound == Fixture.now)
+    }
+
+    @Test func nothingRecordedHasNoStrip() async {
+        let nowhere = FileManager.default.temporaryDirectory.appending(path: "metron-none-\(UUID())")
+        let model = TimelineModel(folder: nowhere, clock: { Fixture.now })
+        await model.goToNow()
+        await model.loadOverview()
+        #expect(model.isEmpty && model.overview == nil)
+        // A drag that comes too late changes nothing.
+        let range = model.range
+        await model.drag(.window, by: -600, since: range)
+        #expect(model.range == range)
+    }
+
+    @Test func theStripsWindowCanAlwaysBeHeld() {
+        let day = StripPlace(span: at(60 - 1440)...at(60), width: 960)
+        #expect(day.x(at(0)) == 920 && day.time(920) == at(0))
+        // Six hours: edges at 480 and 720.
+        let range = TimelineRange(from: at(60 - 720), to: at(60 - 360))
+        #expect(day.window(range) == 480...720)
+        #expect(day.grip(at: 474, of: range) == .start && day.grip(at: 486, of: range) == .start)
+        #expect(day.grip(at: 600, of: range) == .window)
+        #expect(day.grip(at: 714, of: range) == .end && day.grip(at: 726, of: range) == .end)
+        #expect(day.grip(at: 470, of: range) == nil && day.grip(at: 730, of: range) == nil)
+        // A minute would be less than a point wide.
+        let minute = TimelineRange(from: at(59), to: at(60))
+        #expect(day.window(minute) == 950...960)
+        #expect(day.grip(at: 955, of: minute) == .window && day.grip(at: 945, of: minute) == .start)
+        // Older than the strip: still there, at its left end.
+        let old = TimelineRange(from: at(-5000), to: at(-4900))
+        #expect(day.window(old) == 0...10)
+    }
+
+    @Test func draggingTheStripMovesAndZooms() async {
+        let model = await model()
+        await model.show(.day)
+        await model.loadOverview()
+        let screen = Screen(model)
+        // A week is 972 points wide, so a day is 139 and ends at 984.
+        let day: CGFloat = 972 / 7
+        screen.drag(from: 984 - day / 2, to: 984 - day * 1.5, y: Screen.stripY)
+        await screen.wait { abs($0.range.to.timeIntervalSince(at(60 - 1440))) < 1 && $0.shownRange == $0.range }
+        #expect(abs(model.range.to.timeIntervalSince(at(60 - 1440))) < 1)
+        #expect(abs(model.range.length - 86_400) < 1 && !model.range.follows)
+        #expect(model.shownRange == model.range && model.selection == .nothing)
+
+        // Its left edge, another day to the left.
+        screen.drag(from: 984 - day * 2, to: 984 - day * 3, y: Screen.stripY)
+        await screen.wait { $0.range.length > 86_401 && abs($0.range.length - 2 * 86_400) < 1 }
+        #expect(abs(model.range.length - 2 * 86_400) < 1)
+        #expect(abs(model.range.to.timeIntervalSince(at(60 - 1440))) < 1)
+
+        // Beside it: its middle goes there.
+        screen.click(x: 12 + day * 1.5, y: Screen.stripY)
+        await screen.wait { $0.range.to < at(60 - 4 * 1440) }
+        #expect(abs(model.range.from.timeIntervalSince(at(60 - 6.5 * 1440))) < 1)
+
+        // As far right as it goes, it follows now again.
+        screen.drag(from: 12 + day * 1.5, to: 984, y: Screen.stripY)
+        await screen.wait { $0.range.follows }
+        #expect(model.range.follows && model.range.to == Fixture.now)
+    }
+
+    /// Now moves on between two readings.
+    @Test func pressingTheStripsWindowKeepsFollowing() async {
+        var now = Fixture.now
+        let model = TimelineModel(folder: HistoryFixture.folder, clock: { now })
+        await model.goToNow()
+        await model.loadOverview()
+        now += 4
+        let range = model.range
+        await model.drag(.window, by: 0, since: range)
+        #expect(model.range == range && range.follows)
+        await model.drag(.start, by: -600, since: range)
+        #expect(model.range.follows && model.range.length == 4200)
+        await model.drag(.window, by: -600, since: range)
+        #expect(!model.range.follows)
+    }
+
     // MARK: Zooming
 
     @Test func zoomingReadsTheLastRangeAskedFor() async {
@@ -286,6 +378,7 @@ import Testing
     private let window: OffscreenWindow
     /// Inside the load graph, from the window's bottom.
     static let graphY: CGFloat = 640 - 160
+    static let stripY: CGFloat = 640 - 317
 
     init(_ model: TimelineModel) {
         self.model = model
@@ -294,10 +387,10 @@ import Testing
 
     func click(x: CGFloat, y: CGFloat = Screen.graphY) { window.click(x: x, y: y) }
 
-    func drag(from: CGFloat, to: CGFloat) {
-        window.send(.leftMouseDown, x: from, y: Self.graphY)
-        for step in 1...5 { window.send(.leftMouseDragged, x: from + (to - from) * CGFloat(step) / 5, y: Self.graphY) }
-        window.send(.leftMouseUp, x: to, y: Self.graphY)
+    func drag(from: CGFloat, to: CGFloat, y: CGFloat = Screen.graphY) {
+        window.send(.leftMouseDown, x: from, y: y)
+        for step in 1...5 { window.send(.leftMouseDragged, x: from + (to - from) * CGFloat(step) / 5, y: y) }
+        window.send(.leftMouseUp, x: to, y: y)
     }
 
     /// Lets the model read until `done`, for at most two seconds.

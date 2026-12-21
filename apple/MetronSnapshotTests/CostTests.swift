@@ -86,6 +86,43 @@ import Testing
         print("UI-COST timeline with \(lines) lines: \((instructions() - start) / 1_000_000 / UInt64(steps)) M instructions and \(time) per redraw")
     }
 
+    /// The strip on its own: reading and drawing a week, which happens every
+    /// five minutes, and moving its window. That reads the graphs' data too,
+    /// but doesn't draw them.
+    @Test func strip() async {
+        let model = TimelineModel(folder: HistoryFixture.folder, clock: { Fixture.now })
+        await model.goToNow()
+        await model.loadOverview()
+        let window = NSWindow(
+            contentRect: NSRect(x: 40, y: 40, width: 1016, height: 30), styleMask: .borderless, backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: TimelineStrip(model: model))
+        window.level = .floating
+        window.orderFrontRegardless()
+        defer { window.contentView = nil; window.close() }
+        try? await Task.sleep(for: .seconds(1))
+
+        func cost(_ change: () async -> Void) async -> UInt64 {
+            let start = instructions()
+            for _ in 0..<20 {
+                await change()
+                window.contentView?.layoutSubtreeIfNeeded()
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            return (instructions() - start) / 20_000_000
+        }
+        let range = model.range
+        let read = await cost { await model.loadOverview() }
+        var step = 0.0
+        let move = await cost {
+            step += 1
+            await model.drag(.window, by: -3600 * step, since: range)
+        }
+        print("UI-COST strip: \(read) M instructions to read a week again, \(move) M per move with the graph's data")
+    }
+
     private func instructions() -> UInt64 {
         var usage = rusage_info_v6()
         _ = withUnsafeMutablePointer(to: &usage) {

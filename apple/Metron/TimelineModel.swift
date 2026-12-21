@@ -22,6 +22,11 @@ actor TimelineActor {
         try timeline.extent().map { Date(ms: $0.fromMs)...Date(ms: $0.toMs) }
     }
 
+    /// CPU over all of `span`, for the strip.
+    func overview(_ span: ClosedRange<Date>) throws -> HistoryView {
+        try timeline.view(fromMs: span.lowerBound.ms, toMs: span.upperBound.ms, points: 400)
+    }
+
     /// The graph, and a line in it for each of `names`.
     func view(
         _ range: TimelineRange, names: [String], figure: Figure
@@ -86,10 +91,25 @@ final class TimelineModel {
         var all: [ProcessLine] = []
     }
 
+    /// Everything that was recorded, up to a week, for the strip.
+    struct Overview: Equatable {
+        let span: ClosedRange<Date>
+        let view: HistoryView
+        /// The CPU % that fills the strip's height. Most of the time a Mac is
+        /// nearly idle, which would be flat on a scale up to 100 %.
+        let top: Double
+
+        init(span: ClosedRange<Date>, view: HistoryView) {
+            (self.span, self.view) = (span, view)
+            top = min(max(view.points.lazy.map(\.cpuPct.max).max() ?? 0, 25), 100)
+        }
+    }
+
     private(set) var range: TimelineRange
     /// The part `graph` was read for; it trails `range` while loading.
     private(set) var shownRange: TimelineRange
     private(set) var graph: HistoryView?
+    private(set) var overview: Overview?
     /// Process names drawn as lines.
     private(set) var drawn = DrawnNames()
     /// What the graph shows of them.
@@ -176,7 +196,25 @@ final class TimelineModel {
     /// Shows `factor` times as much time. The moment at `share` of the
     /// graph's width stays where it is.
     func zoom(by factor: Double, at share: Double) async {
-        let next = range.zoomed(by: factor, at: share, limit: limit, earliest: recordingExtent?.lowerBound)
+        await show(range.zoomed(by: factor, at: share, limit: limit, earliest: recordingExtent?.lowerBound))
+    }
+
+    /// The strip's window or one of its edges was dragged, since `start`.
+    func drag(_ grip: TimelineRange.Grip, by seconds: TimeInterval, since start: TimelineRange) async {
+        guard let earliest = overview?.span.lowerBound else { return }
+        await show(start.dragged(grip, by: seconds, earliest: earliest, limit: limit, following: recording == nil))
+    }
+
+    /// Where a click in the strip puts the window.
+    func centered(on time: Date) -> TimelineRange {
+        range.centered(
+            on: time, earliest: overview?.span.lowerBound ?? range.from, limit: limit, following: recording == nil
+        )
+    }
+
+    /// Reads one graph at a time and skips the ranges that are out of date by
+    /// then, because the pointer moves faster than graphs can be read.
+    private func show(_ next: TimelineRange) async {
         guard next != range else { return }
         range = next
         zoomedAgain = true
@@ -197,10 +235,12 @@ final class TimelineModel {
     /// Keeps a range that ends now up to date, until cancelled.
     func follow() async {
         await load()
+        await loadOverview()
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(range.refreshSeconds))
             if Task.isCancelled { return }
             if range.follows { await goToNow() } else if isEmpty { await load() }
+            if overviewIsOld { await loadOverview() }
         }
     }
 
@@ -303,8 +343,9 @@ final class TimelineModel {
                 throw MetronError.History(message: "“\(url.lastPathComponent)” has no records.")
             }
             (recording, recordingExtent, selection, error) = (url, extent, .nothing, nil)
-            drawn = DrawnNames()
+            (drawn, overview) = (DrawnNames(), nil)
             await showAll()
+            await loadOverview()
         } catch {
             // Keep showing what was there.
             if let recording { try? await reader.open(recording: recording) } else { await reader.open(folder: folder) }
@@ -315,13 +356,36 @@ final class TimelineModel {
     func closeRecording() async {
         await reader.open(folder: folder)
         (recording, recordingExtent, selection, error) = (nil, nil, .nothing, nil)
-        drawn = DrawnNames()
+        (drawn, overview) = (DrawnNames(), nil)
         await go(TimelineRange(.hour, endingAt: now))
+        await loadOverview()
     }
 
     func dismissError() { error = nil }
 
     // MARK: Loading
+
+    /// A point of the strip is wide, so it is read again only now and then.
+    private var overviewIsOld: Bool {
+        guard let span = overview?.span else { return !isEmpty }
+        guard recording == nil else { return false }
+        let length = span.upperBound.timeIntervalSince(span.lowerBound)
+        return now.timeIntervalSince(span.upperBound) > min(max(length / 200, 30), 300)
+    }
+
+    /// Without it there is no strip, and everything else still works.
+    func loadOverview() async {
+        let asked = recording
+        guard let extent = try? await reader.extent() else { return overview = nil }
+        var span = extent
+        if asked == nil {
+            // At least an hour, at most a week, always up to now.
+            let from = max(extent.lowerBound, now.addingTimeInterval(-TimelineRange.Span.week.seconds))
+            span = min(from, now.addingTimeInterval(-TimelineRange.Span.hour.seconds))...now
+        }
+        guard let view = try? await reader.overview(span), asked == recording else { return }
+        overview = Overview(span: span, view: view)
+    }
 
     private func load() async {
         question += 1

@@ -367,6 +367,7 @@ import Testing
         let model = TimelineModel(folder: HistoryFixture.folder, clock: { Fixture.now })
         await model.goToNow()
         await prepare(model)
+        await model.loadOverview()
         return TimelineScreen(model: model)
     }
 

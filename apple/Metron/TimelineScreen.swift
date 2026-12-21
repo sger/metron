@@ -25,10 +25,13 @@ struct TimelineScreen: View {
                 NothingRecorded(recorder: recorder).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VSplitView {
-                    graphs
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .frame(minHeight: splits ? 270 : 200, idealHeight: splits ? 360 : 280, maxHeight: 560)
+                    VStack(spacing: 4) {
+                        graphs
+                        TimelineStrip(model: model)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: splits ? 275 : 232, idealHeight: splits ? 394 : 314, maxHeight: 600)
                     TimelineDetail(model: model)
                         .frame(maxWidth: .infinity, minHeight: 160, maxHeight: .infinity)
                 }
