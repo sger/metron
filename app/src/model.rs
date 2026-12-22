@@ -154,6 +154,45 @@ impl Model {
         }
     }
 
+    /// Opens or closes a row and every one below it.
+    pub fn open_all(&mut self, pid: i32, opens: bool) {
+        let mut next = vec![pid];
+        while let Some(pid) = next.pop() {
+            let children = self.arrangement.children(pid);
+            if children.is_empty() {
+                continue;
+            }
+            next.extend(children);
+            let is_app = self.arrangement.group(pid).is_some();
+            let (rows, belongs) = if is_app {
+                (&mut self.opened, opens)
+            } else {
+                (&mut self.closed, !opens)
+            };
+            if belongs {
+                rows.insert(pid);
+            } else {
+                rows.remove(&pid);
+            }
+        }
+        self.rearrange(false);
+    }
+
+    /// The row this one is below of.
+    pub fn row_above(&self, ix: usize) -> Option<usize> {
+        let depth = self.lines.get(ix)?.depth;
+        self.lines[..ix].iter().rposition(|l| l.depth < depth)
+    }
+
+    /// Pins every process with this name, or none of them any more.
+    pub fn toggle_pin(&mut self, name: &str) {
+        self.change(|s| {
+            if !s.pinned.remove(name) {
+                s.pinned.insert(name.to_owned());
+            }
+        });
+    }
+
     // What it shows
 
     /// The columns on screen, from left to right.
@@ -395,6 +434,31 @@ mod tests {
         let (pid, before) = (app.pid, model.lines.len());
         model.toggle(pid);
         assert!(model.lines.len() > before);
+    }
+
+    #[test]
+    fn a_row_opens_and_closes_with_everything_below_it() {
+        let mut model = filled();
+        let quill = 3010;
+        model.open_all(quill, false);
+        assert!([quill, 3200, 3305].iter().all(|p| model.closed.contains(p)));
+        // Opened by itself, what is below it is still closed.
+        model.toggle(quill);
+        let shell = model.lines.iter().position(|l| l.pid == 3200).unwrap();
+        assert!(!model.lines[shell].is_open);
+        let above = model.row_above(shell).unwrap();
+        assert_eq!(model.lines[above].pid, quill);
+        model.open_all(quill, true);
+        assert!(model.closed.is_empty());
+    }
+
+    #[test]
+    fn a_pin_holds_for_the_name() {
+        let mut model = filled();
+        model.toggle_pin("syncd");
+        assert!(model.arrangement.pinned().contains(&940));
+        model.toggle_pin("syncd");
+        assert!(!model.arrangement.pinned().contains(&940));
     }
 
     #[test]

@@ -12,9 +12,13 @@
 use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{AppContext, HeadlessAppContext, PlatformTextSystem, px, size};
+use gpui_kit::{
+    AnyWindowHandle, AppContext, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PlatformInput, PlatformTextSystem, point, px, size,
+};
 use image::RgbaImage;
 use metron_app::model::Model;
 use metron_app::{demo, icons, look, window::Main};
@@ -39,19 +43,37 @@ impl Pictures {
         &mut self,
         name: &str,
         modes: &[ThemeMode],
-        (width, height): (f32, f32),
+        room: (f32, f32),
         change: impl Fn(&mut Model),
+    ) {
+        self.shown(name, modes, room, change, |_, _| ());
+    }
+
+    /// The same, after the pointer did something in it.
+    fn shown(
+        &mut self,
+        name: &str,
+        modes: &[ThemeMode],
+        room: (f32, f32),
+        change: impl Fn(&mut Model),
+        act: fn(&mut HeadlessAppContext, AnyWindowHandle),
     ) {
         for &mode in modes {
             let name = format!("{name}.{}", if mode == DARK { "dark" } else { "light" });
             if self.words.is_empty() || self.words.iter().any(|w| name.contains(w.as_str())) {
-                let picture = self.draw(mode, (width, height), &change);
+                let picture = self.draw(mode, room, &change, act);
                 self.compare(&name, &picture);
             }
         }
     }
 
-    fn draw(&self, mode: ThemeMode, room: (f32, f32), change: &impl Fn(&mut Model)) -> RgbaImage {
+    fn draw(
+        &self,
+        mode: ThemeMode,
+        room: (f32, f32),
+        change: &impl Fn(&mut Model),
+        act: fn(&mut HeadlessAppContext, AnyWindowHandle),
+    ) -> RgbaImage {
         let assets = Arc::new(icons::Assets);
         let mut cx = HeadlessAppContext::with_platform(self.text.clone(), assets, || {
             gpui_platform::current_headless_renderer()
@@ -71,14 +93,9 @@ impl Pictures {
         });
         let window = opened.expect("a window in memory").into();
         // Pictures of apps come with the second frame.
-        for _ in 0..2 {
-            cx.run_until_parked();
-            cx.update_window(window, |_, window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
-            })
-            .expect("the window is open");
-        }
+        frame(&mut cx, window);
+        frame(&mut cx, window);
+        act(&mut cx, window);
         cx.capture_screenshot(window).expect("a picture")
     }
 
@@ -101,6 +118,53 @@ impl Pictures {
         std::fs::create_dir_all(place.parent().expect("a folder")).expect("a folder");
         new.save(place).expect("the picture can be saved");
     }
+}
+
+fn frame(cx: &mut HeadlessAppContext, window: AnyWindowHandle) {
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    })
+    .expect("the window is open");
+}
+
+/// Clicks there, or lets the pointer rest until a tooltip comes.
+fn point_at(cx: &mut HeadlessAppContext, window: AnyWindowHandle, at: (f32, f32), clicks: bool) {
+    let position = point(px(at.0), px(at.1));
+    let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+    let mut events = vec![PlatformInput::MouseMove(MouseMoveEvent {
+        position,
+        modifiers,
+        pressed_button: None,
+    })];
+    if clicks {
+        events.push(PlatformInput::MouseDown(MouseDownEvent {
+            position,
+            modifiers,
+            button,
+            click_count: 1,
+            first_mouse: false,
+        }));
+        events.push(PlatformInput::MouseUp(MouseUpEvent {
+            position,
+            modifiers,
+            button,
+            click_count: 1,
+        }));
+    }
+    for event in events {
+        cx.update_window(window, |_, window, cx| {
+            window.dispatch_event(event, cx);
+        })
+        .expect("the window is open");
+        frame(cx, window);
+    }
+    if !clicks {
+        cx.advance_clock(Duration::from_secs(2));
+    }
+    frame(cx, window);
+    frame(cx, window);
 }
 
 fn is_same(old: &RgbaImage, new: &RgbaImage) -> bool {
@@ -143,6 +207,40 @@ fn draw_all(p: &mut Pictures) {
         without_graph(m);
         m.change(|s| (s.shades_cells, s.highlights_changes) = (false, false));
     });
+    p.window("list-arranged", &[LIGHT], list, |m| {
+        without_graph(m);
+        m.change(|s| {
+            s.arrange_columns(&[
+                Column::Name,
+                Column::Footprint,
+                Column::Cpu,
+                Column::History,
+                Column::TopTier,
+                Column::Gpu,
+                Column::Network,
+                Column::Energy,
+            ]);
+            s.widths.insert(Column::Footprint, 150.);
+        });
+    });
+    p.shown(
+        "list-selected",
+        &[LIGHT, DARK],
+        list,
+        without_graph,
+        |cx, window| {
+            point_at(cx, window, (200., 285.), true);
+        },
+    );
+    p.shown(
+        "list-tip",
+        &[LIGHT, DARK],
+        list,
+        without_graph,
+        |cx, window| {
+            point_at(cx, window, (120., 285.), false);
+        },
+    );
     p.window("list-everything", &[LIGHT, DARK], (1960., 520.), |m| {
         without_graph(m);
         m.change(|s| s.show_columns(Preset::Everything));

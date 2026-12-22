@@ -4,23 +4,29 @@
 mod bar;
 mod graph;
 mod list;
+mod menu;
 mod place;
 mod status;
 #[cfg(test)]
 mod tests;
 mod tiles;
+mod tip;
+
+use std::ops::Range;
+use std::path::Path;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::table::{DataTable, TableEvent, TableState};
+use gpui_kit::component::table::{DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme, Sizable, Size as Scale, Theme};
 use gpui_kit::*;
 
 use crate::look;
 use crate::menus::{self, Checks};
-use crate::model::Model;
+use crate::model::{Line, Model};
 use crate::sampling::Sampling;
 use graph::Graph;
-use list::{List, ShowPreset, ToggleColumn};
+use list::List;
+use menu::{CopyText, Reveal, ShowPreset, ToggleColumn, TogglePin};
 use status::Status;
 use tiles::Tiles;
 
@@ -53,9 +59,10 @@ impl Main {
         list.fit(window.viewport_size().width, cx);
         let table = cx.new(|cx| {
             TableState::new(list, window, cx)
-                .col_movable(false)
+                .col_movable(true)
                 .col_selectable(false)
                 .sortable(false)
+                .loop_selection(false)
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Name, app or cpu:>50"));
         let watch = vec![
@@ -127,6 +134,9 @@ impl Main {
 
     fn update_list(&mut self, cx: &mut Context<Self>) {
         self.table.update(cx, |t, cx| {
+            let count = 0..t.delegate().columns_count(cx);
+            let drawn = || count.map(|ix| t.col_width(ix)).collect();
+            t.delegate_mut().drawn = cx.has_active_drag().then(drawn).flatten();
             t.delegate_mut().sync(cx);
             t.refresh(cx);
             // The table forgets a row that is gone without saying so.
@@ -160,6 +170,43 @@ impl Main {
             }
             _ => {}
         }
+    }
+
+    /// The selected row, if it can be seen.
+    fn selected(&self, cx: &App) -> Option<(usize, Line)> {
+        let row = self.table.read(cx).selected_row()?;
+        Some((row, *self.model.read(cx).lines.get(row)?))
+    }
+
+    fn close_row(&mut self, cx: &mut Context<Self>) {
+        let Some((row, line)) = self.selected(cx) else {
+            return;
+        };
+        if line.is_open {
+            self.tell(cx, |m| m.toggle(line.pid));
+        } else if let Some(above) = self.model.read(cx).row_above(row) {
+            self.table.update(cx, |t, cx| {
+                t.set_selected_row(above, cx);
+                if above < t.visible_range().rows().start {
+                    t.scroll_to_row(above, cx);
+                }
+            });
+        }
+    }
+
+    fn open_all(&mut self, opens: bool, cx: &mut Context<Self>) {
+        if let Some((_, line)) = self.selected(cx) {
+            self.tell(cx, |m| m.open_all(line.pid, opens));
+        }
+    }
+
+    /// To the row that `to` picks, given those on screen and the last one.
+    fn scroll(&mut self, to: fn(&Range<usize>, usize) -> usize, cx: &mut Context<Self>) {
+        let last = self.model.read(cx).lines.len().saturating_sub(1);
+        self.table.update(cx, |t, cx| {
+            let row = to(t.visible_range().rows(), last);
+            t.scroll_to_row(row.min(last), cx);
+        });
     }
 
     /// Graph and tiles, and the edge below them that makes them higher.
@@ -283,6 +330,34 @@ impl Main {
             this.search
                 .update(cx, |search, cx| search.focus(window, cx));
         }))
+        .on_action(cx.listener(|this, pin: &TogglePin, _, cx| {
+            this.tell(cx, |m| m.toggle_pin(&pin.0));
+        }))
+        .on_action(|file: &Reveal, _, cx| cx.reveal_path(Path::new(&file.0)))
+        .on_action(|text: &CopyText, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.0.clone()));
+        })
+        .on_action(cx.listener(|this, _: &menus::OpenRow, _, cx| {
+            if let Some((_, line)) = this.selected(cx)
+                && line.has_children
+                && !line.is_open
+            {
+                this.tell(cx, |m| m.toggle(line.pid));
+            }
+        }))
+        .on_action(cx.listener(|this, _: &menus::CloseRow, _, cx| this.close_row(cx)))
+        .on_action(cx.listener(|this, _: &menus::OpenAll, _, cx| this.open_all(true, cx)))
+        .on_action(cx.listener(|this, _: &menus::CloseAll, _, cx| this.open_all(false, cx)))
+        .on_action(cx.listener(|this, _: &menus::ScrollToTop, _, cx| this.scroll(|_, _| 0, cx)))
+        .on_action(cx.listener(|this, _: &menus::ScrollToEnd, _, cx| {
+            this.scroll(|_, last| last, cx);
+        }))
+        .on_action(cx.listener(|this, _: &menus::ScrollUp, _, cx| {
+            this.scroll(|seen, _| (seen.start + 1).saturating_sub(seen.len()), cx);
+        }))
+        .on_action(cx.listener(|this, _: &menus::ScrollDown, _, cx| {
+            this.scroll(|seen, _| seen.end.saturating_sub(1), cx);
+        }))
         .on_action(|_: &menus::CloseWindow, window, _| window.remove_window())
         .on_action(|_: &menus::Minimize, window, _| window.minimize_window())
         .on_action(|_: &menus::Zoom, window, _| window.zoom_window())
@@ -311,6 +386,18 @@ impl Render for Main {
             .id("list")
             .flex_1()
             .min_h_0()
+            // Rows and headers keep their clicks, so this one was below them.
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.table.update(cx, |t, cx| t.clear_selection(cx));
+            }))
+            // The frame around a row is only for its menu. While that is
+            // open, the pointer isn't heard here.
+            .on_mouse_move(cx.listener(|this, _, _, cx| {
+                if this.table.read(cx).right_clicked_row().is_some() {
+                    this.table
+                        .update(cx, |t, cx| t.set_right_clicked_row(None, cx));
+                }
+            }))
             // Space holds the order, as long as nothing is being typed.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let key = &event.keystroke;

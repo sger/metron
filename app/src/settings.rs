@@ -121,6 +121,19 @@ impl Settings {
         Column::ALL.iter().all(is_as_wanted)
     }
 
+    /// Puts the columns on screen into this order. The hidden ones keep
+    /// their places among them.
+    pub fn arrange_columns(&mut self, shown: &[Column]) {
+        let mut next = shown.iter();
+        for column in &mut self.columns {
+            if shown.contains(column)
+                && let Some(new) = next.next()
+            {
+                *column = *new;
+            }
+        }
+    }
+
     pub fn toggle_column(&mut self, column: Column) {
         if column != Column::Name && !self.hidden_columns.remove(&column) {
             self.hidden_columns.insert(column);
@@ -216,6 +229,17 @@ mod tests {
         assert!(!settings.hidden_columns.contains(&Column::Name));
         assert!(settings.hidden_columns.contains(&Column::Pid));
         assert_eq!(Settings::read("not JSON"), Settings::default());
+    }
+
+    #[test]
+    fn hidden_columns_keep_their_places() {
+        use Column::{Cpu, CpuAvg, History, Name, Pid};
+        let mut settings = Settings {
+            columns: vec![Name, Pid, Cpu, CpuAvg, History],
+            ..Settings::default()
+        };
+        settings.arrange_columns(&[History, Name, Cpu]);
+        assert_eq!(settings.columns, [History, Pid, Name, CpuAvg, Cpu]);
     }
 
     #[test]

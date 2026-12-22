@@ -1,18 +1,19 @@
 //! The process list on screen. The model says which rows there are; this
 //! decides how wide the columns are and draws the cells.
 
-use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::table::{Column as TableColumn, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme, SelectionKey};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use metron_sampler::ProcessRow;
 use metron_view::history::{ProcessHistory, cpu_top};
-use metron_view::{Column, ColumnWidths, Preset, columns, format};
+use metron_view::{Column, ColumnWidths, columns, format};
 
 use crate::draw::{self, Ink, Line, even_digits, points};
 use crate::icons::{AppIcons, icon};
 use crate::model::{Line as Row, Model};
+use crate::window::menu;
+use crate::window::tip::{self, Tip};
 
 /// Room for the totals above the columns' names.
 pub const HEADER: f32 = 44.;
@@ -20,16 +21,7 @@ pub const HEADER: f32 = 44.;
 const INSET: Pixels = px(7.);
 /// What keeps a column apart from the next one.
 const GAP: f64 = 6.;
-
-/// Shows exactly these columns.
-#[derive(Clone, PartialEq, Action)]
-#[action(namespace = metron, no_json)]
-pub struct ShowPreset(pub Preset);
-
-/// Shows or hides one.
-#[derive(Clone, PartialEq, Action)]
-#[action(namespace = metron, no_json)]
-pub struct ToggleColumn(pub Column);
+const WIDEST: Pixels = px(1000.);
 
 pub struct List {
     model: Entity<Model>,
@@ -39,6 +31,9 @@ pub struct List {
     /// How wide the window is, and how much that stretches the columns.
     room: f64,
     stretch: f64,
+    /// The widths on screen while the user drags an edge or a column. A new
+    /// sample would put them back otherwise.
+    pub drawn: Option<Vec<Pixels>>,
     pub selected: Option<i32>,
     icons: AppIcons,
 }
@@ -72,6 +67,7 @@ impl List {
             widths: ColumnWidths::new(Default::default(), Default::default()),
             room: 0.,
             stretch: 1.,
+            drawn: None,
             selected: None,
             icons: AppIcons::default(),
         }
@@ -81,9 +77,13 @@ impl List {
     pub fn sync(&mut self, cx: &App) {
         let model = self.model.read(cx);
         let (columns, chosen) = (model.columns(), &model.settings().widths);
-        if columns != self.columns || chosen != self.widths.chosen() {
+        if chosen != self.widths.chosen() || self.columns.is_empty() {
             let usual = Column::ALL.map(|c| (c, usual_width(c)));
             self.widths = ColumnWidths::new(usual.into(), chosen.clone());
+        }
+        // Not for another width alone: the column would jump when the user
+        // lets go of its edge.
+        if columns != self.columns {
             self.columns = columns;
             self.stretch = self.widths.stretch(&self.columns, GAP, self.room);
         }
@@ -128,21 +128,50 @@ impl List {
         Some((line, model.arrangement.shown(line.pid)?))
     }
 
-    /// Which columns to show.
-    fn column_menu(&self, cx: &App) -> NativeMenu {
-        let settings = self.model.read(cx).settings();
-        let mut menu = NativeMenu::new();
-        for preset in Preset::ALL {
-            let action = Box::new(ShowPreset(preset));
-            menu = menu.menu_with_check(preset.title(), settings.shows(preset), action);
-        }
-        menu = menu.separator();
-        for column in Column::ALL.into_iter().filter(|c| *c != Column::Name) {
-            let is_shown = !settings.hidden_columns.contains(&column);
-            let action = Box::new(ToggleColumn(column));
-            menu = menu.menu_with_check(self.title(column, cx), is_shown, action);
-        }
-        menu
+    /// How wide a column has to be for its longest text.
+    fn longest(&self, column: Column, window: &Window, cx: &App) -> f32 {
+        let model = self.model.read(cx);
+        let wide = |text: &str, size: f32, weight: FontWeight| {
+            let mut font = font(cx.theme().font_family.clone());
+            (font.weight, font.features) = (weight, even_digits());
+            let run = TextRun {
+                len: text.len(),
+                font,
+                color: black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let text = SharedString::from(text.replace('\n', " "));
+            let line = window
+                .text_system()
+                .shape_line(text, px(size), &[run], None);
+            f32::from(line.width())
+        };
+        let plain = |text: &str| wide(text, 12., FontWeight::NORMAL);
+        let inset = 2. * f32::from(INSET);
+        let cells = model.lines.iter().filter_map(|line| {
+            let row = model.arrangement.shown(line.pid)?;
+            if column != Column::Name {
+                let is_exited = model.arrangement.is_exited(line.pid);
+                return Some(plain(&text(column, row, is_exited)) + inset);
+            }
+            // What `name_cell` puts next to each other.
+            let title = model.arrangement.title(line.pid);
+            let is_pinned = model.arrangement.pinned().contains(&line.pid);
+            let badge = title.badge.map_or(0., |b| {
+                7. + (wide(&b, 10., FontWeight::NORMAL) + 10.).max(17.)
+            });
+            let detail = title.detail.map_or(0., |d| 9.5 + plain(&d));
+            let before = 17. + 14. * f32::from(line.depth) + 16. + 6.;
+            let pin = if is_pinned { 13. } else { 0. };
+            let name = wide(&title.name, 12., draw::MEDIUM);
+            Some(before + pin + name + badge + detail + f32::from(INSET))
+        });
+        let title = wide(&self.title(column, cx), 11., FontWeight::SEMIBOLD) + 12. + inset;
+        let total = model.totals.get(&column);
+        let total = total.map_or(0., |t| wide(&t.text, 13., draw::MEDIUM) + inset);
+        cells.fold(title.max(total), f32::max)
     }
 
     fn name_cell(&mut self, line: Row, cx: &mut Context<TableState<Self>>) -> Div {
@@ -183,11 +212,16 @@ impl List {
                 .items_center()
                 .justify_center()
                 .child(icon(side, 11., grey))
-                .on_click(cx.listener(move |table, _, _, cx| {
+                .on_click(cx.listener(move |table, event: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     let model = table.delegate().model.clone();
+                    let is_all = event.modifiers().alt;
                     model.update(cx, |model, cx| {
-                        model.toggle(line.pid);
+                        if is_all {
+                            model.open_all(line.pid, !line.is_open);
+                        } else {
+                            model.toggle(line.pid);
+                        }
                         cx.notify();
                     });
                 }))
@@ -300,9 +334,43 @@ impl TableDelegate for List {
 
     fn column(&self, ix: usize, cx: &App) -> TableColumn {
         let column = self.columns[ix];
+        let drawn = self.drawn.as_ref().and_then(|widths| widths.get(ix));
+        // Stretched like the column, or it would grow when let go.
+        let least = (ColumnWidths::minimum(column) * self.stretch).floor() + gap(ix);
         TableColumn::new(format!("{column:?}"), self.title(column, cx))
-            .width(self.width(ix))
+            .width(drawn.copied().unwrap_or_else(|| self.width(ix)))
+            .min_width(px(least as f32))
+            .max_width(WIDEST)
             .p_0()
+    }
+
+    fn move_column(
+        &mut self,
+        from: usize,
+        to: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+        let column = self.columns.remove(from);
+        self.columns.insert(to, column);
+        self.model.update(cx, |model, cx| {
+            model.change(|s| s.arrange_columns(&self.columns));
+            cx.notify();
+        });
+    }
+
+    /// After a double click on a column's edge.
+    fn fit_column(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Option<Pixels> {
+        let column = self.columns[ix];
+        if column == Column::History {
+            return Some(px((usual_width(column) + gap(ix)) as f32));
+        }
+        Some(px(self.longest(column, window, cx)).ceil())
     }
 
     fn render_th(
@@ -315,6 +383,7 @@ impl TableDelegate for List {
         let name = self.title(column, cx);
         let model = self.model.read(cx);
         let total = model.totals.get(&column).map(|t| t.text.clone());
+        let help = column.help(model.top_tier());
         let is_sorted = model.settings().sort == column;
         let ink = cx.theme().foreground;
         let grey = cx.theme().muted_foreground;
@@ -349,6 +418,7 @@ impl TableDelegate for List {
             .size_full()
             .relative()
             .on_click(cx.listener(move |table, _, _, cx| {
+                cx.stop_propagation();
                 table.delegate().model.clone().update(cx, |model, cx| {
                     model.sort(column);
                     cx.notify();
@@ -358,10 +428,11 @@ impl TableDelegate for List {
                 MouseButton::Right,
                 cx.listener(|table, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    let menu = table.delegate().column_menu(cx);
+                    let menu = menu::columns(table.delegate().model.read(cx));
                     menu.show(event.position, window, cx);
                 }),
             )
+            .when_some(help, |d, help| d.tip(move |_| Some(help.clone())))
             .child(
                 line(6.)
                     .text_size(px(13.))
@@ -393,6 +464,17 @@ impl TableDelegate for List {
         let Some(line) = model.lines.get(ix) else {
             return row;
         };
+        let pid = line.pid;
+        let row = row.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |table, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                table.set_right_clicked_row(Some(ix), cx);
+                if let Some(entries) = menu::row(table.delegate().model.read(cx), pid) {
+                    menu::native(entries).show(event.position, window, cx);
+                }
+            }),
+        );
         let highlights = model.settings().highlights_changes;
         let tint = if highlights && model.arrangement.is_exited(line.pid) {
             Ink::Red
@@ -421,19 +503,37 @@ impl TableDelegate for List {
             .text_size(px(12.))
             .line_height(px(16.));
         let Some((line, row)) = self.row(row_ix, cx) else {
-            return cell;
+            return cell.into_any_element();
         };
         let is_selected = self.selected == Some(line.pid);
         let cell = cell.when(is_selected, |d| d.text_color(white()));
         let column = self.columns[ix];
-        match column {
-            Column::Name => return cell.px_0().child(self.name_cell(line, cx)),
-            Column::History => return self.history_cell(cell, line.pid, cx),
-            _ => {}
-        }
         let model = self.model.read(cx);
         let is_dimmed = is_dimmed(model, line.pid, row);
-        let text = text(column, row, model.arrangement.is_exited(line.pid));
+        let text = match column {
+            Column::Name | Column::History => String::new(),
+            _ => text(column, row, model.arrangement.is_exited(line.pid)),
+        };
+        let has_tip = tip::has_text(model, column, row, &text);
+        let with_tip = |cell: Div, model: &Entity<Model>| {
+            if !has_tip {
+                return cell.into_any_element();
+            }
+            let model = model.clone();
+            let tip = move |cx: &App| tip::text(model.read(cx), column, line.pid);
+            let id = ("tip", line.pid as u32 as u64);
+            cell.id(id).tip(tip).into_any_element()
+        };
+        match column {
+            Column::Name => {
+                let cell = cell.px_0().child(self.name_cell(line, cx));
+                return with_tip(cell, &self.model);
+            }
+            Column::History => {
+                return with_tip(self.history_cell(cell, line.pid, cx), &self.model);
+            }
+            _ => {}
+        }
         // Dimmed text on a shade is hard to read, and a green row is about
         // being new.
         let is_plain = !is_dimmed && !is_selected && !model.is_fresh(line.pid);
@@ -443,13 +543,15 @@ impl TableDelegate for List {
             0
         };
         let is_grey = is_dimmed || (column.is_numeric() && format::is_nothing(&text));
-        cell.font_features(even_digits())
+        let cell = cell
+            .font_features(even_digits())
             .when(column.is_numeric(), |d| d.justify_end())
             .when(shade > 0, |d| d.bg(draw::shade(shade, cx)))
             .when(is_grey && !is_selected, |d| {
                 d.text_color(cx.theme().muted_foreground)
             })
-            .child(div().min_w_0().truncate().child(text))
+            .child(div().min_w_0().truncate().child(text));
+        with_tip(cell, &self.model)
     }
 
     fn render_empty(

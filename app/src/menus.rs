@@ -1,7 +1,7 @@
 //! The menu bar and the keys.
 
 use gpui_kit::component::input;
-use gpui_kit::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
+use gpui_kit::{App, KeyBinding, Menu, MenuItem, NoAction, OsAction, SystemMenuType, actions};
 
 use crate::model::Model;
 use crate::{HOME, NAME, sys};
@@ -25,6 +25,15 @@ actions!(
         ToggleShades,
         ToggleHold,
         ToggleGraph,
+        // In the list, not in a menu.
+        OpenRow,
+        CloseRow,
+        OpenAll,
+        CloseAll,
+        ScrollToTop,
+        ScrollToEnd,
+        ScrollUp,
+        ScrollDown,
     ]
 );
 
@@ -46,6 +55,19 @@ pub fn init(cx: &mut App) {
         "cmd-f" => Find,
         "alt-cmd-g" => ToggleGraph,
     );
+    // As in the lists of macOS, instead of the table's own.
+    let list = Some("DataTable");
+    cx.bind_keys([
+        KeyBinding::new("right", OpenRow, list),
+        KeyBinding::new("left", CloseRow, list),
+        KeyBinding::new("alt-right", OpenAll, list),
+        KeyBinding::new("alt-left", CloseAll, list),
+        KeyBinding::new("home", ScrollToTop, list),
+        KeyBinding::new("end", ScrollToEnd, list),
+        KeyBinding::new("pageup", ScrollUp, list),
+        KeyBinding::new("pagedown", ScrollDown, list),
+        KeyBinding::new("escape", NoAction {}, list),
+    ]);
     cx.on_action(|_: &About, _| sys::show_about());
     cx.on_action(|_: &Updates, cx| cx.open_url(&format!("{HOME}/releases")));
     cx.on_action(|_: &Help, cx| cx.open_url(&format!("{HOME}#readme")));
