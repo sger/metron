@@ -1,0 +1,21 @@
+[package]
+name = "metron-view"
+description = "What Metron's app shows and how it says it: the process list, search, totals, histories and texts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+metron-sampler.workspace = true
+metron-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Time zones, for labels such as "Yesterday 23:30".
+jiff.workspace = true
+
+[lints]
+workspace = true

@@ -101,7 +101,7 @@ It ships as a zip and through winget.
 The Mac app is rewritten in Rust with GPUI Kit, so that macOS, Windows and Linux share one interface. The sampler, the CLI, the recorder and every file format stay as they are.
 
 - **Why:** a prototype of the main window used about half the CPU of the SwiftUI app and a fifth of its CPU power, measured side by side on an M5 Pro. The prototype does less than the app, so the cost is measured again at every step.
-- **Shared logic first:** search, sorting, the process tree, totals and the Timeline's ranges move from Swift to a Rust crate, with their tests.
+- **Shared logic first** *(done)*: search, sorting, the process tree, totals and the Timeline's ranges are now also in a Rust crate, `metron-view`, with their tests. A test compares its results with the Swift code's.
 - **Then the app:** the main window, the Timeline, Insights, settings, alerts, the menu-bar item and the background recorder.
 - **Nothing is lost:** the SwiftUI app stays the released one until every feature of 0.3.0 works in the new one.
 
