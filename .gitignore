@@ -21,3 +21,6 @@ apple/MetronKit/.ffi-stamp
 
 # Release artifacts (scripts/package-app.sh)
 dist/
+
+# The GPUI app, a workspace of its own
+/app/target

@@ -1,0 +1,135 @@
+//! The menu bar and the keys.
+
+use gpui_kit::component::input;
+use gpui_kit::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
+
+use crate::model::Model;
+use crate::{HOME, NAME, sys};
+
+actions!(
+    metron,
+    [
+        About,
+        Updates,
+        Help,
+        Quit,
+        Hide,
+        HideOthers,
+        ShowAll,
+        CloseWindow,
+        Minimize,
+        Zoom,
+        FullScreen,
+        Find,
+        ToggleHighlights,
+        ToggleShades,
+        ToggleHold,
+        ToggleGraph,
+    ]
+);
+
+/// The keys, and what needs no window.
+pub fn init(cx: &mut App) {
+    let key = |keys| (keys, None::<&str>);
+    macro_rules! bind {
+        ($($keys:literal => $action:expr),* $(,)?) => {
+            cx.bind_keys([$(KeyBinding::new(key($keys).0, $action, key($keys).1)),*])
+        };
+    }
+    bind!(
+        "cmd-q" => Quit,
+        "cmd-h" => Hide,
+        "alt-cmd-h" => HideOthers,
+        "cmd-w" => CloseWindow,
+        "cmd-m" => Minimize,
+        "ctrl-cmd-f" => FullScreen,
+        "cmd-f" => Find,
+        "alt-cmd-g" => ToggleGraph,
+    );
+    cx.on_action(|_: &About, _| sys::show_about());
+    cx.on_action(|_: &Updates, cx| cx.open_url(&format!("{HOME}/releases")));
+    cx.on_action(|_: &Help, cx| cx.open_url(&format!("{HOME}#readme")));
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+}
+
+/// What has a check mark. The menu bar is only built again when it changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Checks {
+    highlights: bool,
+    shades: bool,
+    holds: bool,
+}
+
+impl Checks {
+    pub fn of(model: &Model) -> Self {
+        Self {
+            highlights: model.settings().highlights_changes,
+            shades: model.settings().shades_cells,
+            holds: model.holds_order(),
+        }
+    }
+}
+
+pub fn show(checks: Checks, cx: &App) {
+    let menu = |name: &'static str, items| Menu::new(name).items(items);
+    let checked = |item: MenuItem, on| item.checked(on);
+    cx.set_menus([
+        menu(
+            NAME,
+            vec![
+                MenuItem::action(format!("About {NAME}"), About),
+                MenuItem::action("Check for Updates…", Updates),
+                MenuItem::separator(),
+                MenuItem::os_submenu("Services", SystemMenuType::Services),
+                MenuItem::separator(),
+                MenuItem::action(format!("Hide {NAME}"), Hide),
+                MenuItem::action("Hide Others", HideOthers),
+                MenuItem::action("Show All", ShowAll),
+                MenuItem::separator(),
+                MenuItem::action(format!("Quit {NAME}"), Quit),
+            ],
+        ),
+        menu("File", vec![MenuItem::action("Close", CloseWindow)]),
+        menu(
+            "Edit",
+            vec![
+                MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
+                MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", input::Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
+                MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
+                MenuItem::separator(),
+                MenuItem::action("Find", Find),
+            ],
+        ),
+        menu(
+            "View",
+            vec![
+                checked(
+                    MenuItem::action("Highlight New and Exited Processes", ToggleHighlights),
+                    checks.highlights,
+                ),
+                checked(
+                    MenuItem::action("Shade Busy Cells", ToggleShades),
+                    checks.shades,
+                ),
+                checked(MenuItem::action("Hold Order", ToggleHold), checks.holds),
+                MenuItem::separator(),
+                MenuItem::action("Enter Full Screen", FullScreen),
+            ],
+        ),
+        menu(
+            "Window",
+            vec![
+                MenuItem::action("Minimize", Minimize),
+                MenuItem::action("Zoom", Zoom),
+            ],
+        ),
+        menu("Help", vec![MenuItem::action(format!("{NAME} Help"), Help)]),
+    ]);
+}

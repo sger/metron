@@ -1,0 +1,232 @@
+//! What Metron remembers between launches: a JSON file of its own in the
+//! user's Application Support folder.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use metron_view::{Column, Layout, Preset, Scope};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub scope: Scope,
+    pub layout: Layout,
+    pub sort: Column,
+    pub ascending: bool,
+    /// Process names kept at the top.
+    pub pinned: BTreeSet<String>,
+    /// Tint new processes and keep ended ones for a moment.
+    pub highlights_changes: bool,
+    /// Shade the list's cells by how much a process uses.
+    pub shades_cells: bool,
+    pub shows_graph: bool,
+    pub graph_height: f32,
+    /// Every column in its place, also those that are hidden.
+    pub columns: Vec<Column>,
+    pub hidden_columns: BTreeSet<Column>,
+    /// What the user chose; see [`metron_view::ColumnWidths`].
+    pub widths: BTreeMap<Column, f64>,
+    pub window: Option<Frame>,
+}
+
+/// Where the window was, from the upper left corner of its screen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Frame {
+    /// Which screen, as the system names it.
+    pub screen: Option<String>,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let mut settings = Self {
+            scope: Scope::default(),
+            layout: Layout::default(),
+            sort: Column::Cpu,
+            ascending: false,
+            pinned: BTreeSet::new(),
+            highlights_changes: true,
+            shades_cells: true,
+            shows_graph: true,
+            graph_height: 190.0,
+            columns: Column::ALL.to_vec(),
+            hidden_columns: BTreeSet::new(),
+            widths: BTreeMap::new(),
+            window: None,
+        };
+        settings.show_columns(Preset::Essential);
+        settings
+    }
+}
+
+impl Settings {
+    /// Reads what [`Self::text`] wrote. What this version doesn't know or
+    /// can't read is left out, so one odd entry never costs the others.
+    pub fn read(text: &str) -> Self {
+        let mut settings = Self::default();
+        let Ok(serde_json::Value::Object(saved)) = serde_json::from_str(text) else {
+            return settings;
+        };
+        for (key, value) in saved {
+            let Ok(mut all) = serde_json::to_value(&settings) else {
+                continue;
+            };
+            all[key] = value;
+            if let Ok(read) = serde_json::from_value(all) {
+                settings = read;
+            }
+        }
+        settings.repair();
+        settings
+    }
+
+    pub fn text(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+
+    /// Columns that joined since it was saved stand at the end, hidden.
+    fn repair(&mut self) {
+        let mut seen = BTreeSet::new();
+        self.columns.retain(|column| seen.insert(*column));
+        for column in Column::ALL {
+            if !seen.contains(&column) {
+                self.columns.push(column);
+                self.hidden_columns.insert(column);
+            }
+        }
+        // The list needs it to open and close rows.
+        self.hidden_columns.remove(&Column::Name);
+        if !self.graph_height.is_finite() {
+            self.graph_height = Self::default().graph_height;
+        }
+    }
+
+    pub fn show_columns(&mut self, preset: Preset) {
+        let shown = preset.columns();
+        self.hidden_columns = Column::ALL
+            .into_iter()
+            .filter(|column| !shown.contains(column))
+            .collect();
+    }
+
+    /// Whether exactly these are shown.
+    pub fn shows(&self, preset: Preset) -> bool {
+        let shown = preset.columns();
+        let is_as_wanted = |c: &Column| shown.contains(c) != self.hidden_columns.contains(c);
+        Column::ALL.iter().all(is_as_wanted)
+    }
+
+    pub fn toggle_column(&mut self, column: Column) {
+        if column != Column::Name && !self.hidden_columns.remove(&column) {
+            self.hidden_columns.insert(column);
+        }
+    }
+}
+
+/// The settings on disk.
+#[derive(Debug, Default)]
+pub struct SettingsFile {
+    /// `None` keeps nothing, for tests and made-up data.
+    path: Option<PathBuf>,
+    /// What the file says.
+    saved: String,
+}
+
+impl SettingsFile {
+    /// `~/Library/Application Support/Metron Next/settings.json`.
+    pub fn usual_place() -> Option<PathBuf> {
+        let home = std::env::home_dir()?;
+        let folder = home.join("Library/Application Support").join(crate::NAME);
+        Some(folder.join("settings.json"))
+    }
+
+    pub fn open(path: Option<PathBuf>) -> (Self, Settings) {
+        let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+        let saved = text.unwrap_or_default();
+        let settings = Settings::read(&saved);
+        (Self { path, saved }, settings)
+    }
+
+    /// Writes them if they changed.
+    pub fn save(&mut self, settings: &Settings) -> io::Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let text = settings.text();
+        if text != self.saved {
+            replace(path, &text)?;
+            self.saved = text;
+        }
+        Ok(())
+    }
+}
+
+/// All at once, so that a crash never leaves half a file.
+fn replace(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let new = path.with_extension("new");
+    std::fs::write(&new, text)?;
+    std::fs::rename(&new, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Frame, Settings, SettingsFile};
+    use metron_view::{Column, Layout, Preset};
+
+    #[test]
+    fn they_come_back_as_they_were_saved() {
+        let folder = std::env::temp_dir().join(format!("metron-settings-{}", std::process::id()));
+        let path = Some(folder.join("deeper/settings.json"));
+        let (mut file, mut settings) = SettingsFile::open(path.clone());
+        assert_eq!(settings, Settings::default());
+        settings.layout = Layout::Apps;
+        settings.pinned.insert("compiler".into());
+        settings.widths.insert(Column::DiskIo, 120.0);
+        settings.toggle_column(Column::Pid);
+        settings.window = Some(Frame {
+            screen: None,
+            x: 10.0,
+            y: -20.5,
+            width: 1300.0,
+            height: 700.0,
+        });
+        file.save(&settings).unwrap();
+        assert_eq!(SettingsFile::open(path).1, settings);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_entry_that_cannot_be_read_costs_only_itself() {
+        let text = r#"{"layout": "hexagons", "scope": "active", "later": 1, "ascending": true,
+                       "columns": ["cpu", "name", "cpu"], "hiddenColumns": ["name"]}"#;
+        let settings = Settings::read(text);
+        assert_eq!(settings.layout, Layout::Tree);
+        assert_eq!(settings.scope, metron_view::Scope::Active);
+        assert!(settings.ascending);
+        assert_eq!(settings.columns[..2], [Column::Cpu, Column::Name]);
+        assert_eq!(settings.columns.len(), Column::ALL.len());
+        assert!(!settings.hidden_columns.contains(&Column::Name));
+        assert!(settings.hidden_columns.contains(&Column::Pid));
+        assert_eq!(Settings::read("not JSON"), Settings::default());
+    }
+
+    #[test]
+    fn a_preset_is_recognised() {
+        let mut settings = Settings::default();
+        assert!(settings.shows(Preset::Essential));
+        settings.toggle_column(Column::Nice);
+        assert!(!settings.shows(Preset::Essential));
+        settings.show_columns(Preset::Everything);
+        assert!(settings.shows(Preset::Everything) && settings.hidden_columns.is_empty());
+        settings.toggle_column(Column::Name);
+        assert!(settings.hidden_columns.is_empty(), "the name always stays");
+    }
+}
