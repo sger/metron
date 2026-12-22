@@ -6,6 +6,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod actions;
 pub mod demo;
 mod draw;
 pub mod feed;
@@ -27,6 +28,7 @@ use gpui_kit::{App, AppContext, Bounds, Entity, TaskExt, WindowBounds, point, px
 use metron_model::{Event, EventKind};
 use std::path::PathBuf;
 
+use actions::Actions;
 use model::Model;
 use reads::Reads;
 use sampling::{Sampling, Shelf, now_ms};
@@ -93,6 +95,20 @@ fn follow_front_app(model: &Entity<Model>, cx: &mut App) {
     .detach();
 }
 
+/// What the user paused goes on without Metron, which couldn't resume it any
+/// more.
+fn tidy_up_on_quit(model: &Entity<Model>, cx: &mut App) {
+    let model = model.clone();
+    cx.on_app_quit(move |cx| {
+        model.update(cx, |model, _| {
+            model.resume_all(now_ms());
+            model.save();
+        });
+        async {}
+    })
+    .detach();
+}
+
 pub fn run() {
     let options = Options::read(std::env::args());
     gpui_kit::application()
@@ -118,6 +134,11 @@ pub fn run() {
             } else {
                 Reads::REAL
             };
+            shown.actions = if options.demo {
+                Actions::new(demo::Pretend::asking())
+            } else {
+                Actions::real()
+            };
             if options.inspects {
                 shown.select(i32::try_from(std::process::id()).ok());
             }
@@ -133,12 +154,7 @@ pub fn run() {
                 follow_front_app(&model, cx);
             }
 
-            let kept = model.clone();
-            cx.on_app_quit(move |cx| {
-                kept.update(cx, |model, _| model.save());
-                async {}
-            })
-            .detach();
+            tidy_up_on_quit(&model, cx);
             // Without a menu-bar icon nothing would be left to click.
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {

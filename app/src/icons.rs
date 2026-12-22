@@ -60,6 +60,7 @@ icons!(
     "front",
     "quit",
     "action",
+    "paused",
 );
 
 /// The own icons, then GPUI Kit's.

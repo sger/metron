@@ -26,16 +26,20 @@ use gpui_kit::component::table::{TableDelegate, TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::*;
 
+use crate::actions::{Background, Question, State};
 use crate::look;
 use crate::menus::{self, Checks};
 use crate::model::{Line, Model};
-use crate::sampling::Sampling;
+use crate::sampling::{Sampling, now_ms};
 use crate::sys;
 use events::Events;
 use graph::Graph;
 use inspector::Inspector;
 use list::List;
-use menu::{CopyText, Inspect, Reveal, SelectProcess, ShowPreset, ToggleColumn, TogglePin};
+use menu::{
+    CopyText, End, Inspect, Reveal, SelectProcess, SetBackground, SetPaused, ShowActions,
+    ShowPreset, ToggleColumn, TogglePin,
+};
 use moment::Moment;
 use rows::Rows;
 use status::Status;
@@ -535,6 +539,70 @@ impl Main {
     }
 
     /// What the menus and keys ask for.
+    /// The selected process and how it is, unless it has ended.
+    fn chosen(&self, cx: &App) -> Option<(i32, State)> {
+        let model = self.model.read(cx);
+        Some((model.selected()?, model.offer()?.state))
+    }
+
+    fn set_paused(&mut self, pid: i32, pauses: bool, cx: &mut Context<Self>) {
+        let done = |m: &mut Model| m.set_paused(pid, pauses, now_ms());
+        self.act(done, cx);
+    }
+
+    fn set_background(&mut self, pid: i32, on: bool, cx: &mut Context<Self>) {
+        let done = |m: &mut Model| m.set_background(pid, on, now_ms());
+        self.act(done, cx);
+    }
+
+    /// Does it at once, or says why not.
+    fn act(
+        &mut self,
+        act: impl FnOnce(&mut Model) -> Result<(), Question>,
+        cx: &mut Context<Self>,
+    ) {
+        let done = self.model.update(cx, |model, cx| {
+            cx.notify();
+            act(model)
+        });
+        if let Err(why) = done {
+            self.ask(why, |_, _| (), cx);
+        }
+    }
+
+    /// Asks, then quits.
+    fn end(&mut self, pid: i32, force: bool, cx: &mut Context<Self>) {
+        match self.model.read(cx).ask_to_quit(pid, force) {
+            Err(why) => self.ask(why, |_, _| (), cx),
+            Ok((target, question)) => self.ask(
+                question,
+                move |this, cx| this.act(|m| m.quit(&target, force, now_ms()), cx),
+                cx,
+            ),
+        }
+    }
+
+    /// Shows a dialog; `agreed` runs if the user does.
+    fn ask(
+        &self,
+        question: Question,
+        agreed: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let actions = self.model.read(cx).actions.clone();
+        // Not from in here: macOS draws the window while the dialog opens,
+        // and the app would still be busy with this click.
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let app = cx.clone();
+            actions.show(question, move |agrees| {
+                if agrees {
+                    app.spawn(async move |cx| this.update(cx, agreed)).detach();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn actions(&self, root: Div, cx: &mut Context<Self>) -> Div {
         macro_rules! on {
             ($root:expr, $($action:ident => $wish:expr),* $(,)?) => {
@@ -571,6 +639,38 @@ impl Main {
         }))
         .on_action(cx.listener(|this, pin: &TogglePin, _, cx| {
             this.tell(cx, |m| m.toggle_pin(&pin.0));
+        }))
+        .on_action(cx.listener(|this, at: &ShowActions, window, cx| {
+            let entries = menu::actions(this.model.read(cx), at.0);
+            menu::native(entries).show(at.1, window, cx);
+        }))
+        .on_action(cx.listener(|this, to: &SetPaused, _, cx| this.set_paused(to.0, to.1, cx)))
+        .on_action(cx.listener(|this, to: &SetBackground, _, cx| {
+            this.set_background(to.0, to.1, cx);
+        }))
+        .on_action(cx.listener(|this, end: &End, _, cx| this.end(end.pid, end.force, cx)))
+        .on_action(cx.listener(|this, _: &menus::TogglePaused, _, cx| {
+            if let Some((pid, state)) = this.chosen(cx) {
+                this.set_paused(pid, !state.is_paused, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &menus::ToggleBackground, _, cx| {
+            if let Some((pid, state)) = this.chosen(cx) {
+                this.set_background(pid, state.background == Background::Off, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &menus::ResumeAll, _, cx| {
+            this.tell(cx, |m| m.resume_all(now_ms()));
+        }))
+        .on_action(cx.listener(|this, _: &menus::QuitProcess, _, cx| {
+            if let Some((pid, _)) = this.chosen(cx) {
+                this.end(pid, false, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &menus::ForceQuitProcess, _, cx| {
+            if let Some((pid, _)) = this.chosen(cx) {
+                this.end(pid, true, cx);
+            }
         }))
         .on_action(|file: &Reveal, _, cx| cx.reveal_path(Path::new(&file.0)))
         .on_action(|text: &CopyText, _, cx| {

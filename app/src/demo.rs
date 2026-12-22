@@ -3,16 +3,22 @@
 //! (`MetronSnapshotTests/Fixtures.swift`), so that both can be laid side by
 //! side. Nothing here comes from a real machine.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
+
 use metron_model::{Event, EventKind};
 use metron_sampler::record::Summary;
 use metron_sampler::*;
 use metron_view::Column;
 use metron_view::events::RecordingSpan;
 
+use crate::actions::{Actions, Background, Identity, Question, Refusal, Signal, State, System};
 use crate::feed::{Recording, Tick};
 use crate::model::Model;
 use crate::reads::Reads;
 use crate::signature::{Signature, Signer};
+use crate::sys;
 
 /// The newest second in the pictures.
 pub const LAST: i64 = 299;
@@ -293,6 +299,7 @@ pub fn filled() -> Model {
         s.pinned.insert(PINNED.into());
     });
     model.reads = READS;
+    model.actions = Actions::new(Pretend::answering(false));
     (model.clock.is_12_hour, model.clock.month_first) = (true, true);
     // The last of them puts the rows in order.
     (-1..=LAST).for_each(|second| model.apply(tick(second), true));
@@ -380,6 +387,132 @@ pub fn with_marks(model: &mut Model) {
         name: "comp*".into(),
         detail: "310% for 10 s".into(),
     }]);
+}
+
+/// Stands in for macOS: remembers what was asked of the made-up processes and
+/// touches nothing.
+pub struct Pretend {
+    /// What the user answers; nothing shows them the real dialog.
+    pub answer: Option<bool>,
+    pub done: RefCell<Vec<String>>,
+    pub questions: RefCell<Vec<Question>>,
+    paused: RefCell<HashSet<i32>>,
+    background: RefCell<HashSet<i32>>,
+    ended: RefCell<HashSet<i32>>,
+}
+
+impl Default for Pretend {
+    fn default() -> Self {
+        let paused = PROCS.iter().filter(|p| p.status == ProcessStatus::Stopped);
+        Self {
+            answer: None,
+            done: RefCell::default(),
+            questions: RefCell::default(),
+            paused: RefCell::new(paused.map(|p| p.pid).collect()),
+            background: RefCell::default(),
+            ended: RefCell::default(),
+        }
+    }
+}
+
+impl Pretend {
+    /// With the real dialogs.
+    pub fn asking() -> Rc<Self> {
+        Rc::default()
+    }
+
+    pub fn answering(agrees: bool) -> Rc<Self> {
+        Rc::new(Self {
+            answer: Some(agrees),
+            ..Self::default()
+        })
+    }
+
+    fn note(&self, what: String) {
+        self.done.borrow_mut().push(what);
+    }
+}
+
+impl System for Rc<Pretend> {
+    fn user(&self) -> u32 {
+        501
+    }
+
+    fn identity(&self, pid: i32) -> Result<Identity, Refusal> {
+        let everyone = PROCS.iter().chain([&LINKER]);
+        let mut known = everyone.filter(|p| p.pid == pid);
+        let known = known.next().ok_or(Refusal::Gone)?;
+        if self.ended.borrow().contains(&pid) {
+            return Err(Refusal::Gone);
+        }
+        let row = row(known, LAST);
+        let background = if known.qos == QosClass::Background {
+            Background::Chosen
+        } else if self.background.borrow().contains(&pid) {
+            Background::On
+        } else {
+            Background::Off
+        };
+        Ok(Identity {
+            user: row.uid.ok_or(Refusal::NotYours)?,
+            start_time_ms: row.start_time_ms.ok_or(Refusal::NotYours)?,
+            state: State {
+                is_paused: self.paused.borrow().contains(&pid),
+                background,
+            },
+        })
+    }
+
+    fn is_app(&self, pid: i32) -> bool {
+        [2101, 3010].contains(&pid)
+    }
+
+    fn is_main(&self, pid: i32, _: &str) -> bool {
+        self.is_app(pid)
+    }
+
+    fn ask_to_quit(&self, pid: i32) -> bool {
+        self.is_app(pid) && {
+            self.note(format!("ask {pid}"));
+            true
+        }
+    }
+
+    fn send(&self, signal: Signal, pid: i32) -> Result<(), Refusal> {
+        self.note(format!("{signal:?} {pid}"));
+        match signal {
+            Signal::Terminate | Signal::Kill => self.ended.borrow_mut().insert(pid),
+            Signal::Stop => self.paused.borrow_mut().insert(pid),
+            Signal::Continue => self.paused.borrow_mut().remove(&pid),
+        };
+        Ok(())
+    }
+
+    fn set_background(&self, pid: i32, on: bool) -> Result<(), Refusal> {
+        self.note(format!("background {on} {pid}"));
+        let mut background = self.background.borrow_mut();
+        if on {
+            background.insert(pid);
+        } else {
+            background.remove(&pid);
+        }
+        Ok(())
+    }
+
+    fn children(&self, pid: i32) -> Vec<i32> {
+        let started = PROCS.iter().filter(|p| p.parent == pid);
+        started.map(|p| p.pid).collect()
+    }
+
+    fn show(&self, question: Question, done: Box<dyn FnOnce(bool)>) {
+        match self.answer {
+            Some(answer) => {
+                self.questions.borrow_mut().push(question);
+                done(answer);
+            }
+            None => sys::ask(question, done),
+        }
+    }
 }
 
 /// What the inspector asks for, as in the Swift app's pictures.

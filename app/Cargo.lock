@@ -4288,6 +4288,7 @@ dependencies = [
  "gpui-kit",
  "gpui_platform",
  "image",
+ "libc",
  "metron-model",
  "metron-sampler",
  "metron-view",

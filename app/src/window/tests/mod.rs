@@ -1,5 +1,6 @@
 //! Clicks and keys, simulated in a window that only exists in memory.
 
+mod actions;
 mod events;
 mod inspector;
 mod recording;

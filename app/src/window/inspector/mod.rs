@@ -4,9 +4,10 @@
 
 mod chart;
 mod files;
-mod parts;
+pub(super) mod parts;
 mod signature;
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme;
@@ -19,8 +20,9 @@ use metron_view::history::ProcessKey;
 use metron_view::list::Arrangement;
 use metron_view::{Column, format, inspector as words};
 
-use super::menu::{SelectProcess, TogglePin};
+use super::menu::{SelectProcess, ShowActions, TogglePin};
 use super::tip::Tip;
+use crate::actions::{PAUSE_HELP, background_help};
 use crate::draw::{Ink, wrapped_width};
 use crate::icons::{AppIcons, icon};
 use crate::look;
@@ -254,6 +256,42 @@ impl Inspector {
     }
 }
 
+/// The "…" button: what can be done to the process.
+fn actions(model: &Model, inspected: &Inspected, cx: &App) -> Stateful<Div> {
+    let is_enabled = !inspected.is_exited && !inspected.row.restricted;
+    let ink = cx.theme().foreground;
+    let ink = if is_enabled { ink } else { ink.opacity(0.3) };
+    // Its menu opens below it, wherever that is.
+    let place = Rc::new(Cell::new(Bounds::default()));
+    let drawn = Rc::clone(&place);
+    let place_it = canvas(move |bounds, _, _| drawn.set(bounds), |_, (), _, _| ());
+    // What the menu can't say itself.
+    let help = format!(
+        "Pause, Background Mode, Quit\n\nPause: {PAUSE_HELP}\n\nBackground Mode: {}",
+        background_help(model.top_tier())
+    );
+    let pid = inspected.row.pid;
+    parts::button("actions", is_enabled, cx)
+        .relative()
+        .h(px(24.))
+        .w(px(62.))
+        .rounded(px(6.))
+        .justify_start()
+        .pl(px(11.5))
+        .gap(px(17.))
+        .child(icon("more", 15., ink))
+        .child(icon("down", 10., ink))
+        .child(place_it.absolute().inset_0())
+        .aria_label("Actions")
+        .tip(move |_| Some(help.clone()))
+        .when(is_enabled, |d| {
+            d.on_click(move |_, window, cx| {
+                let at = place.get().bottom_left() + point(px(0.), px(4.));
+                window.dispatch_action(Box::new(ShowActions(pid, at)), cx);
+            })
+        })
+}
+
 fn header(
     model: &Model,
     inspected: &Inspected,
@@ -285,16 +323,7 @@ fn header(
         .on_click(move |_, window, cx| {
             window.dispatch_action(Box::new(TogglePin(name.clone())), cx);
         });
-    let faint = cx.theme().foreground.opacity(0.3);
-    let actions = parts::button("actions", false, cx)
-        .h(px(24.))
-        .w(px(62.))
-        .rounded(px(6.))
-        .gap(px(12.))
-        .child(icon("more", 15., faint))
-        .child(icon("down", 11., faint))
-        .aria_label("Actions")
-        .tip(|_| Some("Comes with a later version".to_owned()));
+    let actions = actions(model, inspected, cx);
     let picture = icons.picture(row.path.as_deref());
     let picture = div()
         .flex_none()

@@ -21,6 +21,7 @@ use gpui_kit::{
     size,
 };
 use image::RgbaImage;
+use metron_app::actions::{Refusal, Target, confirmation, dialog, explanation};
 use metron_app::feed::Recording;
 use metron_app::model::Model;
 use metron_app::{demo, icons, look, window::Main};
@@ -486,7 +487,47 @@ fn draw_status(p: &mut Pictures) {
         demo::refilled(m, |s, _| demo::without_sensors(s));
         without_graph(m);
     });
+    p.window("status-paused", &[LIGHT, DARK], (1000., 200.), |m| {
+        without_graph(m);
+        m.set_paused(2101, true, 1).expect("it can be paused");
+    });
+    p.window("status-paused-two", &[LIGHT, DARK], (1000., 200.), |m| {
+        without_graph(m);
+        for pid in [2101, 3311] {
+            m.set_paused(pid, true, 1).expect("it can be paused");
+        }
+    });
     p.window("status-narrow", &[LIGHT], (900., 200.), without_graph);
+}
+
+/// macOS's own dialog can't be drawn here, but its texts and keys can be
+/// read. AppKit makes one on the main thread only, so this isn't among the
+/// other tests.
+fn check_dialogs() {
+    let target = Target {
+        pid: 2101,
+        start_time_ms: 1,
+        name: "Orbit".into(),
+        is_app: true,
+        helpers: vec![],
+        others: 0,
+        path: None,
+    };
+    let dialog = |question| dialog(&question).expect("this is the main thread");
+    let button = |title: &str, key: &str| (title.to_owned(), key.to_owned());
+    let quit = dialog(confirmation(&target, false));
+    assert_eq!(quit.title, "Quit “Orbit”?");
+    let text = "PID 2101. It may ask you to save your changes first.";
+    assert_eq!(quit.text, text);
+    let keys = [button("Quit", "\r"), button("Cancel", "\u{1b}")];
+    assert_eq!(quit.buttons, keys);
+    // Return cancels.
+    let force = dialog(confirmation(&target, true));
+    let keys = [button("Force Quit", ""), button("Cancel", "\r")];
+    assert_eq!(force.buttons, keys);
+    let why = dialog(explanation(&Refusal::Gone, "Orbit", "paused"));
+    assert_eq!(why.title, "“Orbit” can’t be paused");
+    assert_eq!(why.text, "It has already ended.");
 }
 
 /// The version of macOS.
@@ -499,6 +540,7 @@ fn system() -> String {
 fn main() -> ExitCode {
     let (options, words): (Vec<String>, Vec<String>) =
         std::env::args().skip(1).partition(|a| a.starts_with('-'));
+    check_dialogs();
     let mut pictures = Pictures {
         text: gpui_platform::current_platform(true).text_system(),
         records: options.iter().any(|o| o == "--record"),

@@ -11,11 +11,14 @@ use metron_view::list::ProcessTotals;
 use metron_view::sources::power_unavailable_reason;
 
 use super::SelectProcess;
+use super::inspector::parts::button;
 use super::tip::Tip;
+use crate::actions::Target;
 use crate::draw::{Ink, even_digits};
 use crate::feed::Recording;
 use crate::icons::icon;
 use crate::look;
+use crate::menus::ResumeAll;
 use crate::model::Model;
 
 pub struct Status(Entity<Model>);
@@ -227,6 +230,41 @@ fn recording(now: &Recording, cx: &App) -> impl IntoElement + use<> {
         .tip(move |_| Some(files.clone()))
 }
 
+/// What the user paused, and how to let it go on.
+fn paused(targets: &[Target], cx: &App) -> Option<impl IntoElement + use<>> {
+    let orange = Ink::Orange.of(cx);
+    let (what, verb) = match targets {
+        [] => return None,
+        [one] => (one.name.clone(), "Resume"),
+        all => (all.len().to_string(), "Resume All"),
+    };
+    let names: Vec<&str> = targets.iter().map(|t| t.name.as_str()).collect();
+    let names = names.join(", ");
+    let help = format!("{names}\nMetron resumes what it paused when you quit it.");
+    let text = div().min_w_0().truncate().child(format!("{what} paused"));
+    let label = div()
+        .flex()
+        .items_center()
+        .gap(px(8.5))
+        .child(icon("paused", 11., orange))
+        .child(text)
+        .min_w_0()
+        .text_color(orange)
+        .id("paused")
+        .debug_selector(|| "paused".into())
+        .tip(move |_| Some(help.clone()));
+    let resume = button("resume paused", true, cx)
+        .h(px(13.))
+        .px(px(8.))
+        .rounded(px(3.5))
+        .text_size(px(9.))
+        .aria_label(verb)
+        .child(verb)
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(ResumeAll), cx));
+    let both = div().max_w(px(260.)).flex_none().flex().items_center();
+    Some(both.gap(px(6.)).child(label).child(resume))
+}
+
 impl Render for Status {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.0.read(cx);
@@ -274,6 +312,7 @@ impl Render for Status {
             .whitespace_nowrap()
             .font_features(even_digits())
             .child(figures)
+            .children(paused(model.paused(), cx))
             .children(busiest)
             .children(own.map(|i| i.draw(cx)))
             .children(recorded)

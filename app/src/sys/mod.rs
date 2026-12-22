@@ -6,11 +6,16 @@
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
-pub use mac::{app_icon, clock, reveal, show_about, signature, signature_problem, watch_front_app};
+pub use mac::{
+    Processes, app_icon, ask, clock, dialog, reveal, show_about, signature, signature_problem,
+    watch_front_app,
+};
 
 #[cfg(not(target_os = "macos"))]
 mod other {
     use std::path::Path;
+
+    use crate::actions::{Dialog, Identity, Question, Refusal, Signal, System};
 
     pub fn app_icon(_: &Path, _: i16) -> Option<Vec<u8>> {
         None
@@ -43,8 +48,56 @@ mod other {
     pub fn signature_problem(_: &str) -> Option<String> {
         None
     }
+
+    pub fn dialog(_: &Question) -> Option<Dialog> {
+        None
+    }
+
+    pub fn ask(_: Question, _: Box<dyn FnOnce(bool)>) {}
+
+    /// Refuses everything until this system has its own.
+    pub struct Processes;
+
+    impl System for Processes {
+        fn user(&self) -> u32 {
+            u32::MAX
+        }
+
+        fn identity(&self, _: i32) -> Result<Identity, Refusal> {
+            Err(Refusal::NotYours)
+        }
+
+        fn is_app(&self, _: i32) -> bool {
+            false
+        }
+
+        fn is_main(&self, _: i32, _: &str) -> bool {
+            false
+        }
+
+        fn ask_to_quit(&self, _: i32) -> bool {
+            false
+        }
+
+        fn send(&self, _: Signal, _: i32) -> Result<(), Refusal> {
+            Err(Refusal::NotYours)
+        }
+
+        fn set_background(&self, _: i32, _: bool) -> Result<(), Refusal> {
+            Err(Refusal::NotYours)
+        }
+
+        fn children(&self, _: i32) -> Vec<i32> {
+            vec![]
+        }
+
+        fn show(&self, question: Question, done: Box<dyn FnOnce(bool)>) {
+            ask(question, done);
+        }
+    }
 }
 #[cfg(not(target_os = "macos"))]
 pub use other::{
-    app_icon, clock, reveal, show_about, signature, signature_problem, watch_front_app,
+    Processes, app_icon, ask, clock, dialog, reveal, show_about, signature, signature_problem,
+    watch_front_app,
 };

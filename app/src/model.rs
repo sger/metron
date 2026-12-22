@@ -1,6 +1,7 @@
 //! What the window shows: the newest snapshot, the order of its list, and
 //! what happened over the last minutes. It takes finished samples and the
-//! user's wishes; it reads no clock and nothing from the system itself.
+//! user's wishes; it reads no clock and nothing from the system itself. What
+//! the user does to a process goes through `actions`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use metron_view::{
     RowLinger, SystemHistory, Tile, arrange, list,
 };
 
+use crate::actions::{self, Actions, Offer, Question, Refusal, Target};
 use crate::feed::{Recording, Request, Tick};
 use crate::reads::Reads;
 use crate::settings::{Settings, SettingsFile};
@@ -75,6 +77,13 @@ pub struct Model {
     inspected: Option<Inspected>,
     inspector: InspectorState,
     pub reads: Reads,
+    pub actions: Actions,
+    /// Whom the selected row stands for. Finding an app's helpers takes a
+    /// while; its state doesn't.
+    target: Option<Result<Target, Refusal>>,
+    offer: Option<Offer>,
+    /// What the user paused here and nobody has resumed yet.
+    paused: Vec<Target>,
     pub recording: Option<Recording>,
     /// Why the last one didn't start.
     pub recording_error: Option<String>,
@@ -278,6 +287,8 @@ impl Model {
         }
         self.selected = pid;
         self.update_inspected();
+        self.target = None;
+        self.update_offer();
         let state = &mut self.inspector;
         if pid.is_none() {
             if state.opened_itself {
@@ -397,6 +408,151 @@ impl Model {
         rows.into_iter().map(ProcessKey::from).collect()
     }
 
+    // What the user does to a process
+
+    /// What can be done with a row right now.
+    pub fn offer_for(&self, pid: i32) -> Offer {
+        self.actions
+            .offer(&self.actions.target(pid, &self.arrangement))
+    }
+
+    /// The same for the selected one, unless it has ended.
+    pub fn offer(&self) -> Option<&Offer> {
+        self.offer.as_ref()
+    }
+
+    pub fn paused(&self) -> &[Target] {
+        &self.paused
+    }
+
+    /// What it is called, also after it has left the list.
+    fn name_of(&self, pid: i32) -> String {
+        let last = || self.inspected.as_ref().map(|i| &i.row);
+        let row = self.arrangement.row(pid).or_else(last);
+        row.map_or_else(|| format!("PID {pid}"), |r| r.name.clone())
+    }
+
+    /// Whom to quit and what to ask before, or why it can't be quit.
+    pub fn ask_to_quit(&self, pid: i32, force: bool) -> Result<(Target, Question), Question> {
+        match self.actions.target(pid, &self.arrangement) {
+            Ok(target) => {
+                let question = actions::confirmation(&target, force);
+                Ok((target, question))
+            }
+            Err(why) => Err(actions::explanation(&why, &self.name_of(pid), "quit")),
+        }
+    }
+
+    /// The user has agreed.
+    pub fn quit(&mut self, target: &Target, force: bool, now_ms: u64) -> Result<(), Question> {
+        let outcome = self.actions.quit(target, force);
+        let detail = match &outcome {
+            Ok(()) if force => "you forced it to quit".to_owned(),
+            Ok(()) => "you asked it to quit".to_owned(),
+            Err(why) => format!("not quit: {}", why.reason()),
+        };
+        self.note_action(EventKind::Quit, target, detail, now_ms);
+        self.forget_resumed();
+        self.update_offer();
+        outcome.map_err(|why| actions::explanation(&why, &target.name, "quit"))
+    }
+
+    /// At once: the same menu item undoes it.
+    pub fn set_paused(&mut self, pid: i32, pauses: bool, now_ms: u64) -> Result<(), Question> {
+        let (done, what) = if pauses {
+            ("you paused it", "paused")
+        } else {
+            ("you resumed it", "resumed")
+        };
+        self.act(pid, done, what, now_ms, |model, target| {
+            if !pauses {
+                return model.actions.resume(target);
+            }
+            model.actions.pause(target)?;
+            model.paused.push(target.clone());
+            Ok(())
+        })
+    }
+
+    /// At once as well.
+    pub fn set_background(&mut self, pid: i32, on: bool, now_ms: u64) -> Result<(), Question> {
+        let (done, what) = if on {
+            ("you turned Background Mode on", "put in Background Mode")
+        } else {
+            (
+                "you turned Background Mode off",
+                "taken out of Background Mode",
+            )
+        };
+        self.act(pid, done, what, now_ms, |model, target| {
+            model.actions.set_background(target, on)
+        })
+    }
+
+    /// Everything that was paused here.
+    pub fn resume_all(&mut self, now_ms: u64) {
+        for target in self.paused.clone() {
+            // Otherwise it has ended.
+            if self.actions.is_paused(&target) && self.actions.resume(&target).is_ok() {
+                let detail = "you resumed it".to_owned();
+                self.note_action(EventKind::Action, &target, detail, now_ms);
+            }
+        }
+        self.forget_resumed();
+        self.update_offer();
+    }
+
+    fn act(
+        &mut self,
+        pid: i32,
+        done: &str,
+        what: &str,
+        now_ms: u64,
+        act: impl FnOnce(&mut Self, &Target) -> Result<(), Refusal>,
+    ) -> Result<(), Question> {
+        let target = self.actions.target(pid, &self.arrangement);
+        let outcome = target.and_then(|target| {
+            act(self, &target)?;
+            self.note_action(EventKind::Action, &target, done.to_owned(), now_ms);
+            Ok(())
+        });
+        let name = self.name_of(pid);
+        self.forget_resumed();
+        self.update_offer();
+        outcome.map_err(|why| actions::explanation(&why, &name, what))
+    }
+
+    fn note_action(&mut self, kind: EventKind, target: &Target, detail: String, time_ms: u64) {
+        self.note(Event {
+            time_ms,
+            kind,
+            pid: Some(target.pid),
+            name: target.name.clone(),
+            detail,
+        });
+    }
+
+    /// They may have ended, or something else resumed them.
+    fn forget_resumed(&mut self) {
+        let actions = &self.actions;
+        self.paused.retain(|target| actions.is_paused(target));
+    }
+
+    fn update_offer(&mut self) {
+        let is_running = self.inspected.as_ref().is_some_and(|i| !i.is_exited);
+        let Some(pid) = self.selected.filter(|_| is_running) else {
+            (self.target, self.offer) = (None, None);
+            return;
+        };
+        let known = self.target.as_ref().map(|t| self.actions.offer(t));
+        self.offer = known.filter(|o| o.refusal != Some(Refusal::Gone));
+        if self.offer.is_none() {
+            let target = self.actions.target(pid, &self.arrangement);
+            self.offer = Some(self.actions.offer(&target));
+            self.target = Some(target);
+        }
+    }
+
     // Events and recordings
 
     /// Something happened that no sample shows.
@@ -499,6 +655,8 @@ impl Model {
         } else {
             self.rearrange(false);
         }
+        self.forget_resumed();
+        self.update_offer();
     }
 
     /// The window can be seen again. What started and ended meanwhile isn't
@@ -509,6 +667,8 @@ impl Model {
             self.linger.ingest(snapshot);
         }
         self.rearrange(false);
+        self.forget_resumed();
+        self.update_offer();
     }
 
     fn pinned(&self) -> HashSet<String> {
