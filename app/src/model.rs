@@ -2,17 +2,18 @@
 //! what happened over the last minutes. It takes finished samples and the
 //! user's wishes; it reads no clock and nothing from the system itself.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use metron_sampler::{ProcessRow, ThermalState};
+use metron_view::events::RecordingSpan;
 use metron_view::list::ColumnTotal;
 use metron_view::{
-    Arrangement, Column, EventLog, Filter, ProcessHistory, ProcessKey, Query, RowLinger,
-    SystemHistory, arrange, list,
+    Arrangement, Clock, Column, EventLog, Filter, GraphMarkers, ProcessHistory, ProcessKey, Query,
+    RowLinger, SystemHistory, Tile, arrange, list,
 };
 
-use crate::feed::{Request, Tick};
+use crate::feed::{Recording, Request, Tick};
 use crate::settings::{Settings, SettingsFile};
 
 /// The figures change every second, the order only every other: rows that
@@ -46,6 +47,15 @@ pub struct Model {
     pub events: EventLog,
     pub thermal: Option<ThermalState>,
     pub error: Option<String>,
+    /// How the user reads times.
+    pub clock: Clock,
+    /// The tile whose details are open.
+    pub open_tile: Option<Tile>,
+    pub recording: Option<Recording>,
+    /// Why the last one didn't start.
+    pub recording_error: Option<String>,
+    /// Those of the last five minutes.
+    pub recordings: Vec<RecordingSpan>,
     linger: RowLinger,
     /// Parents in the tree start open, apps closed. These are the others.
     closed: HashSet<i32>,
@@ -86,6 +96,7 @@ impl Model {
         if reorders || old.scope != new.scope || old.highlights_changes != new.highlights_changes {
             self.rearrange(reorders);
         }
+        self.close_lost_tile();
         self.save();
     }
 
@@ -178,6 +189,31 @@ impl Model {
         self.rearrange(false);
     }
 
+    /// Opens every row above this one. Where it is then, or nothing if the
+    /// list leaves it out.
+    pub fn reveal(&mut self, pid: i32) -> Option<usize> {
+        let place = |lines: &[Line]| lines.iter().position(|l| l.pid == pid);
+        if let Some(ix) = place(&self.lines) {
+            return Some(ix);
+        }
+        let below = self.arrangement.shape.children.iter();
+        let above: HashMap<i32, i32> = below
+            .flat_map(|(parent, pids)| pids.iter().map(|pid| (*pid, *parent)))
+            .collect();
+        let mut next = above.get(&pid);
+        next?;
+        while let Some(parent) = next {
+            if self.arrangement.group(*parent).is_some() {
+                self.opened.insert(*parent);
+            } else {
+                self.closed.remove(parent);
+            }
+            next = above.get(parent);
+        }
+        self.rearrange(false);
+        place(&self.lines)
+    }
+
     /// The row this one is below of.
     pub fn row_above(&self, ix: usize) -> Option<usize> {
         let depth = self.lines.get(ix)?.depth;
@@ -193,7 +229,37 @@ impl Model {
         });
     }
 
+    /// Opens a tile's details, or closes them.
+    pub fn toggle_tile(&mut self, tile: Tile) {
+        self.open_tile = (self.open_tile != Some(tile)).then_some(tile);
+    }
+
+    /// Nothing is left that its details belong to.
+    fn close_lost_tile(&mut self) {
+        if let Some(tile) = self.open_tile
+            && !(self.settings.shows_graph && self.tiles().contains(&tile))
+        {
+            self.open_tile = None;
+        }
+    }
+
     // What it shows
+
+    /// The tiles beside the graph, from left to right.
+    pub fn tiles(&self) -> Vec<Tile> {
+        let snapshot = self.snapshot.as_ref();
+        snapshot.map_or(vec![], |s| Tile::all(s, &self.settings.hidden_tiles))
+    }
+
+    /// Spikes, alerts and recordings of the last five minutes.
+    pub fn markers(&self) -> GraphMarkers {
+        let window = (
+            self.now().saturating_sub(SystemHistory::SPAN_MS),
+            self.now(),
+        );
+        let events = self.events.entries().iter().map(|e| &e.event);
+        GraphMarkers::new(window, events, &self.recordings, 1000)
+    }
 
     /// The columns on screen, from left to right.
     pub fn columns(&self) -> Vec<Column> {
@@ -226,9 +292,12 @@ impl Model {
     pub fn request(&self) -> Request {
         let filter = Filter::new(&self.filter);
         let is_used = |c| self.settings.sort == c || self.columns().contains(&c);
+        let tile = self.open_tile;
         Request {
-            gpu: is_used(Column::Gpu) || filter.needs_gpu(),
-            network: is_used(Column::Network) || filter.needs_network(),
+            gpu: is_used(Column::Gpu) || filter.needs_gpu() || tile.is_some_and(Tile::needs_gpu),
+            network: is_used(Column::Network)
+                || filter.needs_network()
+                || tile.is_some_and(Tile::needs_network),
         }
     }
 
@@ -249,6 +318,7 @@ impl Model {
         self.thermal = tick.thermal;
         self.error = None;
         self.snapshot = Some(Arc::clone(&snapshot));
+        self.close_lost_tile();
         if !is_seen {
             return;
         }
@@ -360,7 +430,7 @@ mod tests {
     use super::Model;
     use crate::demo::{LAST, filled, tick};
     use crate::feed::Request;
-    use metron_view::{Column, Layout, Preset, Scope};
+    use metron_view::{Column, Layout, Preset, Scope, Tile, TileKind};
 
     fn names(model: &Model) -> Vec<String> {
         let title = |l: &super::Line| model.arrangement.title(l.pid).name;
@@ -476,6 +546,45 @@ mod tests {
         model.search(String::new());
         model.sort(Column::Gpu);
         assert!(model.request().gpu);
+    }
+
+    #[test]
+    fn the_details_of_a_tile_need_its_figures_only_while_open() {
+        let mut model = filled();
+        model.change(|s| s.show_columns(Preset::Cpu));
+        assert_eq!(model.request(), Request::default());
+        model.toggle_tile(Tile::Gpu);
+        assert!(model.request().gpu && !model.request().network);
+        model.toggle_tile(Tile::Network);
+        assert!(model.request().network && !model.request().gpu);
+        model.change(|s| s.toggle_tile(TileKind::Network));
+        assert_eq!(
+            (model.open_tile, model.request()),
+            (None, Request::default())
+        );
+        model.toggle_tile(Tile::Gpu);
+        model.change(|s| s.shows_graph = false);
+        assert_eq!(model.open_tile, None);
+    }
+
+    #[test]
+    fn a_row_is_found_below_closed_ones() {
+        let mut model = filled();
+        model.open_all(3010, false);
+        let ix = model.reveal(3311).unwrap();
+        assert_eq!(model.lines[ix].pid, 3311);
+        assert_eq!(
+            model.arrangement.title(3305).badge,
+            None,
+            "no totals any more"
+        );
+        model.change(|s| s.layout = Layout::Apps);
+        assert!(model.lines.iter().all(|l| l.pid != 3311));
+        let ix = model.reveal(3311).unwrap();
+        assert_eq!(model.lines[ix].pid, 3311);
+        model.search("syncd".into());
+        assert_eq!(model.reveal(3311), None);
+        assert!(!names(&model).contains(&"compiler".to_owned()));
     }
 
     #[test]

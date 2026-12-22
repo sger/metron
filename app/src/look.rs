@@ -52,6 +52,11 @@ pub fn legend(cx: &App) -> Hsla {
     pick(cx, 0xf1f1f1, 0x242424).opacity(0.92)
 }
 
+/// What opens over the window: itself and its edge.
+pub fn popover(cx: &App) -> [Hsla; 2] {
+    [pick(cx, 0xf6f6f6, 0x2a2a2a), pick(cx, 0xd0d0d0, 0x4a4a4a)]
+}
+
 /// The title bar: itself, a group of buttons, the group's edge, and the
 /// button that is on.
 pub fn bar(cx: &App) -> [Hsla; 4] {

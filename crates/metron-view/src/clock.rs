@@ -15,6 +15,17 @@ pub struct Clock {
     pub month_first: bool,
 }
 
+/// UTC and 24 hours, until the app has asked the system.
+impl Default for Clock {
+    fn default() -> Self {
+        Self {
+            time_zone: TimeZone::UTC,
+            is_12_hour: false,
+            month_first: false,
+        }
+    }
+}
+
 impl Clock {
     fn at(&self, time_ms: u64) -> ZonedDateTime {
         i64::try_from(time_ms)

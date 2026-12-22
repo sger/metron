@@ -8,7 +8,7 @@
 
 pub mod demo;
 mod draw;
-mod feed;
+pub mod feed;
 pub mod icons;
 pub mod look;
 mod menus;

@@ -1,7 +1,12 @@
 //! The menu bar and the keys.
 
+use std::collections::BTreeSet;
+
 use gpui_kit::component::input;
-use gpui_kit::{App, KeyBinding, Menu, MenuItem, NoAction, OsAction, SystemMenuType, actions};
+use gpui_kit::{
+    Action, App, KeyBinding, Menu, MenuItem, NoAction, OsAction, SystemMenuType, actions,
+};
+use metron_view::TileKind;
 
 use crate::model::Model;
 use crate::{HOME, NAME, sys};
@@ -34,8 +39,15 @@ actions!(
         ScrollToEnd,
         ScrollUp,
         ScrollDown,
+        // The details of a tile.
+        CloseDetails,
     ]
 );
+
+/// Shows or hides a kind of tiles.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = metron, no_json)]
+pub struct ToggleTile(pub TileKind);
 
 /// The keys, and what needs no window.
 pub fn init(cx: &mut App) {
@@ -67,6 +79,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("pageup", ScrollUp, list),
         KeyBinding::new("pagedown", ScrollDown, list),
         KeyBinding::new("escape", NoAction {}, list),
+        KeyBinding::new("escape", CloseDetails, Some("Details")),
     ]);
     cx.on_action(|_: &About, _| sys::show_about());
     cx.on_action(|_: &Updates, cx| cx.open_url(&format!("{HOME}/releases")));
@@ -78,26 +91,38 @@ pub fn init(cx: &mut App) {
 }
 
 /// What has a check mark. The menu bar is only built again when it changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checks {
     highlights: bool,
     shades: bool,
     holds: bool,
+    hidden_tiles: BTreeSet<TileKind>,
+    has_battery: bool,
 }
 
 impl Checks {
     pub fn of(model: &Model) -> Self {
+        let battery = model.snapshot.as_ref().and_then(|s| s.battery.as_ref());
         Self {
             highlights: model.settings().highlights_changes,
             shades: model.settings().shades_cells,
             holds: model.holds_order(),
+            hidden_tiles: model.settings().hidden_tiles.clone(),
+            has_battery: battery.is_some(),
         }
     }
 }
 
-pub fn show(checks: Checks, cx: &App) {
+pub fn show(checks: &Checks, cx: &App) {
     let menu = |name: &'static str, items| Menu::new(name).items(items);
     let checked = |item: MenuItem, on| item.checked(on);
+    let tiles = TileKind::ALL.into_iter();
+    let tiles = tiles.filter(|kind| *kind != TileKind::Battery || checks.has_battery);
+    let tiles = tiles.map(|kind| {
+        let item = MenuItem::action(kind.title(), ToggleTile(kind));
+        checked(item, !checks.hidden_tiles.contains(&kind))
+    });
+    let tiles = MenuItem::submenu(menu("Tiles", tiles.collect()));
     cx.set_menus([
         menu(
             NAME,
@@ -141,6 +166,7 @@ pub fn show(checks: Checks, cx: &App) {
                     checks.shades,
                 ),
                 checked(MenuItem::action("Hold Order", ToggleHold), checks.holds),
+                tiles,
                 MenuItem::separator(),
                 MenuItem::action("Enter Full Screen", FullScreen),
             ],

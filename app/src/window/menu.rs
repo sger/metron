@@ -26,6 +26,11 @@ pub struct TogglePin(pub String);
 #[action(namespace = metron, no_json)]
 pub struct Reveal(pub String);
 
+/// Selects a process in the list, where it can be seen there.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = metron, no_json)]
+pub struct SelectProcess(pub i32);
+
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = metron, no_json)]
 pub struct CopyText(pub String);

@@ -3,7 +3,7 @@
 use gpui_kit::{
     AppContext, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size,
 };
-use metron_view::{Column, Layout, Preset, Scope};
+use metron_view::{Column, Layout, Preset, Scope, TileKind};
 
 use super::Main;
 use super::menu::{CopyText, ShowPreset, ToggleColumn, TogglePin};
@@ -364,4 +364,132 @@ fn the_row_menu_pins_and_copies(cx: &mut TestAppContext) {
     cx.dispatch_action(CopyText("940".into()));
     let copied = cx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref(), Some("940"));
+}
+
+fn main_window(cx: &mut VisualTestContext) -> Entity<Main> {
+    cx.update(|window, _| window.root::<Main>().flatten().expect("the window"))
+}
+
+/// Moves the pointer without a button.
+fn hover(x: f32, y: f32, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_move(point(px(x), px(y)), None, Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_bubble_follows_the_pointer_and_not_the_graph(cx: &mut TestAppContext) {
+    let (model, cx) = open(cx);
+    let main = main_window(cx);
+    let drawn = |cx: &VisualTestContext| {
+        main.read_with(cx, |main, cx| {
+            let (graph, tiles) = (main.graph.read(cx), main.tiles.read(cx));
+            [graph.drawn, tiles.drawn, main.rows.read(cx).drawn]
+        })
+    };
+    let bubble = |cx: &mut VisualTestContext| cx.debug_bounds("bubble");
+    assert!(bubble(cx).is_none());
+    let before = drawn(cx);
+    hover(100., 150., cx);
+    let first = bubble(cx).expect("a bubble").left();
+    hover(150., 150., cx);
+    let second = bubble(cx).expect("a bubble").left();
+    assert!((f32::from(second - first) - 50.).abs() <= 2.);
+    assert_eq!(drawn(cx), before, "nothing else is");
+    // The graph moves on, the bubble stays at the pointer.
+    next_second(&model, 1, cx);
+    let after = bubble(cx).expect("still there").left();
+    assert!(f32::from(after - second).abs() <= 2.);
+    assert_eq!(drawn(cx), before.map(|count| count + 1));
+    hover(150., 500., cx);
+    assert!(bubble(cx).is_none(), "the pointer is over the list");
+}
+
+#[gpui_kit::test]
+fn a_tile_opens_and_closes_its_details(cx: &mut TestAppContext) {
+    let (model, cx) = open(cx);
+    let title = |cx: &VisualTestContext| {
+        model.read_with(cx, |m, _| {
+            let s = m.snapshot.as_ref().expect("a snapshot");
+            m.open_tile.map(|tile| tile.title(s))
+        })
+    };
+    let is_open = |cx: &mut VisualTestContext| cx.debug_bounds("details").is_some();
+    model.update(cx, |m, _| {
+        m.change(|s| s.show_columns(Preset::Cpu));
+    });
+    let reads_gpu = |cx: &VisualTestContext| model.read_with(cx, |m, _| m.request().gpu);
+    assert!(!reads_gpu(cx));
+    click("tile GPU", cx);
+    assert_eq!(title(cx).as_deref(), Some("GPU"));
+    assert!(is_open(cx) && reads_gpu(cx));
+    click("tile GPU", cx);
+    assert!(title(cx).is_none() && !is_open(cx) && !reads_gpu(cx));
+    // From one straight to the next.
+    click("tile GPU", cx);
+    click("tile Memory", cx);
+    assert_eq!(title(cx).as_deref(), Some("Memory"));
+    assert!(is_open(cx) && !reads_gpu(cx));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!is_open(cx));
+    // Menus still reach the window after that.
+    cx.dispatch_action(menus::ToggleShades);
+    assert!(!model.read_with(cx, |m, _| m.settings().shades_cells));
+    click("tile Memory", cx);
+    cx.simulate_click(point(px(150.), px(150.)), Modifiers::none());
+    cx.run_until_parked();
+    assert!(!is_open(cx), "a click elsewhere");
+}
+
+#[gpui_kit::test]
+fn a_process_behind_a_tile_is_selected_in_the_list(cx: &mut TestAppContext) {
+    let (model, cx) = open(cx);
+    click("arrow 3010", cx);
+    let is_listed =
+        |cx: &VisualTestContext| model.read_with(cx, |m, _| m.lines.iter().any(|l| l.pid == 3311));
+    assert!(!is_listed(cx));
+    click("tile Memory", cx);
+    click("behind 3311", cx);
+    assert!(is_listed(cx), "what it was in is open");
+    assert_eq!(selected(&model, cx), Some(3311));
+    // What the search leaves out can't be selected.
+    cx.simulate_keystrokes("escape");
+    model.update(cx, |m, cx| {
+        m.search("syncd".into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let before = selected(&model, cx);
+    click("busy", cx);
+    assert_eq!(selected(&model, cx), before);
+    assert!(!is_listed(cx));
+    model.update(cx, |m, cx| {
+        m.search(String::new());
+        cx.notify();
+    });
+    click("name 940", cx);
+    click("busy", cx);
+    assert_eq!(selected(&model, cx), Some(3311));
+}
+
+#[gpui_kit::test]
+fn a_hidden_tile_leaves_its_room_to_the_graph(cx: &mut TestAppContext) {
+    let (model, cx) = open(cx);
+    let start = left("tile GPU", cx);
+    click("tile Network", cx);
+    cx.dispatch_action(menus::ToggleTile(TileKind::Network));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tile Network").is_none());
+    assert!(
+        cx.debug_bounds("details").is_none(),
+        "they go with their tile"
+    );
+    assert_eq!(left("tile GPU", cx), start, "Disk still needs that room");
+    cx.dispatch_action(menus::ToggleTile(TileKind::Disk));
+    cx.run_until_parked();
+    assert!(left("tile GPU", cx) > start + 100.);
+    model.read_with(cx, |m, _| {
+        let hidden = &m.settings().hidden_tiles;
+        assert!(hidden.iter().eq([&TileKind::Network, &TileKind::Disk]));
+    });
 }

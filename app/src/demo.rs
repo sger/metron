@@ -6,8 +6,9 @@
 use metron_model::{Event, EventKind};
 use metron_sampler::*;
 use metron_view::Column;
+use metron_view::events::RecordingSpan;
 
-use crate::feed::Tick;
+use crate::feed::{Recording, Tick};
 use crate::model::Model;
 
 /// The newest second in the pictures.
@@ -287,9 +288,102 @@ pub fn filled() -> Model {
         s.sort = Column::CpuAvg;
         s.pinned.insert(PINNED.into());
     });
+    (model.clock.is_12_hour, model.clock.month_first) = (true, true);
     // The last of them puts the rows in order.
     (-1..=LAST).for_each(|second| model.apply(tick(second), true));
     model
+}
+
+fn ago(seconds: i64) -> u64 {
+    (NOW_MS - seconds * 1000) as u64
+}
+
+/// The same window, on another Mac.
+pub fn refilled(model: &mut Model, change: impl Fn(&mut Snapshot, i64)) {
+    model.history = Default::default();
+    for second in 0..=LAST {
+        let mut tick = tick(second);
+        tick.events.clear();
+        change(&mut tick.snapshot, second);
+        model.apply(tick, true);
+    }
+}
+
+pub fn battery() -> BatteryInfo {
+    BatteryInfo {
+        charge_pct: 64.0,
+        state: BatteryState::Discharging,
+        plugged_in: false,
+        power_w: Some(-8.4),
+        minutes_left: Some(161),
+        cycles: Some(212),
+        temp_c: Some(31.0),
+        max_capacity_pct: Some(91.0),
+    }
+}
+
+/// Almost empty, although it is plugged in.
+pub fn weak_charger() -> BatteryInfo {
+    BatteryInfo {
+        charge_pct: 9.0,
+        plugged_in: true,
+        power_w: Some(-5.0),
+        minutes_left: None,
+        cycles: Some(940),
+        temp_c: Some(36.0),
+        max_capacity_pct: Some(78.0),
+        ..battery()
+    }
+}
+
+pub fn fail_drive(s: &mut Snapshot) {
+    let drives = s.disk.iter_mut().flat_map(|d| &mut d.drives);
+    for health in drives.filter_map(|d| d.health.as_mut()) {
+        (health.warning, health.media_errors) = (true, 17);
+        (health.used_pct, health.spare_pct) = (101, 3);
+    }
+}
+
+/// Nothing that comes from IOReport.
+pub fn without_sensors(s: &mut Snapshot) {
+    s.power_status = SourceStatus::Unavailable {
+        reason: "IOReport refused the subscription".into(),
+    };
+    (s.power, s.gpu, s.temps, s.memory) = (None, None, None, None);
+    s.fans.clear();
+    for tier in &mut s.tiers {
+        (tier.freq_mhz, tier.active_pct, tier.capacity_pct) = (None, None, None);
+    }
+    for cluster in &mut s.clusters {
+        (cluster.freq_mhz, cluster.active_pct, cluster.capacity_pct) = (None, None, None);
+    }
+    for core in &mut s.cores {
+        (core.freq_mhz, core.active_pct) = (None, None);
+    }
+}
+
+/// An alert, and a recording that has ended.
+pub fn with_marks(model: &mut Model) {
+    model.recordings = vec![RecordingSpan {
+        start_ms: ago(240),
+        end_ms: Some(ago(160)),
+    }];
+    model.events.append([Event {
+        time_ms: ago(30),
+        kind: EventKind::Alert,
+        pid: Some(3311),
+        name: "comp*".into(),
+        detail: "310% for 10 s".into(),
+    }]);
+}
+
+pub fn recording() -> Recording {
+    Recording {
+        files: vec!["/tmp/metron.csv".into(), "/tmp/metron-procs.csv".into()],
+        rows: 83,
+        seconds: 83.0,
+        error: None,
+    }
 }
 
 /// Smooth, repeatable movement around an average.

@@ -1,16 +1,22 @@
 //! The tiles next to the graph: which there are, whose figure they show, and
 //! what their details say.
 
+use std::collections::BTreeSet;
+
 use metron_sampler::{
-    BatteryInfo, BatteryState, DriveInfo, ProcessRow, Snapshot, SourceStatus, UsageReading,
+    BatteryInfo, BatteryState, ClusterSample, CoreSample, DriveInfo, FanInfo, ProcessRow, Snapshot,
+    SourceStatus, TierInfo, UsageReading,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::format;
 use crate::list::{disk_per_s, network_per_s};
 use crate::sources::power_unavailable_reason;
 
-/// The kinds of tiles the user can show or hide.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The kinds of tiles the user can show or hide, from left to right. They
+/// are saved under the names the Swift app used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum TileKind {
     Cores,
     Gpu,
@@ -58,6 +64,34 @@ pub enum Tile {
 }
 
 impl Tile {
+    pub fn kind(self) -> TileKind {
+        match self {
+            Self::Cluster(_) => TileKind::Cores,
+            Self::Gpu => TileKind::Gpu,
+            Self::Memory => TileKind::Memory,
+            Self::Network => TileKind::Network,
+            Self::Disk => TileKind::Disk,
+            Self::Battery => TileKind::Battery,
+            Self::Power => TileKind::Power,
+        }
+    }
+
+    /// The tiles there is something to show for, without the `hidden` ones:
+    /// one per cluster, the fastest tier first, then the others.
+    pub fn all(s: &Snapshot, hidden: &BTreeSet<TileKind>) -> Vec<Self> {
+        let clusters = s.tiers.iter().flat_map(|tier| {
+            let clusters = s.clusters.iter().filter(|c| c.tier == tier.index);
+            clusters.map(|c| Self::Cluster(c.cluster_id))
+        });
+        let battery = s.battery.as_ref().map(|_| Self::Battery);
+        clusters
+            .chain([Self::Gpu, Self::Memory, Self::Network, Self::Disk])
+            .chain(battery)
+            .chain([Self::Power])
+            .filter(|tile| !hidden.contains(&tile.kind()))
+            .collect()
+    }
+
     /// Its details list processes by GPU, which is only read on request.
     pub fn needs_gpu(self) -> bool {
         self == Self::Gpu
@@ -103,26 +137,36 @@ impl Tile {
     }
 
     pub fn title(self, s: &Snapshot) -> String {
-        let kind = match self {
-            Self::Cluster(id) => {
-                let cluster = s.clusters.iter().find(|c| c.cluster_id == id);
-                let tier = cluster.and_then(|c| s.tiers.iter().find(|t| t.index == c.tier));
-                match tier {
-                    Some(tier) if tier.cluster_ids.len() > 1 => {
-                        return format!("{} {id}", tier.name);
-                    }
-                    Some(tier) => return tier.name.clone(),
-                    None => TileKind::Cores,
-                }
+        if let Self::Cluster(id) = self
+            && let Some((_, tier)) = cluster(id, s)
+        {
+            return if tier.cluster_ids.len() > 1 {
+                format!("{} {id}", tier.name)
+            } else {
+                tier.name.clone()
+            };
+        }
+        self.kind().title().to_owned()
+    }
+
+    /// What a tile says when the pointer rests on it.
+    pub fn help(self, s: &Snapshot) -> Option<String> {
+        let unavailable = || power_unavailable_reason(s).map(str::to_owned);
+        match self {
+            Self::Cluster(id) => cluster_help(id, s),
+            Self::Gpu => gpu_help(s).or_else(unavailable),
+            Self::Memory => Some(memory_help(s)),
+            Self::Network => Some(
+                "Received and sent over Wi-Fi and Ethernet, without traffic within this Mac".into(),
+            ),
+            Self::Disk => {
+                let drive = s.disk.as_ref().and_then(|d| d.drives.first());
+                let drive = drive.map(|d| format!("\n{}: {}", d.name, drive_summary(d)));
+                Some("Read and written on all drives".to_owned() + &drive.unwrap_or_default())
             }
-            Self::Gpu => TileKind::Gpu,
-            Self::Memory => TileKind::Memory,
-            Self::Network => TileKind::Network,
-            Self::Disk => TileKind::Disk,
-            Self::Battery => TileKind::Battery,
-            Self::Power => TileKind::Power,
-        };
-        kind.title().to_owned()
+            Self::Battery => s.battery.as_ref().map(battery_sentence),
+            Self::Power => power_help(s).or_else(unavailable),
+        }
     }
 
     /// What fills its graph at least, so that next to nothing looks like it.
@@ -145,6 +189,99 @@ impl Tile {
             Self::Power => format::watts(value),
         }
     }
+}
+
+fn cluster(id: u32, s: &Snapshot) -> Option<(&ClusterSample, &TierInfo)> {
+    let cluster = s.clusters.iter().find(|c| c.cluster_id == id)?;
+    let tier = s.tiers.iter().find(|t| t.index == cluster.tier)?;
+    Some((cluster, tier))
+}
+
+fn cluster_help(id: u32, s: &Snapshot) -> Option<String> {
+    let (cluster, tier) = cluster(id, s)?;
+    let load = format::whole_percent(cluster.load_pct);
+    let mut text = format!("{}, cluster {id}: load {load}", tier.name);
+    if let Some(active) = cluster.active_pct {
+        let (active, clock) = (format::whole_percent(active), format::mhz(cluster.freq_mhz));
+        text += &format!(", active {active}, {clock}");
+    }
+    if let Some(top) = tier.max_freq_mhz {
+        text += &format!(" of {top} MHz");
+    }
+    if let Some(capacity) = cluster.capacity_pct {
+        text += &format!(
+            "\nCapacity used: {}. That is load × frequency ÷ top frequency, so a core busy at \
+             half speed counts as half.",
+            format::whole_percent(capacity)
+        );
+    }
+    Some(text)
+}
+
+/// What the bar of a core says when the pointer rests on it.
+pub fn core_help(core: &CoreSample) -> String {
+    let load = format::whole_percent(core.total_pct);
+    let mut text = format!("cpu{}: {load}", core.logical_id);
+    if let Some(active) = core.active_pct {
+        let (active, clock) = (format::whole_percent(active), format::mhz(core.freq_mhz));
+        text += &format!(" · {clock} · active {active}");
+    }
+    text
+}
+
+fn gpu_help(s: &Snapshot) -> Option<String> {
+    let gpu = s.gpu.as_ref()?;
+    let active = format::whole_percent(gpu.active_pct);
+    let mut parts = vec![format!("GPU active {active}"), format::mhz(gpu.freq_mhz)];
+    parts.extend(s.power.as_ref().map(|p| format::watts(p.gpu_w)));
+    let celsius = s.temps.as_ref().and_then(|t| t.gpu_c);
+    parts.extend(celsius.map(format::degrees));
+    Some(parts.join(" · "))
+}
+
+fn memory_help(s: &Snapshot) -> String {
+    let Some(m) = &s.memory else {
+        return "Memory figures come from IOReport, which is unavailable".to_owned();
+    };
+    let of = |used, total| {
+        format!(
+            "{} of {}",
+            format::gigabytes(used),
+            format::gigabytes(total)
+        )
+    };
+    let (ram, swap) = (of(m.ram_used, m.ram_total), of(m.swap_used, m.swap_total));
+    format!("RAM {ram} · swap {swap}")
+}
+
+fn power_help(s: &Snapshot) -> Option<String> {
+    let p = s.power.as_ref()?;
+    let mut parts = vec![format!("Chip {}", format::watts(p.chip_w))];
+    parts.extend(
+        p.system_w
+            .map(|w| format!("whole system {}", format::watts(w))),
+    );
+    let celsius = s.temps.as_ref().and_then(|t| t.cpu_c);
+    parts.extend(celsius.map(|c| format!("CPU {}", format::degrees(c))));
+    parts.extend(
+        s.fans
+            .iter()
+            .map(|fan| format!("{} {}", fan.name, fan_speed(fan))),
+    );
+    let note = format::cpu_power_note(p).map(|note| format!("\n{note}"));
+    Some(parts.join(" · ") + &note.unwrap_or_default())
+}
+
+/// "1204 of 4900 rpm".
+fn fan_speed(fan: &FanInfo) -> String {
+    let top = fan.max_rpm.map_or(String::new(), |m| format!(" of {m}"));
+    format!("{}{top} rpm", fan.rpm)
+}
+
+/// Whether one of the drives says it is failing.
+pub fn drive_warns(s: &Snapshot) -> bool {
+    let mut drives = s.disk.iter().flat_map(|d| &d.drives);
+    drives.any(|d| d.health.is_some_and(|h| h.warning))
 }
 
 /// A drive's health in one sentence.
@@ -198,6 +335,12 @@ pub fn battery_short_summary(b: &BatteryInfo) -> &'static str {
         BatteryState::Idle if b.charge_pct >= 99.5 => "full",
         BatteryState::Idle => "plugged in",
     }
+}
+
+/// The same, and how long it lasts.
+fn battery_sentence(b: &BatteryInfo) -> String {
+    let left = battery_time_left(b).map(|left| format!(" · {left}"));
+    battery_summary(b) + &left.unwrap_or_default()
 }
 
 /// "35 m until full", "2 h 41 m left".
@@ -284,10 +427,7 @@ impl TileSummary {
     }
 
     fn cores(&mut self, id: u32, s: &Snapshot) {
-        let Some(cluster) = s.clusters.iter().find(|c| c.cluster_id == id) else {
-            return;
-        };
-        let Some(tier) = s.tiers.iter().find(|t| t.index == cluster.tier) else {
+        let Some((cluster, tier)) = cluster(id, s) else {
             return;
         };
         self.value = format::whole_percent(cluster.load_pct);
@@ -396,12 +536,8 @@ impl TileSummary {
         };
         self.list_title = "Most energy".to_owned();
         self.value = format::whole_percent(b.charge_pct);
-        let mut text = battery_summary(b);
-        if let Some(left) = battery_time_left(b) {
-            text += &format!(" · {left}");
-        }
         self.sentences.push(Sentence {
-            text,
+            text: battery_sentence(b),
             is_warning: battery_is_low(b),
         });
         match b.state {
@@ -440,8 +576,7 @@ impl TileSummary {
         let celsius = s.temps.as_ref().and_then(|t| t.cpu_c);
         self.add("CPU temperature", celsius.map(format::degrees));
         for fan in &s.fans {
-            let top = fan.max_rpm.map_or(String::new(), |m| format!(" of {m}"));
-            self.add(&fan.name, format!("{}{top} rpm", fan.rpm));
+            self.add(&fan.name, fan_speed(fan));
         }
         self.note = format::cpu_power_note(p);
     }

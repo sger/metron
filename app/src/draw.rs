@@ -19,6 +19,8 @@ pub enum Ink {
     Indigo,
     Brown,
     Orange,
+    Mint,
+    Yellow,
     /// What macOS marks its own controls with.
     Accent,
 }
@@ -37,12 +39,27 @@ impl Ink {
             Self::Brown => (0xac7f5e, 0xb78a66),
             Self::Accent => (0x007aff, 0x007aff),
             Self::Orange => (0xff8d28, 0xff9230),
+            Self::Mint => (0x00c8b3, 0x00dac3),
+            Self::Yellow => (0xffcc00, 0xffd600),
         };
         rgb(if cx.theme().is_dark() { dark } else { light }).into()
     }
 
     pub fn tier(index: usize) -> Self {
         [Self::Red, Self::Blue, Self::Green, Self::Teal][index % 4]
+    }
+
+    /// The lines of pinned names, in alphabetical order.
+    pub fn pinned(index: usize) -> Self {
+        let all = [
+            Self::Orange,
+            Self::Pink,
+            Self::Mint,
+            Self::Brown,
+            Self::Indigo,
+            Self::Yellow,
+        ];
+        all[index % all.len()]
     }
 }
 

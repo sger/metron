@@ -3,10 +3,12 @@
 mod common;
 
 use common::{app, row, snapshot};
+use std::collections::BTreeSet;
+
 use metron_sampler::{
-    BatteryInfo, BatteryState, ClusterSample, DiskInfo, DriveHealth, DriveInfo, FanInfo, GpuInfo,
-    NetworkInfo, OpenFile, OpenFileKind, OpenFiles, ProcessRow, Snapshot, SourceStatus, Temps,
-    Tier, Topology, TopologySource, UsageReading,
+    BatteryInfo, BatteryState, ClusterSample, CoreSample, DiskInfo, DriveHealth, DriveInfo,
+    FanInfo, GpuInfo, NetworkInfo, OpenFile, OpenFileKind, OpenFiles, ProcessRow, Snapshot,
+    SourceStatus, Temps, Tier, Topology, TopologySource, UsageReading,
 };
 use metron_view::agent::{AgentProblem, AgentState, AgentStatus, AppLocation};
 use metron_view::busiest::{BusyName, busiest_apps, busiest_names, top_processes};
@@ -14,7 +16,8 @@ use metron_view::files;
 use metron_view::list::app_row_id;
 use metron_view::sources::{Machine, SourceReport, SourceState, split_tier_name};
 use metron_view::tiles::{
-    Tile, TileSummary, battery_is_low, battery_summary, battery_time_left, drive_summary,
+    Tile, TileKind, TileSummary, battery_is_low, battery_summary, battery_time_left, core_help,
+    drive_summary,
 };
 
 mod busiest {
@@ -294,6 +297,77 @@ mod tiles {
             "3.0 W, CPU 0.0 W, GPU 0.0 W, Neural Engine 0.0 W, Memory 0.0 W, \
              CPU temperature 61 °C, Fan 1 1200 of 4900 rpm"
         );
+    }
+
+    #[test]
+    fn which_there_are() {
+        let mut s = snapshot(1, Vec::new());
+        s.clusters = vec![cluster(0, 1), cluster(1, 1), cluster(2, 0)];
+        let none = BTreeSet::new();
+        let tiles = Tile::all(&s, &none);
+        let clusters = tiles.iter().filter(|t| t.kind() == TileKind::Cores);
+        let mut order = clusters.map(|&t| cluster_tier(t, &s)).collect::<Vec<_>>();
+        assert!(order.is_sorted(), "the fastest first: {order:?}");
+        order.dedup();
+        assert_eq!(order.len(), s.tiers.len());
+        assert!(tiles.contains(&Tile::Power) && !tiles.contains(&Tile::Battery));
+        s.battery = Some(battery(BatteryState::Idle, true));
+        assert!(Tile::all(&s, &none).contains(&Tile::Battery));
+        let hidden = TileKind::ALL.into_iter().filter(|k| *k != TileKind::Disk);
+        assert_eq!(Tile::all(&s, &hidden.collect()), [Tile::Disk]);
+    }
+
+    fn cluster_tier(tile: Tile, s: &Snapshot) -> usize {
+        let Tile::Cluster(id) = tile else {
+            panic!("{tile:?} is no cluster")
+        };
+        s.clusters.iter().find(|c| c.cluster_id == id).unwrap().tier
+    }
+
+    #[test]
+    fn what_a_resting_pointer_reads() {
+        let mut s = snapshot(1, Vec::new());
+        s.clusters = vec![cluster(7, 0)];
+        let (name, top) = (&s.tiers[0].name, s.tiers[0].max_freq_mhz);
+        let top = top.map_or(String::new(), |m| format!(" of {m} MHz"));
+        let expected = format!(
+            "{name}, cluster 7: load 42%, active 50%, 2700 MHz{top}\nCapacity used: 24%. That is \
+             load × frequency ÷ top frequency, so a core busy at half speed counts as half."
+        );
+        assert_eq!(Tile::Cluster(7).help(&s), Some(expected));
+        s.fans = vec![FanInfo {
+            name: "Fan 1".into(),
+            rpm: 1200,
+            max_rpm: Some(4900),
+        }];
+        let power = Tile::Power.help(&s).unwrap();
+        assert!(power.starts_with("Chip ") && power.contains(" · Fan 1 1200 of 4900 rpm"));
+        s.battery = Some(battery(BatteryState::Discharging, false));
+        assert!(Tile::Battery.help(&s).unwrap().starts_with("On battery"));
+        s.power = None;
+        s.gpu = None;
+        s.power_status = SourceStatus::Unavailable {
+            reason: "IOReport said no".into(),
+        };
+        for tile in [Tile::Gpu, Tile::Power] {
+            assert_eq!(tile.help(&s).as_deref(), Some("IOReport said no"));
+        }
+        let core = CoreSample {
+            logical_id: 12,
+            tier: 0,
+            cluster_id: 7,
+            user_pct: 40.0,
+            system_pct: 1.6,
+            total_pct: 41.6,
+            freq_mhz: None,
+            active_pct: Some(0.0),
+        };
+        assert_eq!(core_help(&core), "cpu12: 42% · idle · active 0%");
+        let unknown = CoreSample {
+            active_pct: None,
+            ..core
+        };
+        assert_eq!(core_help(&unknown), "cpu12: 42%");
     }
 
     #[test]

@@ -6,22 +6,36 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use metron_view::SystemHistory;
-use metron_view::events::{GraphMarkers, MarkerKind};
+use metron_view::events::MarkerKind;
+use metron_view::format::whole_percent;
 use metron_view::history::SystemPoint;
 
 use crate::draw::{Ink, Line, even_digits, lines, paint_line, points};
 use crate::look;
 use crate::model::Model;
 
+/// The colour of a mark.
+pub fn mark(kind: MarkerKind) -> Ink {
+    match kind {
+        MarkerKind::Spike => Ink::Orange,
+        MarkerKind::Alert => Ink::Red,
+    }
+}
+
 /// Room for the labels, right of the plot and below it.
-const LABELS: Pixels = px(32.);
-const NOW: Pixels = px(18.);
+pub const LABELS: Pixels = px(32.);
+pub const NOW: Pixels = px(18.);
 
 const DOTTED: &[Pixels] = &[px(2.), px(2.)];
 const DASHED: &[Pixels] = &[px(5.), px(3.)];
 const MINUTE: &[Pixels] = &[px(2.), px(3.)];
 
-pub struct Graph(Entity<Model>);
+pub struct Graph {
+    model: Entity<Model>,
+    /// How often it was drawn.
+    #[cfg(test)]
+    pub drawn: usize,
+}
 
 const SPAN: u64 = SystemHistory::SPAN_MS;
 const MINUTES: u64 = SPAN / 60_000;
@@ -35,12 +49,16 @@ struct Series {
 impl Graph {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        Self(model)
+        Self {
+            model,
+            #[cfg(test)]
+            drawn: 0,
+        }
     }
 
     /// The lines, and the figure at the upper edge.
     fn series(&self, cx: &App) -> (Vec<Series>, f64) {
-        let model = self.0.read(cx);
+        let model = self.model.read(cx);
         let moments = model.history.points();
         let pinned = &model.settings().pinned;
         // Pinned processes can use several cores.
@@ -74,8 +92,8 @@ impl Graph {
             all.push(pressure);
         }
         for (i, name) in pinned.iter().enumerate() {
-            let ink = [Ink::Orange, Ink::Pink, Ink::Brown, Ink::Indigo][i % 4];
-            let mut pinned = make(name, ink.of(cx), &|m| m.pinned_cpu_pct.get(name).copied());
+            let ink = Ink::pinned(i).of(cx);
+            let mut pinned = make(name, ink, &|m| m.pinned_cpu_pct.get(name).copied());
             pinned.line.dash = DASHED;
             all.push(pinned);
         }
@@ -96,7 +114,7 @@ fn legend(series: &[Series], cx: &App) -> Div {
     });
     let names = series.iter().map(|s| div().child(s.label.clone()));
     let figures = series.iter().map(|s| {
-        let text = s.now.map_or("—".into(), |v| format!("{v:.0}%"));
+        let text = s.now.map_or("—".into(), whole_percent);
         div().flex().justify_end().child(text)
     });
     div()
@@ -119,30 +137,36 @@ fn legend(series: &[Series], cx: &App) -> Div {
 
 impl Render for Graph {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.drawn += 1;
+        }
         let (series, top) = self.series(cx);
-        let model = self.0.read(cx);
+        let model = self.model.read(cx);
         let (grey, rule) = (cx.theme().muted_foreground, look::chart_rule(cx));
         let legend = legend(&series, cx);
+        let spoken = |s: &Series| Some(format!("{} {}", s.label, whole_percent(s.now?)));
+        let figures = series.iter().filter_map(spoken).collect::<Vec<_>>();
         let shown: Vec<Line> = series.into_iter().map(|s| s.line).collect();
         let scale: Vec<f64> = (1..=(top / 50.0) as usize)
             .map(|half| half as f64 * 50.0)
             .filter(|v| top <= 200.0 || *v == 50.0 || v % 100.0 == 50.0)
             .collect();
         let heights: Vec<f32> = scale.iter().map(|v| 1.0 - (v / top) as f32).collect();
-        let window_ms = (model.now().saturating_sub(SPAN), model.now());
-        let events = model.events.entries().iter().map(|e| &e.event);
-        let marks = GraphMarkers::new(window_ms, events, &[], 1000).markers;
+        let start = model.now().saturating_sub(SPAN);
+        let place = |time_ms: u64| (time_ms - start) as f32 / SPAN as f32;
+        let marks = model.markers();
         let marked: Vec<(f32, Hsla)> = marks
+            .markers
             .iter()
-            .map(|mark| {
-                let ink = match mark.kind {
-                    MarkerKind::Spike => Ink::Orange,
-                    MarkerKind::Alert => Ink::Red,
-                };
-                let at = (mark.time_ms - window_ms.0) as f32 / SPAN as f32;
-                (at, ink.of(cx).opacity(0.5))
-            })
+            .map(|m| (place(m.time_ms), mark(m.kind).of(cx).opacity(0.5)))
             .collect();
+        let recorded: Vec<(f32, f32)> = marks
+            .spans
+            .iter()
+            .map(|&(from, to)| (place(from), place(to)))
+            .collect();
+        let red = Ink::Red.of(cx).opacity(0.08);
         let plot = canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
@@ -160,6 +184,12 @@ impl Render for Graph {
                         ..Line::new(vec![(x, 1.0), (x, 0.0)], rule)
                     };
                     paint_line(&line, bounds, window);
+                }
+                for (from, to) in recorded {
+                    let width = bounds.size.width;
+                    let corner = point(bounds.left() + width * from, bounds.top());
+                    let span = size(width * (to - from), bounds.size.height);
+                    window.paint_quad(fill(Bounds::new(corner, span), red));
                 }
                 shown.iter().for_each(|l| paint_line(l, bounds, window));
                 for (x, color) in marked {
@@ -188,6 +218,10 @@ impl Render for Graph {
                 .mt(px(-6.))
         }));
         div()
+            .id("history")
+            .role(Role::Image)
+            .aria_label("CPU, tier load and memory pressure over the last five minutes")
+            .aria_value(figures.join(", "))
             .size_full()
             .relative()
             .child(plot.absolute().top_0().left_0().right(LABELS).bottom(NOW))

@@ -38,6 +38,11 @@ icons!(
     "up",
     "right",
     "pin",
+    "warning",
+    "alert",
+    "spike",
+    "no-power",
+    "recording",
 );
 
 /// The own icons, then GPUI Kit's.

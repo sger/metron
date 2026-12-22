@@ -22,6 +22,16 @@ pub struct Tick {
     pub thermal: Option<ThermalState>,
 }
 
+/// The CSV files being written, and how far they are.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Recording {
+    pub files: Vec<String>,
+    pub rows: usize,
+    pub seconds: f64,
+    /// Why nothing more is written.
+    pub error: Option<String>,
+}
+
 pub enum Feed {
     Live(Box<Sampler>, Box<Monitor>),
     /// Made-up data, by the second.

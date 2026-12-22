@@ -2,31 +2,38 @@
 //! figures along the bottom. Each part is drawn again only when it changes.
 
 mod bar;
+mod details;
 mod graph;
 mod list;
 mod menu;
+mod moment;
 mod place;
+mod rows;
 mod status;
 #[cfg(test)]
 mod tests;
 mod tiles;
 mod tip;
+mod trend;
 
 use std::ops::Range;
 use std::path::Path;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::table::{DataTable, TableDelegate, TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme, Sizable, Size as Scale, Theme};
+use gpui_kit::component::table::{TableDelegate, TableEvent, TableState};
+use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::*;
 
 use crate::look;
 use crate::menus::{self, Checks};
 use crate::model::{Line, Model};
 use crate::sampling::Sampling;
+use crate::sys;
 use graph::Graph;
 use list::List;
-use menu::{CopyText, Reveal, ShowPreset, ToggleColumn, TogglePin};
+use menu::{CopyText, Reveal, SelectProcess, ShowPreset, ToggleColumn, TogglePin};
+use moment::Moment;
+use rows::Rows;
 use status::Status;
 use tiles::Tiles;
 
@@ -40,7 +47,9 @@ const LEAST_GRAPH: f32 = 300.;
 pub struct Main {
     model: Entity<Model>,
     table: Entity<TableState<List>>,
+    rows: Entity<Rows>,
     graph: Entity<Graph>,
+    moment: Entity<Moment>,
     tiles: Entity<Tiles>,
     status: Entity<Status>,
     search: Entity<InputState>,
@@ -91,7 +100,9 @@ impl Main {
             cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)),
         ];
         let mut main = Self {
+            rows: cx.new(|cx| Rows::new(model.clone(), table.clone(), cx)),
             graph: cx.new(|cx| Graph::new(model.clone(), cx)),
+            moment: cx.new(|cx| Moment::new(model.clone(), cx)),
             tiles: cx.new(|cx| Tiles::new(model.clone(), cx)),
             status: cx.new(|cx| Status::new(model.clone(), cx)),
             model,
@@ -121,7 +132,14 @@ impl Main {
             Theme::sync_system_appearance(Some(window), cx);
             look::apply(cx);
         });
-        self.watch.extend([seen, appearance]);
+        // Whoever changed how times are written comes back from the settings.
+        let active = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.model.update(cx, |model, _| model.clock = sys::clock());
+            }
+        });
+        self.model.update(cx, |model, _| model.clock = sys::clock());
+        self.watch.extend([seen, appearance, active]);
     }
 
     /// The user wants something else; it shows at once.
@@ -146,8 +164,9 @@ impl Main {
             cx.notify();
         });
         let checks = Checks::of(self.model.read(cx));
-        if self.checks.replace(checks) != Some(checks) {
-            menus::show(checks, cx);
+        if self.checks.as_ref() != Some(&checks) {
+            menus::show(&checks, cx);
+            self.checks = Some(checks);
         }
         cx.notify();
     }
@@ -194,6 +213,22 @@ impl Main {
         }
     }
 
+    /// For what is clicked outside the list.
+    fn select(&mut self, pid: i32, cx: &mut Context<Self>) {
+        let row = self.model.update(cx, |model, cx| {
+            cx.notify();
+            model.reveal(pid)
+        });
+        if let Some(row) = row {
+            self.table.update(cx, |t, cx| {
+                t.set_selected_row(row, cx);
+                if !t.visible_range().rows().contains(&row) {
+                    t.scroll_to_row(row, cx);
+                }
+            });
+        }
+    }
+
     fn open_all(&mut self, opens: bool, cx: &mut Context<Self>) {
         if let Some((_, line)) = self.selected(cx) {
             self.tell(cx, |m| m.open_all(line.pid, opens));
@@ -209,6 +244,30 @@ impl Main {
         });
     }
 
+    /// Until the first sample, or if there is none.
+    fn waiting(&self, height: f32, cx: &App) -> Div {
+        let error = self.model.read(cx).error.clone();
+        let title = if error.is_some() {
+            "Sampler failed"
+        } else {
+            "Sampling…"
+        };
+        let grey = cx.theme().muted_foreground;
+        div()
+            .flex_none()
+            .h(px(height + 1.))
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .text_color(grey)
+            .child(title)
+            .children(error)
+    }
+
     /// Graph and tiles, and the edge below them that makes them higher.
     fn band(&self, height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let whole = || StyleRefinement::default().size_full();
@@ -216,9 +275,11 @@ impl Main {
         let room = window.viewport_size().width - px(34.) - width;
         let fits = room >= px(LEAST_GRAPH);
         let graph = div()
+            .relative()
             .h_full()
             .min_w_0()
-            .child(self.graph.clone().cached(whole()));
+            .child(self.graph.clone().cached(whole()))
+            .child(self.moment.clone());
         let tiles = self.tiles.clone().cached(whole().w(width).flex_none());
         let tiles = div().id("tiles").h_full().child(tiles);
         // Without room for both, the tiles scroll sideways.
@@ -326,6 +387,12 @@ impl Main {
         .on_action(cx.listener(|this, column: &ToggleColumn, _, cx| {
             this.tell(cx, |m| m.change(|s| s.toggle_column(column.0)));
         }))
+        .on_action(cx.listener(|this, tile: &menus::ToggleTile, _, cx| {
+            this.tell(cx, |m| m.change(|s| s.toggle_tile(tile.0)));
+        }))
+        .on_action(cx.listener(|this, process: &SelectProcess, _, cx| {
+            this.select(process.0, cx);
+        }))
         .on_action(cx.listener(|this, _: &menus::Find, window, cx| {
             this.search
                 .update(cx, |search, cx| search.focus(window, cx));
@@ -374,39 +441,16 @@ impl Render for Main {
             .clamp(*GRAPH.start(), *GRAPH.end())
             .round();
         let shows_graph = settings.shows_graph;
-        let error = model.error.clone();
-        let table = DataTable::new(&self.table)
-            .with_size(Scale::Size(px(24.)))
-            .header_row_height(px(list::HEADER))
-            .bordered(false)
-            .accessibility_label("Processes");
+        let is_empty = model.snapshot.is_none();
         let bar = self.bar(window, cx);
-        let band = shows_graph.then(|| self.band(height, window, cx));
-        let list = div()
-            .id("list")
-            .flex_1()
-            .min_h_0()
-            // Rows and headers keep their clicks, so this one was below them.
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.table.update(cx, |t, cx| t.clear_selection(cx));
-            }))
-            // The frame around a row is only for its menu. While that is
-            // open, the pointer isn't heard here.
-            .on_mouse_move(cx.listener(|this, _, _, cx| {
-                if this.table.read(cx).right_clicked_row().is_some() {
-                    this.table
-                        .update(cx, |t, cx| t.set_right_clicked_row(None, cx));
-                }
-            }))
-            // Space holds the order, as long as nothing is being typed.
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                let key = &event.keystroke;
-                if key.key == "space" && !key.modifiers.modified() && !event.is_held {
-                    this.tell(cx, |m| m.hold_order(!m.holds_order()));
-                    cx.stop_propagation();
-                }
-            }))
-            .child(table);
+        let band = shows_graph.then(|| {
+            if is_empty {
+                self.waiting(height, cx)
+            } else {
+                self.band(height, window, cx)
+            }
+        });
+        let rows = StyleRefinement::default().w_full().flex_1().min_h_0();
         let status = StyleRefinement::default().w_full().h(px(26.)).flex_none();
         self.actions(div().track_focus(&self.focus), cx)
             .size_full()
@@ -417,9 +461,8 @@ impl Render for Main {
             .text_size(px(13.))
             .children(self.follow(cx))
             .child(bar)
-            .children(error)
             .children(band)
-            .child(list)
+            .child(self.rows.clone().cached(rows))
             .child(self.status.clone().cached(status))
     }
 }

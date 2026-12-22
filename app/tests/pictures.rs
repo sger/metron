@@ -20,9 +20,11 @@ use gpui_kit::{
     MouseMoveEvent, MouseUpEvent, PlatformInput, PlatformTextSystem, point, px, size,
 };
 use image::RgbaImage;
+use metron_app::feed::Recording;
 use metron_app::model::Model;
 use metron_app::{demo, icons, look, window::Main};
-use metron_view::{Column, Layout, Preset, Scope};
+use metron_sampler::{BatteryInfo, CpuPowerSource, ThermalState};
+use metron_view::{Column, Layout, Preset, Scope, Tile, TileKind};
 
 const DARK: ThemeMode = ThemeMode::Dark;
 const LIGHT: ThemeMode = ThemeMode::Light;
@@ -181,6 +183,9 @@ fn draw_all(p: &mut Pictures) {
         m.change(|s| s.graph_height = 320.);
     });
     p.window("window-minimum", &[LIGHT], (900., 640.), |_| {});
+    draw_band(p);
+    draw_details(p);
+    draw_status(p);
     p.window("list-flat", &[LIGHT, DARK], list, |m| {
         without_graph(m);
         m.change(|s| s.layout = Layout::Flat);
@@ -245,6 +250,148 @@ fn draw_all(p: &mut Pictures) {
         without_graph(m);
         m.change(|s| s.show_columns(Preset::Everything));
     });
+}
+
+/// Graph and tiles.
+fn draw_band(p: &mut Pictures) {
+    let room = (1440., 340.);
+    p.shown(
+        "graph-hover",
+        &[LIGHT, DARK],
+        room,
+        demo::with_marks,
+        // At the alert, half a minute ago.
+        |cx, window| point_at(cx, window, (487., 150.), false),
+    );
+    p.shown(
+        "graph-hover-spike",
+        &[LIGHT],
+        room,
+        |_| (),
+        |cx, window| {
+            point_at(cx, window, (455., 150.), false);
+        },
+    );
+    p.window("graph-pinned", &[LIGHT], room, |m| {
+        m.change(|s| s.graph_height = 150.);
+        for name in ["compiler", "Orbit", "Quill", "syncd", "WindowServer"] {
+            m.toggle_pin(name);
+        }
+    });
+    p.window("tiles-warnings", &[LIGHT, DARK], room, |m| {
+        demo::refilled(m, |s, _| {
+            s.battery = Some(demo::weak_charger());
+            demo::fail_drive(s);
+        });
+    });
+    p.window("tiles-low", &[LIGHT], (1000., 340.), |m| {
+        demo::refilled(m, |s, _| s.battery = Some(demo::battery()));
+        m.change(|s| {
+            s.graph_height = 150.;
+            s.toggle_tile(TileKind::Cores);
+        });
+    });
+    p.window("tiles-some", &[LIGHT], (900., 340.), |m| {
+        m.change(|s| {
+            for kind in [TileKind::Cores, TileKind::Network, TileKind::Power] {
+                s.toggle_tile(kind);
+            }
+        });
+    });
+    p.window("tiles-power-estimated", &[LIGHT], room, |m| {
+        demo::refilled(m, |s, _| {
+            let power = s.power.as_mut().expect("power");
+            power.cpu_source = CpuPowerSource::Estimated;
+        });
+    });
+    p.window("tiles-power-stuck", &[LIGHT], room, |m| {
+        demo::refilled(m, |s, _| {
+            s.power.as_mut().expect("power").cpu_age_ms = 12_000;
+        });
+    });
+    p.window("tiles-power-unavailable", &[LIGHT], room, |m| {
+        demo::refilled(m, |s, _| demo::without_sensors(s));
+    });
+    p.shown(
+        "tiles-tip",
+        &[LIGHT],
+        room,
+        |_| (),
+        // One core has more to say than its tile.
+        |cx, window| point_at(cx, window, (662., 200.), false),
+    );
+}
+
+/// What a click on each tile opens.
+fn draw_details(p: &mut Pictures) {
+    let room = (1540., 720.);
+    let on_battery = |m: &mut Model| {
+        demo::refilled(m, |s, second| {
+            let charge_pct = 64.0 + (demo::LAST - second) as f64 / 60.0;
+            s.battery = Some(BatteryInfo {
+                charge_pct,
+                ..demo::battery()
+            });
+        });
+    };
+    for (name, tile) in [
+        ("super", Tile::Cluster(2)),
+        ("performance", Tile::Cluster(0)),
+        ("gpu", Tile::Gpu),
+        ("memory", Tile::Memory),
+        ("network", Tile::Network),
+        ("disk", Tile::Disk),
+        ("battery", Tile::Battery),
+        ("power", Tile::Power),
+    ] {
+        p.window(&format!("tile-{name}"), &[LIGHT], room, |m| {
+            on_battery(m);
+            m.toggle_tile(tile);
+        });
+    }
+    p.window("tile-disk", &[DARK], room, |m| {
+        demo::refilled(m, |s, _| demo::fail_drive(s));
+        m.toggle_tile(Tile::Disk);
+    });
+    p.window("tile-waiting", &[LIGHT], room, |m| {
+        demo::refilled(m, |s, _| s.process_gpu = None);
+        m.toggle_tile(Tile::Gpu);
+    });
+    // They don't fit below the tile there.
+    p.window("tile-minimum", &[LIGHT], (900., 640.), |m| {
+        m.change(|s| (s.graph_height) = 320.);
+        m.toggle_tile(Tile::Cluster(0));
+    });
+}
+
+fn draw_status(p: &mut Pictures) {
+    let without_graph = |m: &mut Model| m.change(|s| s.shows_graph = false);
+    p.window("status-recording", &[LIGHT, DARK], (1600., 200.), |m| {
+        without_graph(m);
+        m.recording = Some(demo::recording());
+        m.thermal = Some(ThermalState::Serious);
+    });
+    p.window("status-stopped", &[LIGHT], (1600., 200.), |m| {
+        m.recording = Some(Recording {
+            error: Some("No space left on device (os error 28)".into()),
+            ..demo::recording()
+        });
+        without_graph(m);
+    });
+    p.window("status-error", &[LIGHT], (1600., 200.), |m| {
+        without_graph(m);
+        m.recording_error = Some("Permission denied (os error 13)".into());
+        m.error = Some("The settings can't be saved: Permission denied (os error 13)".into());
+    });
+    p.window("status-search", &[LIGHT], (1280., 200.), |m| {
+        m.search("app:quill cpu:>1".into());
+        without_graph(m);
+    });
+    p.window("status-power-unavailable", &[LIGHT], (1280., 200.), |m| {
+        demo::refilled(m, |s, _| demo::without_sensors(s));
+        without_graph(m);
+    });
+    p.window("status-narrow", &[LIGHT], (900., 200.), without_graph);
 }
 
 /// The version of macOS.

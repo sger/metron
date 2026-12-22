@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use metron_view::{Column, Layout, Preset, Scope};
+use metron_view::{Column, Layout, Preset, Scope, TileKind};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -23,6 +23,7 @@ pub struct Settings {
     pub shades_cells: bool,
     pub shows_graph: bool,
     pub graph_height: f32,
+    pub hidden_tiles: BTreeSet<TileKind>,
     /// Every column in its place, also those that are hidden.
     pub columns: Vec<Column>,
     pub hidden_columns: BTreeSet<Column>,
@@ -54,6 +55,7 @@ impl Default for Settings {
             shades_cells: true,
             shows_graph: true,
             graph_height: 190.0,
+            hidden_tiles: BTreeSet::new(),
             columns: Column::ALL.to_vec(),
             hidden_columns: BTreeSet::new(),
             widths: BTreeMap::new(),
@@ -134,6 +136,12 @@ impl Settings {
         }
     }
 
+    pub fn toggle_tile(&mut self, kind: TileKind) {
+        if !self.hidden_tiles.remove(&kind) {
+            self.hidden_tiles.insert(kind);
+        }
+    }
+
     pub fn toggle_column(&mut self, column: Column) {
         if column != Column::Name && !self.hidden_columns.remove(&column) {
             self.hidden_columns.insert(column);
@@ -192,7 +200,7 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{Frame, Settings, SettingsFile};
-    use metron_view::{Column, Layout, Preset};
+    use metron_view::{Column, Layout, Preset, TileKind};
 
     #[test]
     fn they_come_back_as_they_were_saved() {
@@ -204,6 +212,7 @@ mod tests {
         settings.pinned.insert("compiler".into());
         settings.widths.insert(Column::DiskIo, 120.0);
         settings.toggle_column(Column::Pid);
+        settings.toggle_tile(TileKind::Battery);
         settings.window = Some(Frame {
             screen: None,
             x: 10.0,

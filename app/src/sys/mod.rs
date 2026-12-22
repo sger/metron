@@ -6,7 +6,7 @@
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
-pub use mac::{app_icon, show_about};
+pub use mac::{app_icon, clock, show_about};
 
 #[cfg(not(target_os = "macos"))]
 mod other {
@@ -16,7 +16,11 @@ mod other {
         None
     }
 
+    pub fn clock() -> metron_view::Clock {
+        metron_view::Clock::default()
+    }
+
     pub fn show_about() {}
 }
 #[cfg(not(target_os = "macos"))]
-pub use other::{app_icon, show_about};
+pub use other::{app_icon, clock, show_about};
