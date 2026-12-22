@@ -36,10 +36,11 @@ impl Clock {
     }
 
     fn time_of(&self, t: &ZonedDateTime, seconds: bool) -> String {
+        // The narrow space macOS writes there.
         let (hour, half) = match (t.hour(), self.is_12_hour) {
             (h, false) => (h, ""),
-            (h @ 0..12, true) => (h, " AM"),
-            (h, true) => (h - 12, " PM"),
+            (h @ 0..12, true) => (h, "\u{202f}AM"),
+            (h, true) => (h - 12, "\u{202f}PM"),
         };
         let hour = if self.is_12_hour && hour == 0 {
             12
@@ -82,6 +83,13 @@ impl Clock {
     /// "10:05:42".
     pub fn time_with_seconds(&self, time_ms: u64) -> String {
         self.time_of(&self.at(time_ms), true)
+    }
+
+    /// "2026-01-14-100542", for the names of files: they sort by time.
+    pub fn file_stamp(&self, time_ms: u64) -> String {
+        let t = self.at(time_ms);
+        let (hour, minute, second) = (t.hour(), t.minute(), t.second());
+        format!("{}-{hour:02}{minute:02}{second:02}", t.date())
     }
 
     /// "Today", "Yesterday" or "14 Jan".

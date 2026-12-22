@@ -10,13 +10,13 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
-/// Two pixels for each of the list's 16 points.
-const PIXELS: isize = 32;
-
-/// The icon of a file or bundle as a PNG, or `None` away from the main
+/// The icon of a file or bundle, `side` points wide, as a PNG with two pixels
+/// for each, or `None` away from the main
 /// thread. A path that doesn't exist has the icon of a blank page.
-pub fn app_icon(path: &Path) -> Option<Vec<u8>> {
+pub fn app_icon(path: &Path, side: i16) -> Option<Vec<u8>> {
     MainThreadMarker::new()?;
+    let pixels = isize::from(side) * 2;
+    let size = NSSize::new(side.into(), side.into());
     autoreleasepool(|_| {
         let path = NSString::from_str(path.to_str()?);
         let icon = NSWorkspace::sharedWorkspace().iconForFile(&path);
@@ -26,8 +26,8 @@ pub fn app_icon(path: &Path) -> Option<Vec<u8>> {
             NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
                 NSBitmapImageRep::alloc(),
                 std::ptr::null_mut(),
-                PIXELS,
-                PIXELS,
+                pixels,
+                pixels,
                 8,
                 4,
                 true,
@@ -37,11 +37,11 @@ pub fn app_icon(path: &Path) -> Option<Vec<u8>> {
                 0,
             )
         }?;
-        bitmap.setSize(NSSize::new(16.0, 16.0));
+        bitmap.setSize(size);
         let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap)?;
         NSGraphicsContext::saveGraphicsState_class();
         NSGraphicsContext::setCurrentContext(Some(&context));
-        icon.drawInRect(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(16.0, 16.0)));
+        icon.drawInRect(NSRect::new(NSPoint::new(0.0, 0.0), size));
         context.flushGraphics();
         NSGraphicsContext::restoreGraphicsState_class();
         // SAFETY: a PNG needs no properties, so there are no values of a

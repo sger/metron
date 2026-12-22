@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """What the GPUI app and the Swift app cost, side by side.
 
-Usage: scripts/app-cost.sh [-s visible|hidden] [-t seconds] [-w seconds] <app> [<other app> ...]
+Usage: scripts/app-cost.sh [-s visible|hidden] [-t seconds] [-w seconds] [-e yes] [-i yes] [-r yes] <app> [<other app> ...]
 
 Starts all of them together, once in the given order and once reversed, and
 prints for each: CPU (% of one core), instructions, CPU energy, GPU time and
 memory. All show the same: 1280 x 772 points, the same columns, active processes
 as a tree, sorted by CPU. `-w 310` lets the graphs fill first and then measures
-in one order only. Hidden, GPU must be 0.00. GPU 0.00 in a visible window means that it was covered:
+in one order only. `-e yes` opens the events in all of them; only in the GPUI
+app, `-i yes` opens the inspector and `-r yes` records. Hidden, GPU must be 0.00. GPU 0.00 in a visible window means that it was covered:
 leave the windows alone meanwhile. GPU time leaves out what macOS's own window
 server does for the app.
 
@@ -66,11 +67,12 @@ def running(path):
     return {int(p) for p in out.split()}
 
 
-args, state, seconds, wait = sys.argv[1:], "visible", 12.0, 8.0
+args, state, seconds, wait, opens = sys.argv[1:], "visible", 12.0, 8.0, set()
 while args and args[0].startswith("-"):
     if args[0] == "-s": state = args[1]
     elif args[0] == "-t": seconds = float(args[1])
     elif args[0] == "-w": wait = float(args[1])
+    elif args[0] in ("-e", "-i", "-r") and args[1] == "yes": opens.add(args[0])
     else: raise SystemExit(__doc__)
     args = args[2:]
 if not args or state not in ("visible", "hidden"): raise SystemExit(__doc__)
@@ -82,6 +84,9 @@ folder = tempfile.mkdtemp()
 saved, settings = os.path.join(folder, "metron.plist"), os.path.join(folder, "settings.json")
 subprocess.check_call(["defaults", "export", DOMAIN, saved])
 total, memory, wall, awake = {a: [0.0] * 4 for a in apps}, {a: 0.0 for a in apps}, 0.0, None
+if "-e" in opens:
+    METRON[METRON.index("-showEvents") + 1] = "YES"
+    NEXT["showsEvents"] = True
 orders = [apps, apps[::-1]] if len(apps) > 1 and wait < 60 else [apps]
 try:
     awake = subprocess.Popen(["caffeinate", "-d"])
@@ -99,6 +104,8 @@ try:
                 if not app.endswith("/Metron.app"):
                     with open(settings, "w") as file: json.dump(NEXT, file)
                     extra = ["-aside", "-settings", settings]
+                    if "-i" in opens: extra += ["-inspect"]
+                    if "-r" in opens: extra += ["-record", folder]
                 subprocess.check_call(["open", "-n", "-g", app, "--args"] + extra)
                 end = time.time() + 10
                 while not running(executable(app)):
@@ -122,6 +129,7 @@ try:
             time.sleep(1)
 finally:
     if awake: awake.terminate()
+    if "-r" in opens: print("recorded:", *(f"{f} {sum(1 for _ in open(os.path.join(folder, f)))} lines" for f in os.listdir(folder) if f.endswith(".csv")))
     subprocess.check_call(["defaults", "import", DOMAIN, saved])
     shutil.rmtree(folder)
 

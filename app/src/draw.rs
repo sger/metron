@@ -95,6 +95,57 @@ pub fn even_digits() -> FontFeatures {
     EVEN.clone()
 }
 
+/// How wide a line of text is, with digits of one width.
+pub fn text_width(text: &str, size: f32, weight: FontWeight, window: &Window, cx: &App) -> f32 {
+    let mut font = font(cx.theme().font_family.clone());
+    (font.weight, font.features) = (weight, even_digits());
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let text = SharedString::from(text.replace('\n', " "));
+    let line = window
+        .text_system()
+        .shape_line(text, px(size), &[run], None);
+    f32::from(line.width())
+}
+
+/// The width of the longest line, where `text` wraps in `room`.
+pub fn wrapped_width(
+    text: &str,
+    family: SharedString,
+    size: f32,
+    room: f32,
+    window: &Window,
+) -> Pixels {
+    let run = TextRun {
+        len: text.len(),
+        font: font(family),
+        color: black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let text = SharedString::from(text.replace('\n', " "));
+    let system = window.text_system();
+    let lines = system.shape_text(text, px(size), &[run], Some(px(room)), None);
+    let Some(line) = lines.ok().and_then(|lines| lines.into_iter().next()) else {
+        return px(room);
+    };
+    let whole = &line.unwrapped_layout;
+    let (mut start, mut longest) = (px(0.), px(0.));
+    for at in line.wrap_boundaries() {
+        let end = whole.runs[at.run_ix].glyphs[at.glyph_ix].position.x;
+        longest = longest.max(end - start);
+        start = end;
+    }
+    longest.max(whole.width - start)
+}
+
 /// Points from the left edge (0) to the right (1), and from the bottom (0) to
 /// the top (1).
 pub type Points = Vec<(f32, f32)>;

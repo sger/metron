@@ -23,6 +23,9 @@ pub struct Settings {
     pub shades_cells: bool,
     pub shows_graph: bool,
     pub graph_height: f32,
+    pub shows_events: bool,
+    pub events_height: f32,
+    pub inspector_width: f32,
     pub hidden_tiles: BTreeSet<TileKind>,
     /// Every column in its place, also those that are hidden.
     pub columns: Vec<Column>,
@@ -55,6 +58,9 @@ impl Default for Settings {
             shades_cells: true,
             shows_graph: true,
             graph_height: 190.0,
+            shows_events: false,
+            events_height: 150.0,
+            inspector_width: 320.0,
             hidden_tiles: BTreeSet::new(),
             columns: Column::ALL.to_vec(),
             hidden_columns: BTreeSet::new(),
@@ -103,8 +109,15 @@ impl Settings {
         }
         // The list needs it to open and close rows.
         self.hidden_columns.remove(&Column::Name);
-        if !self.graph_height.is_finite() {
-            self.graph_height = Self::default().graph_height;
+        let usual = Self::default();
+        for (size, usual) in [
+            (&mut self.graph_height, usual.graph_height),
+            (&mut self.events_height, usual.events_height),
+            (&mut self.inspector_width, usual.inspector_width),
+        ] {
+            if !size.is_finite() {
+                *size = usual;
+            }
         }
     }
 
@@ -213,6 +226,8 @@ mod tests {
         settings.widths.insert(Column::DiskIo, 120.0);
         settings.toggle_column(Column::Pid);
         settings.toggle_tile(TileKind::Battery);
+        settings.shows_events = true;
+        (settings.events_height, settings.inspector_width) = (212.0, 401.0);
         settings.window = Some(Frame {
             screen: None,
             x: 10.0,

@@ -13,17 +13,23 @@ pub mod icons;
 pub mod look;
 mod menus;
 pub mod model;
+pub mod reads;
 mod sampling;
 pub mod settings;
+pub mod signature;
 mod sys;
+#[cfg(test)]
+mod testing;
 pub mod window;
 
 use gpui_kit::component::Theme;
-use gpui_kit::{AppContext, Bounds, TaskExt, WindowBounds, point, px, size};
+use gpui_kit::{App, AppContext, Bounds, Entity, TaskExt, WindowBounds, point, px, size};
+use metron_model::{Event, EventKind};
 use std::path::PathBuf;
 
 use model::Model;
-use sampling::Sampling;
+use reads::Reads;
+use sampling::{Sampling, Shelf, now_ms};
 use settings::SettingsFile;
 use window::Main;
 
@@ -31,12 +37,15 @@ use window::Main;
 pub const NAME: &str = "Metron Next";
 const HOME: &str = "https://github.com/sger/metron";
 
-/// `-demo` shows made-up data and keeps no settings, `-settings <file>` uses
-/// other ones, and `-aside` puts the window into the lower right corner
-/// without taking the focus (`scripts/app-cost.sh`).
+/// `-demo` shows made-up data and keeps no settings, and `-settings <file>`
+/// uses other ones. For `scripts/app-cost.sh`: `-aside` puts the window into
+/// the lower right corner without taking the focus, `-inspect` selects the app
+/// itself, and `-record <folder>` starts a recording there.
 struct Options {
     demo: bool,
     aside: bool,
+    inspects: bool,
+    records: Option<PathBuf>,
     settings: Option<PathBuf>,
 }
 
@@ -45,15 +54,43 @@ impl Options {
         let args: Vec<String> = args.collect();
         let has = |name: &str| args.iter().any(|a| a == name);
         let demo = has("-demo");
-        let given = args.iter().position(|a| a == "-settings");
-        let given = given.and_then(|i| args.get(i + 1)).map(PathBuf::from);
+        let place = |name: &str| {
+            let at = args.iter().position(|a| a == name)?;
+            args.get(at + 1).map(PathBuf::from)
+        };
         let usual = || (!demo).then(SettingsFile::usual_place).flatten();
         Self {
             demo,
             aside: has("-aside"),
-            settings: given.or_else(usual),
+            inspects: has("-inspect"),
+            records: place("-record"),
+            settings: place("-settings").or_else(usual),
         }
     }
+}
+
+/// Notes whenever another app comes to the front.
+fn follow_front_app(model: &Entity<Model>, cx: &mut App) {
+    let (model, app) = (model.downgrade(), cx.to_async());
+    let watch = sys::watch_front_app(move |front| {
+        let event = Event {
+            time_ms: now_ms(),
+            kind: EventKind::Frontmost,
+            pid: Some(front.pid),
+            name: front.name,
+            detail: front.bundle,
+        };
+        // Not from in here: the app may be busy with something else. The
+        // next sample shows it.
+        let model = model.clone();
+        app.spawn(async move |cx| model.update(cx, |model, _| model.note(event)))
+            .detach();
+    });
+    cx.on_app_quit(move |_| {
+        let _ = &watch;
+        async {}
+    })
+    .detach();
 }
 
 pub fn run() {
@@ -75,8 +112,26 @@ pub fn run() {
                 let room = bounds.size;
                 bounds = Bounds::new(point(corner.x - room.width, corner.y - room.height), room);
             }
-            let model = cx.new(|_| Model::new(file, settings));
-            let sampling = cx.new(|cx| Sampling::new(model.clone(), options.demo, cx));
+            let mut shown = Model::new(file, settings);
+            shown.reads = if options.demo {
+                demo::READS
+            } else {
+                Reads::REAL
+            };
+            if options.inspects {
+                shown.select(i32::try_from(std::process::id()).ok());
+            }
+            let model = cx.new(|_| shown);
+            let mut shelf = Shelf::usual(options.demo);
+            let records = options.records.is_some();
+            shelf.folder = options.records.unwrap_or(shelf.folder);
+            let sampling = cx.new(|cx| Sampling::new(model.clone(), options.demo, shelf, cx));
+            if records {
+                sampling.update(cx, |s, cx| s.toggle_recording(cx));
+            }
+            if !options.demo {
+                follow_front_app(&model, cx);
+            }
 
             let kept = model.clone();
             cx.on_app_quit(move |cx| {

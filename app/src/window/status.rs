@@ -213,8 +213,12 @@ fn recording(now: &Recording, cx: &App) -> impl IntoElement + use<> {
             label("warning", red, div().text_color(red).child(text))
         }
         None => {
-            let time = duration((now.seconds * 1000.) as u64);
-            label("recording", red, format!("REC {time} · {} rows", now.rows))
+            let time = duration((now.summary.seconds * 1000.) as u64);
+            label(
+                "recording",
+                red,
+                format!("REC {time} · {} rows", now.summary.rows),
+            )
         }
     };
     label

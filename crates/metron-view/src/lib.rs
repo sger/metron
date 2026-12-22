@@ -18,6 +18,7 @@ pub mod files;
 pub mod filter;
 pub mod format;
 pub mod history;
+pub mod inspector;
 pub mod linger;
 pub mod list;
 pub mod pace;

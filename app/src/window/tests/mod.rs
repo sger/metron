@@ -1,5 +1,9 @@
 //! Clicks and keys, simulated in a window that only exists in memory.
 
+mod events;
+mod inspector;
+mod recording;
+
 use gpui_kit::{
     AppContext, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size,
 };
@@ -126,7 +130,7 @@ fn the_selection_stays_with_its_process(cx: &mut TestAppContext) {
             let table = main.read(cx).table.read(cx);
             let row = table.selected_row();
             let line = row.and_then(|row| model.read(cx).lines.get(row));
-            (line.map(|l| l.pid), table.delegate().selected)
+            (line.map(|l| l.pid), model.read(cx).selected())
         })
     };
     assert_eq!(selected(cx), (Some(3311), Some(3311)));

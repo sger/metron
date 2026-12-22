@@ -282,10 +282,15 @@ mod clock {
         assert_eq!(
             times,
             [
-                "12:00 AM", "1:00 AM", "11:00 AM", "12:00 PM", "1:00 PM", "11:00 PM"
+                "12:00\u{202f}AM",
+                "1:00\u{202f}AM",
+                "11:00\u{202f}AM",
+                "12:00\u{202f}PM",
+                "1:00\u{202f}PM",
+                "11:00\u{202f}PM"
             ]
         );
-        assert_eq!(clock.time_with_seconds(NOW), "10:00:20 AM");
+        assert_eq!(clock.time_with_seconds(NOW), "10:00:20\u{202f}AM");
         assert_eq!(clock.date(NOW), "Jan 15, 2026");
         assert_eq!(clock.day(NOW - 5 * DAY, NOW), "Jan 10");
     }

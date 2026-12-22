@@ -1,9 +1,11 @@
-//! The main window: title bar, graph and tiles, the process list, and the
-//! figures along the bottom. Each part is drawn again only when it changes.
+//! The main window: title bar, graph and tiles, the process list, events,
+//! the figures along the bottom, and the inspector on the right. Each part is drawn again only when it changes.
 
 mod bar;
 mod details;
+mod events;
 mod graph;
+mod inspector;
 mod list;
 mod menu;
 mod moment;
@@ -29,9 +31,11 @@ use crate::menus::{self, Checks};
 use crate::model::{Line, Model};
 use crate::sampling::Sampling;
 use crate::sys;
+use events::Events;
 use graph::Graph;
+use inspector::Inspector;
 use list::List;
-use menu::{CopyText, Reveal, SelectProcess, ShowPreset, ToggleColumn, TogglePin};
+use menu::{CopyText, Inspect, Reveal, SelectProcess, ShowPreset, ToggleColumn, TogglePin};
 use moment::Moment;
 use rows::Rows;
 use status::Status;
@@ -43,6 +47,26 @@ pub use place::{options, place};
 const GRAPH: std::ops::RangeInclusive<f32> = 150.0..=320.0;
 /// The least room the graph gets while the tiles still fit.
 const LEAST_GRAPH: f32 = 300.;
+const LEAST_LIST: f32 = 200.;
+const STATUS: f32 = 26.;
+
+/// An edge between two parts that the pointer can drag.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    /// Below the graph.
+    Graph,
+    /// Above the events.
+    Events,
+    /// Left of the inspector.
+    Inspector,
+}
+
+struct Drag {
+    edge: Edge,
+    from: Point<Pixels>,
+    /// How large the part was then.
+    size: f32,
+}
 
 pub struct Main {
     model: Entity<Model>,
@@ -52,11 +76,17 @@ pub struct Main {
     moment: Entity<Moment>,
     tiles: Entity<Tiles>,
     status: Entity<Status>,
+    events: Entity<Events>,
+    inspector: Entity<Inspector>,
+    /// Takes the samples, unless the data is made up.
+    sampling: Option<Entity<Sampling>>,
     search: Entity<InputState>,
     /// Has the keys when nothing else does: menus only reach what is focused.
     focus: FocusHandle,
-    /// Where the pointer took the edge below the graph, and its height then.
-    drag: Option<(Pixels, f32)>,
+    drag: Option<Drag>,
+    /// How wide the window is, and the list that the columns were made for.
+    width: Pixels,
+    fitted: Pixels,
     /// What the menu bar says.
     checks: Option<Checks>,
     watch: Vec<Subscription>,
@@ -64,8 +94,9 @@ pub struct Main {
 
 impl Main {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let width = window.viewport_size().width;
         let mut list = List::new(model.clone());
-        list.fit(window.viewport_size().width, cx);
+        list.fit(width, cx);
         let table = cx.new(|cx| {
             TableState::new(list, window, cx)
                 .col_movable(true)
@@ -84,12 +115,8 @@ impl Main {
                 }
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
-                let room = window.viewport_size().width;
-                this.table.update(cx, |t, cx| {
-                    if t.delegate_mut().fit(room, cx) {
-                        t.refresh(cx);
-                    }
-                });
+                this.width = window.viewport_size().width;
+                this.update_list(cx);
                 let frame = place::frame(window, cx);
                 this.model.update(cx, |m, _| {
                     m.adjust(|s| s.window = frame.or(s.window.take()))
@@ -105,11 +132,16 @@ impl Main {
             moment: cx.new(|cx| Moment::new(model.clone(), cx)),
             tiles: cx.new(|cx| Tiles::new(model.clone(), cx)),
             status: cx.new(|cx| Status::new(model.clone(), cx)),
+            events: cx.new(|cx| Events::new(model.clone(), cx)),
+            inspector: cx.new(|cx| Inspector::new(model.clone(), window, cx)),
+            sampling: None,
             model,
             table,
             search,
             focus: cx.focus_handle(),
             drag: None,
+            width,
+            fitted: width,
             checks: None,
             watch,
         };
@@ -125,6 +157,7 @@ impl Main {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.sampling = Some(sampling.clone());
         let seen = cx.observe_window_visibility(window, move |_, visibility, _, cx| {
             sampling.update(cx, |s, cx| s.seen(visibility.is_visible(), cx));
         });
@@ -150,16 +183,57 @@ impl Main {
         });
     }
 
+    /// The inspector and the line left of it.
+    fn beside(&self, cx: &App) -> Option<f32> {
+        let model = self.model.read(cx);
+        let is_shown = model.shows_inspector();
+        is_shown.then(|| inspector::width(model) + 1.)
+    }
+
+    /// What graph and events get so that the list keeps its room.
+    fn heights(&self, window: &Window, cx: &App) -> (f32, f32) {
+        let settings = self.model.read(cx).settings();
+        let within = |size: f32, range: &std::ops::RangeInclusive<f32>, most: f32| {
+            let most = most.min(*range.end()).max(*range.start());
+            size.clamp(*range.start(), most).round()
+        };
+        let room = f32::from(window.viewport_size().height) - bar::HEIGHT - STATUS - LEAST_LIST;
+        let graph = if settings.shows_graph {
+            // Alone it always has room: no window is that low.
+            let most = if settings.shows_events {
+                room - *events::HEIGHT.start() - 2.
+            } else {
+                *GRAPH.end()
+            };
+            within(settings.graph_height, &GRAPH, most)
+        } else {
+            0.
+        };
+        let events = within(settings.events_height, &events::HEIGHT, room - graph - 2.);
+        (graph, events)
+    }
+
     fn update_list(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let place = |pid| model.lines.iter().position(|l| l.pid == pid);
+        let selected = model.selected().and_then(place);
+        let room = self.width - px(self.beside(cx).unwrap_or(0.));
+        let is_new_room = std::mem::replace(&mut self.fitted, room) != room;
         self.table.update(cx, |t, cx| {
             let count = 0..t.delegate().columns_count(cx);
             let drawn = || count.map(|ix| t.col_width(ix)).collect();
             t.delegate_mut().drawn = cx.has_active_drag().then(drawn).flatten();
-            t.delegate_mut().sync(cx);
+            if is_new_room {
+                t.delegate_mut().fit(room, cx);
+            } else {
+                t.delegate_mut().sync(cx);
+            }
             t.refresh(cx);
-            // The table forgets a row that is gone without saying so.
-            if t.selected_row().is_none() {
-                t.delegate_mut().selected = None;
+            if t.selected_row() != selected {
+                match selected {
+                    Some(row) => t.set_selected_row(row, cx),
+                    None => t.clear_selection(cx),
+                }
             }
             cx.notify();
         });
@@ -177,18 +251,32 @@ impl Main {
         event: &TableEvent,
         cx: &mut Context<Self>,
     ) {
-        let select = |row: Option<usize>, cx: &mut Context<Self>| {
-            let line = row.and_then(|row| self.model.read(cx).lines.get(row).copied());
-            table.update(cx, |t, _| t.delegate_mut().selected = line.map(|l| l.pid));
-        };
+        let pid = |row: usize, cx: &App| Some(self.model.read(cx).lines.get(row)?.pid);
         match event {
-            TableEvent::SelectRow(row) => select(Some(*row), cx),
-            TableEvent::ClearSelection => select(None, cx),
+            TableEvent::SelectRow(row) => {
+                let pid = pid(*row, cx);
+                self.note_selection(pid, cx);
+            }
+            TableEvent::ClearSelection => self.note_selection(None, cx),
+            TableEvent::DoubleClickedRow(row) => {
+                if let Some(pid) = pid(*row, cx) {
+                    self.inspect(pid, cx);
+                }
+            }
             TableEvent::ColumnWidthsChanged(widths) => {
                 table.update(cx, |t, cx| t.delegate_mut().resized(widths, cx));
             }
             _ => {}
         }
+    }
+
+    fn note_selection(&self, pid: Option<i32>, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| {
+            if model.selected() != pid {
+                model.select(pid);
+                cx.notify();
+            }
+        });
     }
 
     /// The selected row, if it can be seen.
@@ -216,8 +304,12 @@ impl Main {
     /// For what is clicked outside the list.
     fn select(&mut self, pid: i32, cx: &mut Context<Self>) {
         let row = self.model.update(cx, |model, cx| {
+            let row = model.reveal(pid);
+            if row.is_some() {
+                model.select(Some(pid));
+            }
             cx.notify();
-            model.reveal(pid)
+            row
         });
         if let Some(row) = row {
             self.table.update(cx, |t, cx| {
@@ -226,6 +318,19 @@ impl Main {
                     t.scroll_to_row(row, cx);
                 }
             });
+        }
+    }
+
+    /// Also shows everything that is known about it.
+    fn inspect(&mut self, pid: i32, cx: &mut Context<Self>) {
+        self.select(pid, cx);
+        self.tell(cx, |model| model.show_inspector(true));
+    }
+
+    /// Starts a recording, or stops it.
+    fn record(&mut self, cx: &mut Context<Self>) {
+        if let Some(sampling) = &self.sampling {
+            sampling.update(cx, |s, cx| s.toggle_recording(cx));
         }
     }
 
@@ -272,7 +377,8 @@ impl Main {
     fn band(&self, height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let whole = || StyleRefinement::default().size_full();
         let width = self.tiles.read(cx).width(cx);
-        let room = window.viewport_size().width - px(34.) - width;
+        let beside = px(self.beside(cx).unwrap_or(0.));
+        let room = window.viewport_size().width - beside - px(34.) - width;
         let fits = room >= px(LEAST_GRAPH);
         let graph = div()
             .relative()
@@ -291,23 +397,6 @@ impl Main {
                 tiles.flex_1().min_w_0().overflow_x_scroll(),
             )
         };
-        let edge = div()
-            .id("graph-edge")
-            .debug_selector(|| "graph-edge".into())
-            .absolute()
-            .bottom(px(-4.))
-            .left_0()
-            .w_full()
-            .h(px(8.))
-            .cursor_row_resize()
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.drag = Some((event.position.y, height));
-                    cx.notify();
-                }),
-            );
         div()
             .relative()
             .flex_none()
@@ -320,13 +409,70 @@ impl Main {
             .py(px(10.))
             .child(graph)
             .child(tiles)
-            // Half of it lies over the list, which is drawn later.
-            .child(deferred(edge))
+            .child(self.edge(Edge::Graph, height, cx))
+    }
+
+    /// What the pointer can take hold of. Half of it lies over the part next
+    /// to it, so it is drawn after both.
+    fn edge(&self, edge: Edge, size: f32, cx: &mut Context<Self>) -> Deferred {
+        let name = match edge {
+            Edge::Graph => "graph-edge",
+            Edge::Events => "events-edge",
+            Edge::Inspector => "inspector-edge",
+        };
+        let strip = div()
+            .id(name)
+            .debug_selector(|| name.into())
+            .absolute()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    let from = event.position;
+                    this.drag = Some(Drag { edge, from, size });
+                    cx.notify();
+                }),
+            );
+        let along = |strip: Stateful<Div>| strip.left_0().w_full().h(px(8.)).cursor_row_resize();
+        deferred(match edge {
+            Edge::Graph => along(strip).bottom(px(-4.)),
+            Edge::Events => along(strip).top(px(-4.)),
+            Edge::Inspector => {
+                let strip = strip.top_0().h_full().left(px(-4.)).w(px(8.));
+                strip.cursor_col_resize()
+            }
+        })
+    }
+
+    fn events(&self, height: f32, cx: &mut Context<Self>) -> Div {
+        let whole = StyleRefinement::default().size_full();
+        div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(px(height + 1.))
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(self.events.clone().cached(whole))
+            .child(self.edge(Edge::Events, height, cx))
+    }
+
+    fn side(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let whole = StyleRefinement::default().size_full();
+        div()
+            .relative()
+            .flex_none()
+            .h_full()
+            .w(px(width))
+            .border_l_1()
+            .border_color(cx.theme().border)
+            .child(self.inspector.clone().cached(whole))
+            .child(self.edge(Edge::Inspector, width - 1., cx))
     }
 
     /// Follows the pointer wherever it goes while it holds the edge.
     fn follow(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        self.drag?;
+        self.drag.as_ref()?;
         let main = cx.entity();
         let listen = move |_, (), window: &mut Window, _: &mut App| {
             let this = main.clone();
@@ -345,18 +491,40 @@ impl Main {
     }
 
     fn drag_edge(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some((from, height)) = self.drag else {
+        let Some(Drag { edge, from, size }) = self.drag else {
             return;
         };
-        if event.pressed_button == Some(MouseButton::Left) {
-            let height = height + f32::from(event.position.y - from);
-            let height = height.clamp(*GRAPH.start(), *GRAPH.end());
-            self.model
-                .update(cx, |m, _| m.adjust(|s| s.graph_height = height));
-            cx.notify();
-        } else {
+        if event.pressed_button != Some(MouseButton::Left) {
+            return self.let_go(cx);
+        }
+        let by = event.position - from;
+        let (by, range) = match edge {
+            Edge::Graph => (by.y, GRAPH),
+            Edge::Events => (-by.y, events::HEIGHT),
+            Edge::Inspector => (-by.x, inspector::WIDTH),
+        };
+        let wanted = size + f32::from(by);
+        let size = wanted.clamp(*range.start(), *range.end());
+        // Pushed far beyond its least width it closes, as on macOS.
+        let closes = edge == Edge::Inspector && wanted < range.start() / 2.;
+        self.model.update(cx, |model, cx| {
+            model.adjust(|s| match edge {
+                Edge::Graph => s.graph_height = size,
+                Edge::Events => s.events_height = size,
+                Edge::Inspector => s.inspector_width = size,
+            });
+            if closes {
+                model.show_inspector(false);
+            }
+            if edge == Edge::Inspector {
+                // The columns change with it.
+                cx.notify();
+            }
+        });
+        if closes {
             self.let_go(cx);
         }
+        cx.notify();
     }
 
     fn let_go(&mut self, cx: &mut Context<Self>) {
@@ -380,6 +548,7 @@ impl Main {
             ToggleShades => |m| m.change(|s| s.shades_cells = !s.shades_cells),
             ToggleGraph => |m| m.change(|s| s.shows_graph = !s.shows_graph),
             ToggleHold => |m| m.hold_order(!m.holds_order()),
+            ToggleInspector => |m| m.show_inspector(!m.shows_inspector()),
         );
         root.on_action(cx.listener(|this, preset: &ShowPreset, _, cx| {
             this.tell(cx, |m| m.change(|s| s.show_columns(preset.0)));
@@ -392,6 +561,9 @@ impl Main {
         }))
         .on_action(cx.listener(|this, process: &SelectProcess, _, cx| {
             this.select(process.0, cx);
+        }))
+        .on_action(cx.listener(|this, process: &Inspect, _, cx| {
+            this.inspect(process.0, cx);
         }))
         .on_action(cx.listener(|this, _: &menus::Find, window, cx| {
             this.search
@@ -436,12 +608,9 @@ impl Render for Main {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
         let settings = model.settings();
-        let height = settings
-            .graph_height
-            .clamp(*GRAPH.start(), *GRAPH.end())
-            .round();
-        let shows_graph = settings.shows_graph;
+        let (shows_graph, shows_events) = (settings.shows_graph, settings.shows_events);
         let is_empty = model.snapshot.is_none();
+        let (height, events) = self.heights(window, cx);
         let bar = self.bar(window, cx);
         let band = shows_graph.then(|| {
             if is_empty {
@@ -451,7 +620,22 @@ impl Render for Main {
             }
         });
         let rows = StyleRefinement::default().w_full().flex_1().min_h_0();
-        let status = StyleRefinement::default().w_full().h(px(26.)).flex_none();
+        let events = shows_events.then(|| self.events(events, cx));
+        let side = self.beside(cx).map(|width| self.side(width, cx));
+        let status = StyleRefinement::default()
+            .w_full()
+            .h(px(STATUS))
+            .flex_none();
+        let main = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .children(band)
+            .child(self.rows.clone().cached(rows))
+            .children(events)
+            .child(self.status.clone().cached(status));
         self.actions(div().track_focus(&self.focus), cx)
             .size_full()
             .flex()
@@ -461,8 +645,14 @@ impl Render for Main {
             .text_size(px(13.))
             .children(self.follow(cx))
             .child(bar)
-            .children(band)
-            .child(self.rows.clone().cached(rows))
-            .child(self.status.clone().cached(status))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .child(main)
+                    .children(side),
+            )
     }
 }

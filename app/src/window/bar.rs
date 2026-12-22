@@ -9,11 +9,11 @@ use gpui_kit::*;
 use metron_view::{Layout, Scope};
 
 use super::Main;
-use crate::draw::MEDIUM;
+use crate::draw::{Ink, MEDIUM};
 use crate::icons::icon;
 use crate::look;
 
-const HEIGHT: f32 = 52.;
+pub const HEIGHT: f32 = 52.;
 /// The least the search field gets; the buttons left of it keep their width.
 const SEARCH: std::ops::RangeInclusive<f32> = 120.0..=324.;
 const LATER: &str = "Comes with a later version";
@@ -34,6 +34,15 @@ impl Main {
         let settings = model.settings();
         let (now, layout, shows_graph) = (settings.scope, settings.layout, settings.shows_graph);
         let holds_order = model.holds_order();
+        let (shows_events, shows_inspector) = (settings.shows_events, model.shows_inspector());
+        let record = if model.recording.is_some() {
+            let help = "Stop recording and show the CSV files in Finder";
+            ("stop", help)
+        } else {
+            let help = "Record every tick to CSV in Documents/Metron (same format as “metron \
+                        record”)";
+            ("record", help)
+        };
         let room = f32::from(window.viewport_size().width);
         let search = (room - 956.).clamp(*SEARCH.start(), *SEARCH.end());
         let ink = if window.is_window_active() {
@@ -88,10 +97,22 @@ impl Main {
             item(lock, 20., holds_order, hold, {
                 Some(|this, cx| this.tell(cx, |m| m.hold_order(!m.holds_order())))
             }),
-            item("record", 58., false, LATER, None),
+            item(record.0, 58., false, record.1, {
+                Some(|this, cx| this.record(cx))
+            }),
             item("timeline", 93.3, false, LATER, None),
             item("insights", 129.7, false, LATER, None),
-            item("events", 166.3, false, LATER, None),
+            item(
+                "events",
+                166.3,
+                shows_events,
+                "Show or hide the event log",
+                {
+                    Some(|this, cx| {
+                        this.tell(cx, |m| m.change(|s| s.shows_events = !s.shows_events));
+                    })
+                },
+            ),
             item(
                 "graph",
                 204.7,
@@ -101,7 +122,13 @@ impl Main {
                     this.tell(cx, |m| m.change(|s| s.shows_graph = !s.shows_graph));
                 }),
             ),
-            item("inspector", 242., false, LATER, None),
+            item(
+                "inspector",
+                242.,
+                shows_inspector,
+                "Show or hide the inspector (⌘I)",
+                Some(|this, cx| this.tell(cx, |m| m.show_inspector(!m.shows_inspector()))),
+            ),
         ];
         let capsule = |right: f32, width: f32| {
             div()
@@ -121,7 +148,9 @@ impl Main {
             items
                 .into_iter()
                 .map(|i| {
-                    let ink = if i.action.is_some() {
+                    let ink = if i.name == "stop" {
+                        Ink::Red.of(cx)
+                    } else if i.action.is_some() {
                         ink
                     } else {
                         ink.opacity(0.35)

@@ -256,19 +256,21 @@ impl Arrangement {
         Some(what + " Memory they share counts more than once.")
     }
 
+    /// Every process of an app, in no order, also those the list leaves out.
+    pub fn app_processes(&self, pid: i32) -> Vec<&ProcessRow> {
+        let pids = self.places.keys().filter(|&&p| p > 0);
+        pids.filter_map(|&p| self.row(p))
+            .filter(|r| r.app_id.is_some_and(|id| app_row_id(id) == pid))
+            .collect()
+    }
+
     /// The process names a row stands for in the history: its own, or an
     /// app's busiest.
     pub fn history_names(&self, pid: i32) -> Vec<&str> {
         if pid > 0 {
             return self.row(pid).map(|r| r.name.as_str()).into_iter().collect();
         }
-        let mut busiest: Vec<&ProcessRow> = self
-            .places
-            .keys()
-            .filter(|&&p| p > 0)
-            .filter_map(|&p| self.row(p))
-            .filter(|r| r.app_id.is_some_and(|id| app_row_id(id) == pid))
-            .collect();
+        let mut busiest = self.app_processes(pid);
         let average = |r: &ProcessRow| r.cpu_avg_pct.unwrap_or(0.0);
         busiest.sort_by(|a, b| {
             average(b)

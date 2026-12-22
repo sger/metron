@@ -16,8 +16,9 @@ use std::time::Duration;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{
-    AnyWindowHandle, AppContext, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PlatformInput, PlatformTextSystem, point, px, size,
+    AnyWindowHandle, AppContext, HeadlessAppContext, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, PlatformTextSystem, point, px,
+    size,
 };
 use image::RgbaImage;
 use metron_app::feed::Recording;
@@ -186,6 +187,8 @@ fn draw_all(p: &mut Pictures) {
     draw_band(p);
     draw_details(p);
     draw_status(p);
+    draw_inspector(p);
+    draw_events(p);
     p.window("list-flat", &[LIGHT, DARK], list, |m| {
         without_graph(m);
         m.change(|s| s.layout = Layout::Flat);
@@ -361,6 +364,98 @@ fn draw_details(p: &mut Pictures) {
     p.window("tile-minimum", &[LIGHT], (900., 640.), |m| {
         m.change(|s| (s.graph_height) = 320.);
         m.toggle_tile(Tile::Cluster(0));
+    });
+}
+
+/// The inspector is 320 points wide, as in the Swift app's pictures.
+fn draw_inspector(p: &mut Pictures) {
+    let (room, lower) = ((900., 1252.), (900., 912.));
+    fn select(m: &mut Model, pid: i32) {
+        m.change(|s| s.shows_graph = false);
+        m.select(Some(pid));
+    }
+    p.window("inspector", &[LIGHT, DARK], room, |m| select(m, 2140));
+    p.window("inspector-exited", &[LIGHT, DARK], lower, |m| {
+        m.change(|s| s.pinned.clear());
+        select(m, 3311);
+        demo::refilled(m, |s, second| {
+            let is_there = second < demo::LAST;
+            s.processes.retain(|r| is_there || r.pid != 3311);
+        });
+    });
+    p.window("inspector-app", &[LIGHT], lower, |m| {
+        m.change(|s| {
+            s.layout = Layout::Apps;
+            s.pinned.clear();
+        });
+        let quill = |m: &Model, pid| m.arrangement.row(pid).is_some_and(|r| r.name == "Quill");
+        let app = m.lines.iter().map(|l| l.pid).find(|pid| quill(m, *pid));
+        select(m, app.expect("the app"));
+    });
+    p.window("inspector-restricted", &[LIGHT], lower, |m| select(m, 160));
+    // Where the buttons are depends on what stands above them.
+    let fine = |m: &mut Model| select(m, 3010);
+    p.shown("inspector-signature-fine", &[LIGHT], room, fine, |cx, w| {
+        point_at(cx, w, (835., 903.), true);
+    });
+    let build = |m: &mut Model| select(m, 3305);
+    let name = "inspector-signature-problem";
+    p.shown(name, &[LIGHT, DARK], room, build, |cx, w| {
+        point_at(cx, w, (835., 943.), true);
+    });
+    p.window("inspector-signature-unverified", &[LIGHT], room, |m| {
+        select(m, 3311);
+    });
+    p.window("inspector-signature-unsigned", &[LIGHT], room, |m| {
+        select(m, 940);
+    });
+    fn show_private(cx: &mut HeadlessAppContext, window: AnyWindowHandle) {
+        point_at(cx, window, (859., 1084.), true);
+        point_at(cx, window, (859., 1050.), true);
+    }
+    let higher = (900., 1500.);
+    let name = "inspector-open-files";
+    p.shown(name, &[LIGHT, DARK], higher, build, show_private);
+    let name = "inspector-open-files-search";
+    p.shown(name, &[LIGHT], higher, build, |cx, w| {
+        show_private(cx, w);
+        point_at(cx, w, (700., 1095.), true);
+        for key in "a l e x space c a c h e".split(' ') {
+            let key = Keystroke::parse(key).expect("a key");
+            cx.update_window(w, |_, window, cx| {
+                window.dispatch_keystroke(key.with_simulated_ime(), cx);
+            })
+            .expect("the window is open");
+        }
+        frame(cx, w);
+        // Away from the row it would mark.
+        point_at(cx, w, (859., 200.), false);
+    });
+    p.window("inspector-nothing", &[LIGHT, DARK], (900., 640.), |m| {
+        m.change(|s| s.shows_graph = false);
+        m.show_inspector(true);
+    });
+}
+
+fn draw_events(p: &mut Pictures) {
+    let room = (900., 440.);
+    p.window("events", &[LIGHT, DARK], room, |m| {
+        m.change(|s| (s.shows_graph, s.shows_events) = (false, true));
+        m.events = Default::default();
+        m.events.append(demo::events());
+    });
+    p.window("events-empty", &[LIGHT], room, |m| {
+        m.change(|s| (s.shows_graph, s.shows_events) = (false, true));
+        m.events = Default::default();
+    });
+    p.window("window-everything", &[LIGHT, DARK], (1440., 900.), |m| {
+        m.change(|s| s.shows_events = true);
+        m.events.append(demo::events());
+        m.select(Some(3311));
+    });
+    p.window("window-minimum-inspector", &[LIGHT], (900., 640.), |m| {
+        m.change(|s| s.shows_events = true);
+        m.select(Some(3311));
     });
 }
 

@@ -31,6 +31,11 @@ pub struct Reveal(pub String);
 #[action(namespace = metron, no_json)]
 pub struct SelectProcess(pub i32);
 
+/// The same, and shows what is known about it.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = metron, no_json)]
+pub struct Inspect(pub i32);
+
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = metron, no_json)]
 pub struct CopyText(pub String);
@@ -74,8 +79,7 @@ pub fn row(model: &Model, pid: i32) -> Option<Vec<Entry>> {
     texts.push(item("Path", path.clone().map(CopyText)));
     Some(vec![
         item(format!("{verb} “{name}”"), Some(TogglePin(name.clone()))),
-        // Until there is an inspector.
-        item("Show in Inspector", None::<NoAction>),
+        item("Show in Inspector", Some(Inspect(pid))),
         Entry::Rule,
         item("Reveal in Finder", path.clone().map(Reveal)),
         Entry::Below("Copy", texts),
@@ -129,7 +133,7 @@ mod tests {
             of(&model, 2101),
             [
                 "Pin “Orbit”",
-                "(Show in Inspector)",
+                "Show in Inspector",
                 "Reveal in Finder",
                 "Copy: Name, PID, Path"
             ]

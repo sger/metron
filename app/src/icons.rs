@@ -43,6 +43,23 @@ icons!(
     "spike",
     "no-power",
     "recording",
+    "stop",
+    "reveal",
+    "matches",
+    "more",
+    "pin-outline",
+    "unpin",
+    "parent",
+    "refresh",
+    "file",
+    "folder",
+    "device",
+    "started",
+    "exited",
+    "thermal",
+    "front",
+    "quit",
+    "action",
 );
 
 /// The own icons, then GPUI Kit's.
@@ -70,32 +87,41 @@ pub fn icon(name: &str, side: f32, color: Hsla) -> Svg {
 }
 
 /// Pictures of apps and programs, each read once.
-#[derive(Default)]
 pub struct AppIcons {
+    /// How wide they are, in points.
+    side: i16,
     bundles: HashMap<String, Option<Arc<Image>>>,
     program: Option<Option<Arc<Image>>>,
 }
 
 impl AppIcons {
+    pub fn new(side: i16) -> Self {
+        Self {
+            side,
+            bundles: HashMap::new(),
+            program: None,
+        }
+    }
+
     /// What stands before a process's name. Helpers look like the app they
     /// are in, so the outermost bundle counts. Without one it looks like any
     /// other program.
     pub fn picture(&mut self, path: Option<&str>) -> Option<Arc<Image>> {
         let Some(bundle) = path.and_then(bundle) else {
             // One that every Mac has.
-            let program = || read(Path::new("/bin/sh"));
+            let program = || read(Path::new("/bin/sh"), self.side);
             return self.program.get_or_insert_with(program).clone();
         };
         if !self.bundles.contains_key(bundle) {
-            let picture = read(Path::new(bundle));
+            let picture = read(Path::new(bundle), self.side);
             self.bundles.insert(bundle.to_owned(), picture);
         }
         self.bundles[bundle].clone()
     }
 }
 
-fn read(path: &Path) -> Option<Arc<Image>> {
-    let png = crate::sys::app_icon(path)?;
+fn read(path: &Path, side: i16) -> Option<Arc<Image>> {
+    let png = crate::sys::app_icon(path, side)?;
     Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)))
 }
 

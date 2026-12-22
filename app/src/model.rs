@@ -5,8 +5,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use metron_model::{Event, EventKind};
 use metron_sampler::{ProcessRow, ThermalState};
-use metron_view::events::RecordingSpan;
+use metron_view::events::{RecordingSpan, recorded};
 use metron_view::list::ColumnTotal;
 use metron_view::{
     Arrangement, Clock, Column, EventLog, Filter, GraphMarkers, ProcessHistory, ProcessKey, Query,
@@ -14,6 +15,7 @@ use metron_view::{
 };
 
 use crate::feed::{Recording, Request, Tick};
+use crate::reads::Reads;
 use crate::settings::{Settings, SettingsFile};
 
 /// The figures change every second, the order only every other: rows that
@@ -27,6 +29,24 @@ pub struct Line {
     pub depth: u16,
     pub has_children: bool,
     pub is_open: bool,
+}
+
+/// The process the inspector is about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inspected {
+    /// Its newest figures, or the last it had.
+    pub row: ProcessRow,
+    pub is_exited: bool,
+}
+
+/// It opens when a process is selected, unless the user closed it while one
+/// was. That lasts until they open it again.
+#[derive(Debug, Clone, Copy, Default)]
+struct InspectorState {
+    is_open: bool,
+    is_dismissed: bool,
+    /// Opened by a selection, so it goes with it too.
+    opened_itself: bool,
 }
 
 #[derive(Default)]
@@ -51,6 +71,10 @@ pub struct Model {
     pub clock: Clock,
     /// The tile whose details are open.
     pub open_tile: Option<Tile>,
+    selected: Option<i32>,
+    inspected: Option<Inspected>,
+    inspector: InspectorState,
+    pub reads: Reads,
     pub recording: Option<Recording>,
     /// Why the last one didn't start.
     pub recording_error: Option<String>,
@@ -243,6 +267,67 @@ impl Model {
         }
     }
 
+    /// The row that is selected in the list.
+    pub fn selected(&self) -> Option<i32> {
+        self.selected
+    }
+
+    pub fn select(&mut self, pid: Option<i32>) {
+        if self.selected == pid {
+            return;
+        }
+        self.selected = pid;
+        self.update_inspected();
+        let state = &mut self.inspector;
+        if pid.is_none() {
+            if state.opened_itself {
+                (state.is_open, state.opened_itself) = (false, false);
+            }
+        } else if !state.is_open && !state.is_dismissed {
+            (state.is_open, state.opened_itself) = (true, true);
+        }
+    }
+
+    pub fn shows_inspector(&self) -> bool {
+        self.inspector.is_open
+    }
+
+    /// The user opens or closes it.
+    pub fn show_inspector(&mut self, is_open: bool) {
+        self.inspector = InspectorState {
+            is_open,
+            is_dismissed: !is_open && self.selected.is_some(),
+            opened_itself: false,
+        };
+    }
+
+    pub fn inspected(&self) -> Option<&Inspected> {
+        self.inspected.as_ref()
+    }
+
+    fn update_inspected(&mut self) {
+        let Some(pid) = self.selected else {
+            self.inspected = None;
+            return;
+        };
+        let old = self.inspected.take().filter(|i| i.row.pid == pid);
+        let row = self.arrangement.row(pid);
+        let has_exited = self.arrangement.is_exited(pid);
+        let is_another =
+            |old: &Inspected| row.is_some_and(|r| r.start_time_ms != old.row.start_time_ms);
+        self.inspected = match old {
+            // The figures it had last. Its PID may be another's by now.
+            Some(old) if row.is_none() || has_exited || is_another(&old) => Some(Inspected {
+                is_exited: true,
+                ..old
+            }),
+            _ => row.map(|row| Inspected {
+                row: row.clone(),
+                is_exited: has_exited,
+            }),
+        };
+    }
+
     // What it shows
 
     /// The tiles beside the graph, from left to right.
@@ -293,9 +378,14 @@ impl Model {
         let filter = Filter::new(&self.filter);
         let is_used = |c| self.settings.sort == c || self.columns().contains(&c);
         let tile = self.open_tile;
+        let inspects = self.shows_inspector() && self.selected.is_some();
         Request {
-            gpu: is_used(Column::Gpu) || filter.needs_gpu() || tile.is_some_and(Tile::needs_gpu),
-            network: is_used(Column::Network)
+            gpu: inspects
+                || is_used(Column::Gpu)
+                || filter.needs_gpu()
+                || tile.is_some_and(Tile::needs_gpu),
+            network: inspects
+                || is_used(Column::Network)
                 || filter.needs_network()
                 || tile.is_some_and(Tile::needs_network),
         }
@@ -307,6 +397,85 @@ impl Model {
         rows.into_iter().map(ProcessKey::from).collect()
     }
 
+    // Events and recordings
+
+    /// Something happened that no sample shows.
+    pub fn note(&mut self, event: Event) {
+        self.events.append([event]);
+    }
+
+    fn note_recording(&mut self, time_ms: u64, name: &str, detail: String) {
+        self.note(Event {
+            time_ms,
+            kind: EventKind::Recording,
+            pid: None,
+            name: name.to_owned(),
+            detail,
+        });
+    }
+
+    pub fn recording_started(&mut self, recording: Recording, now_ms: u64) {
+        let file = recording.files.first().map_or("", String::as_str);
+        let file = file.rsplit('/').next().unwrap_or_default().to_owned();
+        self.recording_error = None;
+        self.recording = Some(recording);
+        let oldest = now_ms.saturating_sub(SystemHistory::SPAN_MS);
+        self.recordings
+            .retain(|span| span.end_ms.is_none_or(|end| end >= oldest));
+        self.recordings.push(RecordingSpan {
+            start_ms: now_ms,
+            end_ms: None,
+        });
+        self.note_recording(now_ms, "Recording started", file);
+    }
+
+    pub fn recording_failed(&mut self, error: String, now_ms: u64) {
+        self.recording_error = Some(error.clone());
+        self.note_recording(now_ms, "Recording failed", error);
+    }
+
+    /// The user stopped it.
+    pub fn recording_ended(&mut self, recording: &Recording, now_ms: u64) {
+        self.recording = None;
+        self.end_span(now_ms);
+        let detail = recorded(&recording.summary, recording.error.as_deref());
+        self.note_recording(now_ms, "Recording saved", detail);
+    }
+
+    fn end_span(&mut self, now_ms: u64) {
+        if let Some(last) = self.recordings.last_mut() {
+            last.end_ms.get_or_insert(now_ms);
+        }
+    }
+
+    fn follow_recording(&mut self, new: Option<Recording>, now_ms: u64) {
+        let error = new.as_ref().and_then(|r| r.error.clone());
+        let was_fine = self.recording.as_ref().is_some_and(|r| r.error.is_none());
+        self.recording = new;
+        if let Some(error) = error
+            && was_fine
+        {
+            self.end_span(now_ms);
+            self.note_recording(now_ms, "Recording stopped", error);
+        }
+    }
+
+    fn follow_thermal(&mut self, new: Option<ThermalState>, now_ms: u64) {
+        let old = self.thermal;
+        self.thermal = new;
+        if let (Some(old), Some(new)) = (old, new)
+            && old != new
+        {
+            self.note(Event {
+                time_ms: now_ms,
+                kind: EventKind::Thermal,
+                pid: None,
+                name: format!("Thermal state {}", new.name()),
+                detail: format!("was {}", old.name()),
+            });
+        }
+    }
+
     // Per tick
 
     /// `is_seen`: somebody sees the list, so it is worth arranging.
@@ -315,7 +484,8 @@ impl Model {
         self.history.append(&snapshot, &self.pinned());
         self.process_history.append(&snapshot);
         self.events.append(tick.events);
-        self.thermal = tick.thermal;
+        self.follow_thermal(tick.thermal, snapshot.taken_at_ms);
+        self.follow_recording(tick.recording, snapshot.taken_at_ms);
         self.error = None;
         self.snapshot = Some(Arc::clone(&snapshot));
         self.close_lost_tile();
@@ -387,6 +557,7 @@ impl Model {
             self.totals = list::column_totals(snapshot, rows.matched_count(), rows.matched());
         }
         self.unfold();
+        self.update_inspected();
     }
 
     fn unfold(&mut self) {
@@ -412,6 +583,12 @@ impl Model {
             }
         }
         self.lines = lines;
+        // A selection ends when its row leaves the list.
+        if let Some(pid) = self.selected
+            && !self.lines.iter().any(|l| l.pid == pid)
+        {
+            self.select(None);
+        }
     }
 
     /// While filtering everything is open, except an app that matches as a
@@ -428,8 +605,8 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::Model;
-    use crate::demo::{LAST, filled, tick};
-    use crate::feed::Request;
+    use crate::demo::{LAST, filled, recording, tick};
+    use crate::feed::{Recording, Request};
     use metron_view::{Column, Layout, Preset, Scope, Tile, TileKind};
 
     fn names(model: &Model) -> Vec<String> {
@@ -585,6 +762,27 @@ mod tests {
         model.search("syncd".into());
         assert_eq!(model.reveal(3311), None);
         assert!(!names(&model).contains(&"compiler".to_owned()));
+    }
+
+    #[test]
+    fn a_recording_that_breaks_off_is_noted_once() {
+        let mut model = filled();
+        model.events = Default::default();
+        model.recording_started(recording(), 1);
+        for second in 1..=3 {
+            let mut tick = tick(LAST + second);
+            tick.events.clear();
+            let error = (second > 1).then(|| "No space left on device".to_owned());
+            tick.recording = Some(Recording {
+                error,
+                ..recording()
+            });
+            model.apply(tick, true);
+            assert_eq!(model.recordings[0].end_ms.is_some(), second > 1);
+        }
+        let entries = model.events.entries().iter();
+        let names: Vec<_> = entries.map(|e| e.event.name.as_str()).collect();
+        assert_eq!(names, ["Recording started", "Recording stopped"]);
     }
 
     #[test]

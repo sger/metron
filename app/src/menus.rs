@@ -30,6 +30,7 @@ actions!(
         ToggleShades,
         ToggleHold,
         ToggleGraph,
+        ToggleInspector,
         // In the list, not in a menu.
         OpenRow,
         CloseRow,
@@ -66,6 +67,7 @@ pub fn init(cx: &mut App) {
         "ctrl-cmd-f" => FullScreen,
         "cmd-f" => Find,
         "alt-cmd-g" => ToggleGraph,
+        "cmd-i" => ToggleInspector,
     );
     // As in the lists of macOS, instead of the table's own.
     let list = Some("DataTable");

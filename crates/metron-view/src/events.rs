@@ -6,7 +6,9 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use metron_model::event::duration;
 use metron_model::{Event, EventKind};
+use metron_sampler::record::Summary;
 
 use crate::history::push_bounded;
 
@@ -38,6 +40,19 @@ impl EventLog {
             self.next_id += 1;
         }
     }
+}
+
+/// "80 rows over 1 m 20 s · CPU avg 34.0% · chip avg 14.6 W · 1168 J".
+pub fn recorded(summary: &Summary, error: Option<&str>) -> String {
+    let time = duration((summary.seconds * 1000.) as u64);
+    let parts = [
+        Some(format!("{} rows over {time}", summary.rows)),
+        summary.cpu_avg_pct.map(|c| format!("CPU avg {c:.1}%")),
+        summary.chip_avg_w.map(|w| format!("chip avg {w:.1} W")),
+        summary.energy_j.map(|j| format!("{j:.0} J")),
+        error.map(|e| format!("stopped early: {e}")),
+    ];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
 /// One recording session; `end_ms` is `None` while it is still running.

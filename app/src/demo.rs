@@ -4,12 +4,15 @@
 //! side. Nothing here comes from a real machine.
 
 use metron_model::{Event, EventKind};
+use metron_sampler::record::Summary;
 use metron_sampler::*;
 use metron_view::Column;
 use metron_view::events::RecordingSpan;
 
 use crate::feed::{Recording, Tick};
 use crate::model::Model;
+use crate::reads::Reads;
+use crate::signature::{Signature, Signer};
 
 /// The newest second in the pictures.
 pub const LAST: i64 = 299;
@@ -277,6 +280,7 @@ pub fn tick(second: i64) -> Tick {
         snapshot,
         events: (second == SPIKE).then_some(spike).into_iter().collect(),
         thermal: Some(ThermalState::Nominal),
+        recording: None,
     }
 }
 
@@ -288,6 +292,7 @@ pub fn filled() -> Model {
         s.sort = Column::CpuAvg;
         s.pinned.insert(PINNED.into());
     });
+    model.reads = READS;
     (model.clock.is_12_hour, model.clock.month_first) = (true, true);
     // The last of them puts the rows in order.
     (-1..=LAST).for_each(|second| model.apply(tick(second), true));
@@ -377,11 +382,149 @@ pub fn with_marks(model: &mut Model) {
     }]);
 }
 
+/// What the inspector asks for, as in the Swift app's pictures.
+pub const READS: Reads = Reads {
+    signature,
+    problem: |path| {
+        path.ends_with("/build")
+            .then(|| "a sealed resource is missing or invalid".into())
+    },
+    files: |pid, _| (pid > 1).then(open_files),
+    arguments: |pid, _| (pid > 1).then(arguments),
+};
+
+fn signature(path: &str) -> Option<Signature> {
+    let signed = |signer, identifier: &str, is_hardened, is_sandboxed| Signature {
+        signer,
+        identifier: Some(identifier.into()),
+        is_hardened,
+        is_sandboxed,
+    };
+    let orbit = Signer::Developer("Orbit Software Ltd. (AB12CD34EF)".into());
+    Some(match path.rsplit('/').next()? {
+        "syncd" => Signature::new(Signer::Unsigned),
+        "build" => signed(Signer::Unknown, "build", Some(false), false),
+        "compiler" => signed(
+            Signer::Unverified("Apple Inc.".into()),
+            "com.example.fake",
+            Some(false),
+            false,
+        ),
+        "Orbit" => {
+            let store = Signer::AppStore(Some("AB12CD34EF".into()));
+            signed(store, "com.example.notes", Some(true), true)
+        }
+        name if name.starts_with("Orbit") => {
+            signed(orbit, "com.example.orbit.helper", Some(true), true)
+        }
+        name if name.starts_with("Quill") => {
+            let quill = Signer::Developer("Quill Labs (QU12LL34AB)".into());
+            signed(quill, "com.example.quill", Some(true), false)
+        }
+        name => signed(Signer::Apple, &format!("com.apple.{name}"), None, false),
+    })
+}
+
+fn arguments() -> Vec<String> {
+    [
+        "build",
+        "--jobs=12",
+        "--message",
+        "a made-up command",
+        "/src/quill/main.c",
+    ]
+    .map(Into::into)
+    .into()
+}
+
+fn open_files() -> OpenFiles {
+    let file = |path: &str, kind, writable, deleted| OpenFile {
+        path: path.into(),
+        kind,
+        writable,
+        deleted,
+    };
+    let caches = "/Users/alex/Library/Caches/Orbit";
+    let long = "a-file-with-a-very-long-name-that-does-not-fit.swift";
+    OpenFiles {
+        files: vec![
+            file(&format!("{caches}/index"), OpenFileKind::File, true, false),
+            file(&format!("{caches}/old.tmp"), OpenFileKind::File, true, true),
+            file(
+                "/Users/alex/Projects/quill",
+                OpenFileKind::WorkingFolder,
+                false,
+                false,
+            ),
+            file(
+                &format!("/Users/alex/Projects/quill/{long}"),
+                OpenFileKind::File,
+                false,
+                false,
+            ),
+            file("/Volumes/Backup", OpenFileKind::Folder, false, false),
+            file("/dev/null", OpenFileKind::Device, true, false),
+        ],
+        sockets: 12,
+        pipes: 3,
+        others: 2,
+    }
+}
+
+/// One event of every kind, oldest first.
+pub fn events() -> Vec<Event> {
+    use EventKind::*;
+    let event = |seconds, kind, pid, name: &str, detail: &str| Event {
+        time_ms: ago(seconds),
+        kind,
+        pid,
+        name: name.into(),
+        detail: detail.into(),
+    };
+    vec![
+        event(272, Frontmost, Some(3010), "Quill", "is frontmost"),
+        event(
+            240,
+            Recording,
+            None,
+            "Recording started",
+            "metron-2026-01-15.csv",
+        ),
+        event(214, Started, Some(3311), "compiler", "alex · parent build"),
+        event(
+            188,
+            Spike,
+            Some(3311),
+            "compiler",
+            "CPU 310% (60 s average 12%)",
+        ),
+        event(
+            160,
+            Recording,
+            None,
+            "Recording saved",
+            "80 rows · CPU average 34%",
+        ),
+        event(96, Alert, Some(3311), "comp*", "310% for 10 s"),
+        event(71, Thermal, None, "Thermal state Fair", "was Nominal"),
+        event(
+            12,
+            Exited,
+            Some(3400),
+            "packager",
+            "ran 5 m 58 s · CPU time 5:15.00",
+        ),
+    ]
+}
+
 pub fn recording() -> Recording {
     Recording {
         files: vec!["/tmp/metron.csv".into(), "/tmp/metron-procs.csv".into()],
-        rows: 83,
-        seconds: 83.0,
+        summary: Summary {
+            rows: 83,
+            seconds: 83.0,
+            ..Summary::default()
+        },
         error: None,
     }
 }
@@ -426,7 +569,13 @@ fn row(p: &Proc, second: i64) -> ProcessRow {
         cpu_time_ns: cpu_ns,
         top_tier_time_ns: cpu_ns.map(|ns| (ns as f64 * p.top_share) as u64),
         qos: own.then_some(p.qos),
-        qos_times: None,
+        qos_times: own.then_some(QosTimes {
+            user_initiated: 412_000_000_000,
+            default: 96_500_000_000,
+            utility: 38_200_000_000,
+            background: 1_900_000_000,
+            ..QosTimes::default()
+        }),
         footprint_bytes: own.then_some(p.megabytes << 20),
         neural_bytes: own.then_some(if p.gpu > 10.0 { 38 << 20 } else { 0 }),
         // GPU use shows for everyone's processes, network only for your own.

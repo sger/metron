@@ -34,7 +34,6 @@ pub struct List {
     /// The widths on screen while the user drags an edge or a column. A new
     /// sample would put them back otherwise.
     pub drawn: Option<Vec<Pixels>>,
-    pub selected: Option<i32>,
     icons: AppIcons,
 }
 
@@ -68,8 +67,7 @@ impl List {
             room: 0.,
             stretch: 1.,
             drawn: None,
-            selected: None,
-            icons: AppIcons::default(),
+            icons: AppIcons::new(16),
         }
     }
 
@@ -131,23 +129,7 @@ impl List {
     /// How wide a column has to be for its longest text.
     fn longest(&self, column: Column, window: &Window, cx: &App) -> f32 {
         let model = self.model.read(cx);
-        let wide = |text: &str, size: f32, weight: FontWeight| {
-            let mut font = font(cx.theme().font_family.clone());
-            (font.weight, font.features) = (weight, even_digits());
-            let run = TextRun {
-                len: text.len(),
-                font,
-                color: black(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let text = SharedString::from(text.replace('\n', " "));
-            let line = window
-                .text_system()
-                .shape_line(text, px(size), &[run], None);
-            f32::from(line.width())
-        };
+        let wide = |text: &str, size, weight| draw::text_width(text, size, weight, window, cx);
         let plain = |text: &str| wide(text, 12., FontWeight::NORMAL);
         let inset = 2. * f32::from(INSET);
         let cells = model.lines.iter().filter_map(|line| {
@@ -184,7 +166,7 @@ impl List {
         let is_pinned = rows.pinned().contains(&line.pid);
         let is_dimmed = is_dimmed(model, line.pid, row);
         let picture = self.icons.picture(row.path.as_deref());
-        let is_selected = self.selected == Some(line.pid);
+        let is_selected = model.selected() == Some(line.pid);
         let grey = if is_selected {
             white().opacity(0.75)
         } else {
@@ -283,7 +265,7 @@ impl List {
             return cell;
         };
         let values = trace.iter().map(|p| (p.time_ms, p.cpu_pct));
-        let color = if self.selected == Some(pid) {
+        let color = if model.selected() == Some(pid) {
             white()
         } else {
             Ink::Accent.of(cx)
@@ -505,7 +487,7 @@ impl TableDelegate for List {
         let Some((line, row)) = self.row(row_ix, cx) else {
             return cell.into_any_element();
         };
-        let is_selected = self.selected == Some(line.pid);
+        let is_selected = self.model.read(cx).selected() == Some(line.pid);
         let cell = cell.when(is_selected, |d| d.text_color(white()));
         let column = self.columns[ix];
         let model = self.model.read(cx);

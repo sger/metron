@@ -53,7 +53,7 @@ impl Details {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         Self {
             model,
-            icons: AppIcons::default(),
+            icons: AppIcons::new(16),
             focus: cx.focus_handle(),
             before: None,
             tile_at: Place::default(),
