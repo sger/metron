@@ -14,7 +14,7 @@ use metron_model::AlertRule;
 use metron_model::history::{
     Header, Info, LOCK_FILE, Limits, Reader, Recorder, Writer, delete_history, is_locked, lock,
 };
-use metron_sampler::{Extras, Sampler};
+use metron_sampler::{Extras, Sampler, SourceStatus};
 use serde_json::{Value, json};
 
 use crate::launchd;
@@ -26,6 +26,10 @@ const EXTRAS_INTERVAL: Duration = Duration::from_secs(10);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// `status` holds the lock for an instant; try again for this long.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(1);
+/// So many ticks without power figures are a problem; fewer are a hiccup.
+const POWER_PATIENCE: u32 = 5;
+/// A start that takes longer is worth a line in the log.
+const SLOW_START: Duration = Duration::from_secs(5);
 
 #[derive(Subcommand)]
 pub enum AgentCommand {
@@ -109,9 +113,16 @@ fn record(paths: &Paths, args: &RunArgs) -> Result<()> {
         );
     };
     let mut state = State { file: lock };
-    state.write(None);
+    state.write(None, None);
 
+    let begun = Instant::now();
     let mut sampler = Sampler::new().context("starting sampler")?;
+    if begun.elapsed() > SLOW_START {
+        eprintln!(
+            "metron agent: starting took {} s",
+            begun.elapsed().as_secs()
+        );
+    }
     sampler.set_extras(Extras::every(EXTRAS_INTERVAL));
     let topology = sampler.topology();
     let tiers = topology.tiers.iter().map(|t| t.name.clone()).collect();
@@ -128,6 +139,7 @@ fn record(paths: &Paths, args: &RunArgs) -> Result<()> {
     }
 
     let mut problem: Option<String> = None;
+    let mut power = Power::default();
     let mut next = Instant::now();
     loop {
         // `Instant` stands still while the Mac sleeps, so waking up doesn't
@@ -139,6 +151,13 @@ fn record(paths: &Paths, args: &RunArgs) -> Result<()> {
         }
         let now = match sampler.tick() {
             Ok(snapshot) => {
+                if power.hear(&snapshot.power_status) {
+                    match &power.problem {
+                        Some(e) => eprintln!("metron agent: {WITHOUT_POWER}: {e}; trying again"),
+                        None => eprintln!("metron agent: power figures are back"),
+                    }
+                    state.write(problem.as_deref(), power.problem.as_deref());
+                }
                 writer.write(&recorder.ingest(&snapshot, metron_sampler::thermal_state()));
                 writer
                     .error()
@@ -151,7 +170,7 @@ fn record(paths: &Paths, args: &RunArgs) -> Result<()> {
                 Some(e) => eprintln!("metron agent: {e}; trying again"),
                 None => eprintln!("metron agent: recording again"),
             }
-            state.write(now.as_deref());
+            state.write(now.as_deref(), power.problem.as_deref());
             problem = now;
         }
     }
@@ -168,6 +187,40 @@ fn wait_for_lock(dir: &Path) -> Result<Option<File>> {
     }
 }
 
+const WITHOUT_POWER: &str = "recording without power, temperatures, frequencies and memory";
+
+/// Whether the power figures are missing for longer than a moment.
+#[derive(Default)]
+struct Power {
+    /// Ticks since the last figures.
+    missing: u32,
+    problem: Option<String>,
+}
+
+impl Power {
+    /// Returns whether `problem` has changed.
+    fn hear(&mut self, status: &SourceStatus) -> bool {
+        let problem = match status {
+            // Nothing was read this time, which says nothing.
+            SourceStatus::NotRead => return false,
+            SourceStatus::Available => {
+                self.missing = 0;
+                None
+            }
+            SourceStatus::Unavailable { reason } => {
+                self.missing = self.missing.saturating_add(1);
+                if self.missing < POWER_PATIENCE {
+                    return false;
+                }
+                Some(reason.clone())
+            }
+        };
+        let has_changed = problem != self.problem;
+        self.problem = problem;
+        has_changed
+    }
+}
+
 /// What the running agent says about itself, kept in its lock file.
 struct State {
     file: File,
@@ -175,11 +228,12 @@ struct State {
 
 impl State {
     /// Best effort: on a full disk this may fail too.
-    fn write(&mut self, error: Option<&str>) {
+    fn write(&mut self, error: Option<&str>, power_error: Option<&str>) {
         let state = json!({
             "pid": std::process::id(),
             "version": env!("CARGO_PKG_VERSION"),
             "error": error,
+            "power_error": power_error,
         });
         let written = self
             .file
@@ -337,6 +391,8 @@ struct Status {
     /// The running agent's version, not this command's.
     version: Option<String>,
     error: Option<String>,
+    /// Why it records without power, temperatures, frequencies and memory.
+    power_error: Option<String>,
     history: PathBuf,
     info: Info,
 }
@@ -365,6 +421,7 @@ impl Status {
             pid: state["pid"].as_i64(),
             version: text("version"),
             error: text("error"),
+            power_error: text("power_error"),
             history: paths.history.clone(),
             info: Reader::new(&paths.history)
                 .info()
@@ -381,6 +438,7 @@ impl Status {
             "pid": self.pid,
             "version": self.version,
             "error": self.error,
+            "power_error": self.power_error,
             "history": self.history,
             "history_bytes": self.info.bytes,
             "first_record_ms": self.info.first_ms,
@@ -408,6 +466,9 @@ impl Status {
         }];
         if let Some(e) = &self.error {
             lines.push(format!("Problem:  {e}"));
+        }
+        if let Some(e) = &self.power_error {
+            lines.push(format!("Problem:  {WITHOUT_POWER}: {e}"));
         }
         if let Some(p) = &self.program {
             let missing = if p.exists() { "" } else { " (missing)" };
@@ -494,6 +555,7 @@ mod tests {
             pid: Some(42),
             version: Some("0.2.0".into()),
             error: Some("can't write the history: disk full".into()),
+            power_error: Some("it is still starting".into()),
             history: "/h".into(),
             info: Info {
                 bytes: 12_340_000,
@@ -505,6 +567,8 @@ mod tests {
             status.text(3_600_000),
             "Background recording: on (metron 0.2.0, pid 42)\n\
              Problem:  can't write the history: disk full\n\
+             Problem:  recording without power, temperatures, frequencies and memory: \
+             it is still starting\n\
              Program:  /nowhere/metron (missing)\n\
              History:  /h\n\
              \u{20}         12.3 MB from 1 h 0 m ago to 2 s ago\n"
@@ -512,5 +576,29 @@ mod tests {
         assert_eq!(size(34_100), "35 KB");
         assert_eq!(status.json()["state"], "recording");
         assert_eq!(status.json()["program_exists"], false);
+        assert_eq!(status.json()["power_error"], "it is still starting");
+    }
+
+    #[test]
+    fn missing_power_is_a_problem_only_when_it_lasts() {
+        let missing = |reason: &str| SourceStatus::Unavailable {
+            reason: reason.into(),
+        };
+        let mut power = Power::default();
+        for _ in 1..POWER_PATIENCE {
+            assert!(!power.hear(&missing("starting")));
+        }
+        assert!(!power.hear(&SourceStatus::Available), "it was a hiccup");
+        for _ in 1..POWER_PATIENCE {
+            assert!(!power.hear(&missing("starting")));
+        }
+        assert_eq!(power.problem, None);
+        assert!(power.hear(&missing("starting")));
+        assert_eq!(power.problem.as_deref(), Some("starting"));
+        assert!(!power.hear(&missing("starting")), "said once");
+        assert!(!power.hear(&SourceStatus::NotRead));
+        assert!(power.hear(&missing("failed")));
+        assert!(power.hear(&SourceStatus::Available));
+        assert_eq!(power.problem, None);
     }
 }

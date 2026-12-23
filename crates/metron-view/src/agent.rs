@@ -27,6 +27,9 @@ pub struct AgentStatus {
     pub version: Option<String>,
     /// Why the last write failed.
     pub error: Option<String>,
+    /// Why it records without power, temperatures, frequencies and memory.
+    #[serde(default)]
+    pub power_error: Option<String>,
     /// The folder with its history.
     pub history: String,
     pub history_bytes: u64,
@@ -44,6 +47,8 @@ pub enum AgentProblem {
     /// It still runs this older version.
     Outdated(String),
     Failing(String),
+    /// It records, but without power, temperatures, frequencies and memory.
+    WithoutPower(String),
 }
 
 impl AgentProblem {
@@ -73,10 +78,13 @@ impl AgentStatus {
                 if let Some(error) = &self.error {
                     return Some(AgentProblem::Failing(error.clone()));
                 }
-                self.version
+                let old = self
+                    .version
                     .clone()
-                    .filter(|v| natural_cmp(v, app_version) == Ordering::Less)
-                    .map(AgentProblem::Outdated)
+                    .filter(|v| natural_cmp(v, app_version) == Ordering::Less);
+                let power = self.power_error.clone();
+                old.map(AgentProblem::Outdated)
+                    .or(power.map(AgentProblem::WithoutPower))
             }
         }
     }

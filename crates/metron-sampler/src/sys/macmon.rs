@@ -6,31 +6,42 @@
 //! isolates the private API: if it fails or panics, readings become
 //! `Unavailable` and everything else keeps working.
 
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
 use super::sysctl;
-use crate::power::PowerSource;
 use crate::raw::{
     CpuPowerSource, FanInfo, PowerReading, RawPowerCore, RawPowerSample, RawPowerTier,
 };
+use crate::restart::{Restarting, Startup, Worker};
 
 /// How long a tick waits for the worker. A read normally takes ~30 ms.
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the first sample waits for the worker's start. That normally
+/// takes under half a second, but 20 s and more while the Mac logs in.
+const START_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(crate) struct MacmonWorker {
+/// macmon on a thread of its own, started again whenever it fails.
+pub(crate) fn power_source() -> Restarting {
+    let start = || MacmonWorker::start().map(|w| Box::new(w) as Box<dyn Worker>);
+    Restarting::begin(Box::new(start), START_TIMEOUT, super::now_ns)
+}
+
+struct MacmonWorker {
+    ready: Receiver<Result<(), String>>,
     request: Sender<()>,
     response: Receiver<PowerReading>,
+    /// A read that took too long: its answer is still to come.
+    is_behind: bool,
 }
 
 impl MacmonWorker {
-    /// Start the worker. Its interval starts now: the first `read` covers the
-    /// time since `start` returned.
-    pub(crate) fn start() -> Result<Self, String> {
+    /// Its first reading covers the time since it said it is ready.
+    fn start() -> Result<Self, String> {
         let (request, requests) = mpsc::channel::<()>();
         let (respond, response) = mpsc::channel::<PowerReading>();
-        let (ready, init) = mpsc::channel::<Result<(), String>>();
+        let (started, ready) = mpsc::channel::<Result<(), String>>();
 
         thread::Builder::new()
             .name("metron-macmon".into())
@@ -39,7 +50,7 @@ impl MacmonWorker {
                 let mut sampler = match macmon::Sampler::new() {
                     Ok(s) => s,
                     Err(e) => {
-                        let _ = ready.send(Err(format!("macmon init failed: {e}")));
+                        let _ = started.send(Err(format!("macmon init failed: {e}")));
                         return;
                     }
                 };
@@ -49,7 +60,7 @@ impl MacmonWorker {
                     .iter()
                     .map(|t| t.freqs.iter().copied().max().filter(|&f| f > 0))
                     .collect();
-                if ready.send(Ok(())).is_err() {
+                if started.send(Ok(())).is_err() {
                     return;
                 }
                 while requests.recv().is_ok() {
@@ -64,29 +75,47 @@ impl MacmonWorker {
             })
             .map_err(|e| format!("could not start macmon thread: {e}"))?;
 
-        match init.recv_timeout(READ_TIMEOUT * 5) {
-            Ok(Ok(())) => Ok(Self { request, response }),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err("macmon worker did not start".into()),
-        }
+        Ok(Self {
+            ready,
+            request,
+            response,
+            is_behind: false,
+        })
     }
 }
 
-impl PowerSource for MacmonWorker {
-    fn read(&mut self) -> PowerReading {
-        if self.request.send(()).is_err() {
-            return PowerReading::Unavailable("macmon worker stopped".into());
-        }
-        match self.response.recv_timeout(READ_TIMEOUT) {
-            Ok(reading) => reading,
-            Err(RecvTimeoutError::Timeout) => {
-                // Drop the late answer on the next read rather than misattribute it.
-                while self.response.try_recv().is_ok() {}
-                PowerReading::Unavailable("macmon read timed out".into())
-            }
+impl Worker for MacmonWorker {
+    fn startup(&mut self, wait: Duration) -> Startup {
+        match self.ready.recv_timeout(wait) {
+            Ok(Ok(())) => Startup::Ready,
+            Ok(Err(reason)) => Startup::Failed(reason),
+            Err(RecvTimeoutError::Timeout) => Startup::Pending,
             Err(RecvTimeoutError::Disconnected) => {
-                PowerReading::Unavailable("macmon worker stopped".into())
+                Startup::Failed("macmon stopped while it started".into())
             }
+        }
+    }
+
+    fn read(&mut self) -> Result<PowerReading, String> {
+        let ended = || "macmon worker stopped".to_owned();
+        if self.is_behind {
+            // The late answer belongs to an earlier tick: drop it.
+            match self.response.try_recv() {
+                Ok(_) => self.is_behind = false,
+                Err(TryRecvError::Empty) => {
+                    return Ok(PowerReading::Unavailable("macmon read timed out".into()));
+                }
+                Err(TryRecvError::Disconnected) => return Err(ended()),
+            }
+        }
+        self.request.send(()).map_err(|_| ended())?;
+        match self.response.recv_timeout(READ_TIMEOUT) {
+            Ok(reading) => Ok(reading),
+            Err(RecvTimeoutError::Timeout) => {
+                self.is_behind = true;
+                Ok(PowerReading::Unavailable("macmon read timed out".into()))
+            }
+            Err(RecvTimeoutError::Disconnected) => Err(ended()),
         }
     }
 }

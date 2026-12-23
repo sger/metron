@@ -34,11 +34,10 @@ const _: () = {
 
 impl Sampler {
     /// Read the topology, start the IOReport (macmon) power source and take
-    /// the baseline sample. If the power source can't start, the sampler
-    /// still works and reports power as unavailable.
+    /// the baseline sample. While the power source can't start, the sampler
+    /// works without it, reports power as unavailable and keeps trying.
     pub fn new() -> Result<Self> {
-        let power = sys::MacmonWorker::start().map(|w| Box::new(w) as Box<dyn PowerSource>);
-        Self::build(power)
+        Self::build(Ok(Box::new(sys::power_source())))
     }
 
     /// A sampler without frequency, residency, power, temperature or memory
@@ -126,7 +125,12 @@ impl Sampler {
     }
 }
 
-/// Start the production power source (macmon on a worker thread).
+/// Start the production power source (macmon on a worker thread). `Err` when
+/// it isn't ready within 10 s.
 pub fn start_power_source() -> std::result::Result<Box<dyn PowerSource>, String> {
-    sys::MacmonWorker::start().map(|w| Box::new(w) as Box<dyn PowerSource>)
+    let source = sys::power_source();
+    match source.problem() {
+        Some(reason) => Err(reason),
+        None => Ok(Box::new(source)),
+    }
 }

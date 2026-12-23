@@ -535,6 +535,7 @@ mod recorder {
             program_exists: true,
             version: Some(version.into()),
             error: None,
+            power_error: None,
             history: "/h".into(),
             history_bytes: 0,
             first_record_ms: None,
@@ -559,6 +560,19 @@ mod recorder {
         assert_eq!(
             problem(full),
             Some(AgentProblem::Failing("disk full".into()))
+        );
+        let without_power = |version| AgentStatus {
+            power_error: Some("timed out".into()),
+            ..recording(version)
+        };
+        assert_eq!(
+            problem(without_power("0.10.0")),
+            Some(AgentProblem::WithoutPower("timed out".into()))
+        );
+        // The new version may well do better.
+        assert_eq!(
+            problem(without_power("0.9.1")),
+            Some(AgentProblem::Outdated("0.9.1".into()))
         );
         let in_state = |state| AgentStatus {
             state,

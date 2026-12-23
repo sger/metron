@@ -37,6 +37,10 @@ fn text(problem: &AgentProblem) -> String {
         AgentProblem::NotRunning => "It isn't running.".into(),
         AgentProblem::Outdated(version) => format!("It is still running version {version}."),
         AgentProblem::Failing(reason) => format!("Recording is paused: {reason}"),
+        AgentProblem::WithoutPower(reason) => format!(
+            "Recording, but without power, temperatures, frequencies and memory: {reason}. Metron \
+             keeps trying."
+        ),
     }
 }
 
@@ -44,6 +48,7 @@ fn repair_title(problem: &AgentProblem) -> &'static str {
     match problem {
         AgentProblem::NotRunning => "Start",
         AgentProblem::WaitingForApproval => "Try Again",
+        AgentProblem::WithoutPower(_) => "Restart",
         _ => "Fix",
     }
 }

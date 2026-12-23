@@ -18,7 +18,7 @@ mod time;
 mod users;
 
 pub(crate) use gpu::GpuClients;
-pub(crate) use macmon::MacmonWorker;
+pub(crate) use macmon::power_source;
 pub(crate) use network::NetworkClients;
 pub(crate) use thermal::thermal_state;
 

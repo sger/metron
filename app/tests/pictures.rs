@@ -727,6 +727,12 @@ fn draw_settings(p: &mut Pictures) {
             })
         });
     }
+    p.settings("recording-without-power", &[LIGHT], recording(), || {
+        demo::recorder(AgentStatus {
+            power_error: Some("it is still starting".into()),
+            ..demo::recorder_status()
+        })
+    });
 }
 
 fn draw_menu_bar(p: &mut Pictures) {

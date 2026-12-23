@@ -24,6 +24,7 @@ pub mod history;
 pub mod power;
 pub mod raw;
 pub mod record;
+mod restart;
 mod sampler;
 mod script;
 pub mod snapshot;

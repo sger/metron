@@ -22,6 +22,7 @@ This roadmap takes Metron from a Mac app to macOS, Windows and Linux, with one i
 | M9 | Both | Developer integrations *(JSON and Prometheus done on the Mac, 0.2.0)* |
 | M10 | macOS | A task manager for the Mac *(done, 0.3.0)* |
 | U1 | macOS | One interface: the Mac app in GPUI *(done, 0.3.0)* |
+| M11 | macOS | Longer history, clearer answers *(next, 0.4.0)* |
 | W1 | Windows | Cross-platform sampler and CLI |
 | W2 | Windows | The app on Windows |
 | L1 | Linux | Sampler, CLI and the app on Linux |
@@ -51,11 +52,11 @@ This roadmap takes Metron from a Mac app to macOS, Windows and Linux, with one i
 - `metron-sampler` gains a Windows backend next to the macOS one. All of it runs in user mode, with no admin rights and no driver:
   - **Processes:** the system process list, which reports CPU times, threads, memory, I/O and start time for every process, protected ones included.
   - **Topology:** core tiers from the OS's efficiency classes, and clusters from shared L3 caches (CCDs on AMD, modules on Intel).
-  - **Frequency:** effective frequency and a frequency-aware CPU %, the same figure as Task Manager's "CPU Utility".
+  - **Frequency:** effective frequency and a frequency-aware CPU %, the "CPU Utility" that Task Manager showed before Windows 11 24H2.
   - **Residency:** C-state time per core.
-  - **GPU, network and disk:** totals, plus GPU time and disk traffic per process. Network per process only if it can be read without admin rights.
+  - **GPU, network and disk:** totals, plus GPU time per process. Disk and network per process only where Windows gives them without admin rights.
   - **Battery and drive health,** where Windows reports them without admin rights.
-  - **Power and temperature:** read where Windows exposes them, and reported as unavailable otherwise.
+  - **Power and temperature:** read where Windows exposes them safely, and reported as unavailable otherwise. Metron doesn't read ACPI thermal zones, because that is reported to slow down some laptops until they restart.
 - **Tier names:** Windows doesn't name its core tiers, so Metron labels them by rank ("Tier 1 · fastest") and never guesses "P" or "E".
 - **CLI:** `metron top` and `metron record` work on Windows, and the CSV format stays the same.
 - **Install:** `cargo install` from the repository, winget and Scoop.
@@ -104,6 +105,19 @@ The Mac app is rewritten in Rust with GPUI Kit, so that macOS, Windows and Linux
 - **Shared logic:** search, sorting, the process tree, totals and the Timeline's ranges are in a crate of their own, `metron-view`, with their tests.
 - **Everything came along:** the main window, Timeline, Insights, settings, alerts, menu-bar item and background recorder. Everything that can be clicked has a name for VoiceOver.
 - **The SwiftUI app is gone.** 0.3.0 takes over its settings once.
+
+## M11: Longer history, clearer answers (macOS)
+
+Version 0.4.0, in eight steps:
+
+1. **Lower CPU use.** Reading the temperature sensors is the most expensive part of every sample, so it happens less often. Memory no longer depends on the power reading.
+2. **30 days of history and "What happened".** Finished files are compressed. The Timeline lists long stretches of high CPU, GPU, heat or memory, with the program behind each.
+3. **More graphs in the Timeline:** temperature, memory, disk, fans or battery, each in a graph of its own. Gaps say why they are there: the Mac was asleep, off, or Metron wasn't recording.
+4. **"Unusual for this program".** Each program is compared with its own last days ("usually 4%, now 60%"), and two time ranges can be compared side by side.
+5. **Select several processes** and quit, pause or copy them together. Rows keep their places while the pointer is over the list.
+6. **"What keeps the Mac awake" and "Which app uses this file?"** Both cover what macOS shows without root, and nothing is stored.
+7. **Hints for leaks and leftovers:** memory, open files or child processes that keep growing, and helpers whose app is gone.
+8. **Access for AI tools.** `metron mcp` answers questions from the history. It is read-only and off until you turn it on, and it never gives out command lines, paths, user names or open files.
 
 ## L1: Linux
 

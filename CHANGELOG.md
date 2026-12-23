@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.1 — 2026-12-23
+
+Repairs the background recorder. If you use it, please update.
+
+### Fixed
+
+- The background recorder could go without power, temperatures, frequencies and memory until the next login, and didn't say so. This happened when the Mac was very busy while it started, for example right after logging in. The recorder, the app and the command line tool now keep trying until they get these figures. What wasn't recorded can't be recovered.
+- A reading that arrived too late could be counted for the wrong second.
+
+### New
+
+- Settings › Recording and `metron agent status` say when the recorder has no power, temperatures, frequencies and memory, and why.
+
+**After updating,** open Settings › Recording once. If it says that the recorder is still running an older version, choose Fix.
+
 ## 0.3.0 — 2026-12-23
 
 A task manager for the Mac: pause a process, keep it off the fastest cores, and see who signed it and which files it has open. The app is rewritten and needs about half the CPU.
