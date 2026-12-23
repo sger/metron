@@ -1,12 +1,15 @@
 # Metron's JSON
 
-Metron writes JSON in two places: `metron top --json` and `--ndjson` print the current figures, and the background recorder keeps history files. Both carry a schema version.
+Metron writes JSON in two places:
 
-**What the version promises:** within one schema version, fields are only added. Nothing is removed, renamed or given another meaning without a new number. Ignore fields you don't know. The output and the history files are numbered separately.
+- [`metron top --json` and `--ndjson`](#metron-top---ndjson) print the current figures.
+- [The history files](#history-files) are written by the background recorder.
+
+**Both have a schema version, and they are numbered separately.** Within a version, fields are only ever added. Nothing is removed, renamed or given a new meaning without a new version number. Ignore any fields you don't know.
 
 ## `metron top --ndjson`
 
-One JSON object per line and per tick. With `--once` it prints one line and exits. `--json` prints the same, but indented when used with `--once`.
+Prints one JSON object per line for every sample. With `--once`, it prints a single line and exits. `--json` prints the same, but `--json --once` is indented so that it is easier to read.
 
 ```sh
 # The five busiest processes right now
@@ -18,11 +21,21 @@ metron top --once --ndjson | jq -r '
 metron top --ndjson --interval-ms 5000 | jq --unbuffered -c '[.tiers[] | {(.name): .load_pct}] | add'
 ```
 
-`--unbuffered` matters when jq writes to another program: without it, jq holds its output back.
+Use `--unbuffered` when jq writes to another program. Otherwise jq holds its output back.
 
-`null` means the value couldn't be read or doesn't apply. It never means 0. Every process is listed whatever `-n` says, including its path and its owner's account name, so look through the output before you share it.
+**Before you share the output, look through it.** It lists every process, whatever `-n` says, with its path and the account name of its owner.
 
-Units are in the names: `_pct` is percent, `_mhz` megahertz, `_w` watts, `_c` degrees Celsius, `_ms` milliseconds, `_ns` nanoseconds. Times of day are Unix milliseconds. Memory and disk figures are bytes. Percentages go from 0 to 100, except a process's CPU: there 100 is one core, so two busy cores are 200.
+**`null`** means that a value couldn't be read or doesn't apply. It never means 0.
+
+**Units** are part of the names:
+
+| Ending | Unit |
+|---|---|
+| `_pct` | Percent, from 0 to 100. For the CPU use of a process, 100 is one core, so two busy cores are 200. |
+| `_mhz`, `_w`, `_c` | Megahertz, watts, degrees Celsius |
+| `_ms`, `_ns` | Milliseconds, nanoseconds. Times of day are Unix milliseconds. |
+
+Memory and disk figures are in bytes.
 
 ### Top level
 
@@ -31,16 +44,16 @@ Units are in the names: `_pct` is percent, `_mhz` megahertz, `_w` watts, `_c` de
 | `schema` | Version of this output: 1. |
 | `metron` | The Metron version that wrote it. |
 | `taken_at_ms` | When the figures were taken. |
-| `interval_ms` | How long before that they start: rates and loads are averages over this time. |
+| `interval_ms` | The time the figures cover. Rates and loads are averages over it. |
 | `chip` | For example `Apple M5 Pro`. |
 | `topology_source` | `device_tree` when macOS says which core belongs to which tier, `assumed` when Metron had to go by their order. |
 | `tiers`, `clusters`, `cores` | See below. |
 | `cpu_total_pct`, `cpu_user_pct`, `cpu_system_pct` | Load over all cores. |
-| `power_status` | Its `state` is `available`, or `unavailable` with a `reason`. Unavailable means no frequency, active time, power, temperature or fan figures; the rest is unaffected. |
-| `power_note` | Why frequencies couldn't be matched to cores, if they couldn't. |
+| `power_status` | Its `state` is `available`, or `unavailable` with a `reason`. If it is unavailable, frequency, active time, power, temperatures and fans are missing. Everything else still works. |
+| `power_note` | If frequencies couldn't be matched to cores, the reason. |
 | `power`, `gpu`, `temps`, `fans`, `memory` | See below. |
 | `network`, `disk`, `battery` | See below. `battery` is `null` on a Mac without one. |
-| `process_gpu`, `process_network` | Whether GPU and network use per process could be read: `state` and `reason` as in `power_status`, and `interval_ms`, the time those figures cover. In the first line `interval_ms` is `null`, because there is nothing to compare with yet. |
+| `process_gpu`, `process_network` | Whether GPU and network use per process could be read. `state` and `reason` are as in `power_status`, and `interval_ms` is the time the figures cover. It is `null` in the first line, because there is nothing to compare with yet. |
 | `apps` | See below. |
 | `processes` | See below. Ordered by PID. |
 | `process_count` | Number of processes. |
@@ -51,7 +64,7 @@ Units are in the names: `_pct` is percent, `_mhz` megahertz, `_w` watts, `_c` de
 
 ### `tiers`, `clusters` and `cores`
 
-`tiers` starts with the fastest. Their names come from macOS and differ between chips, so don't rely on them.
+`tiers` starts with the fastest tier. The names come from macOS and differ between chips, so don't rely on them in scripts.
 
 | Field | In | Meaning |
 |---|---|---|
@@ -71,7 +84,7 @@ Units are in the names: `_pct` is percent, `_mhz` megahertz, `_w` watts, `_c` de
 | Field | Meaning |
 |---|---|
 | `power`: `cpu_w`, `gpu_w`, `ane_w`, `ram_w` | Watts per part. `ane_w` is the Neural Engine. |
-| `power`: `chip_w` | The whole chip, with those four. |
+| `power`: `chip_w` | The whole chip, including those four. |
 | `power`: `system_w` | The whole Mac, where it reports that. |
 | `power`: `cpu_source` | `measured`, `estimated` or `unknown`. |
 | `power`: `cpu_age_ms` | How long the CPU figure hasn't changed; 0 when fresh. A large value means its counter is stuck. |
@@ -101,7 +114,7 @@ Units are in the names: `_pct` is percent, `_mhz` megahertz, `_w` watts, `_c` de
 
 ### `apps`
 
-An app with everything that runs for it, as macOS groups it: helpers, and what was started inside it. A command started in a terminal belongs to the terminal.
+An app together with everything that runs for it, grouped as macOS does it: its helpers and whatever was started inside it. For example, a command you start in a terminal belongs to the terminal.
 
 | Field | Meaning |
 |---|---|
@@ -121,7 +134,7 @@ An app with everything that runs for it, as macOS groups it: helpers, and what w
 | `status` | `idle`, `running`, `sleeping`, `stopped` or `zombie`. Nearly every process says `running`, even while it waits. |
 | `threads` | Number of threads. |
 | `cpu_pct` | CPU over the interval; 100 is one core. |
-| `cpu_avg_pct` | CPU over the last 60 seconds, or since it started. The first lines have less to average. |
+| `cpu_avg_pct` | CPU over the last 60 seconds, or since it started. The first lines cover less time. |
 | `top_tier_cpu_pct` | The part of `cpu_pct` spent on the fastest tier. Only on chips with two tiers. |
 | `cpu_time_ns`, `top_tier_time_ns` | CPU time since it started. |
 | `qos` | The quality-of-service class most of its CPU time went to: `user_interactive`, `user_initiated`, `default`, `utility`, `background`, `maintenance`, or `unspecified` when it never asked for one. |
@@ -141,7 +154,7 @@ An app with everything that runs for it, as macOS groups it: helpers, and what w
 
 ## History files
 
-`metron agent` writes them to `~/Library/Application Support/Metron/history`. Each line is one JSON object, and file names and rotation are in UTC.
+The [background recorder](recording.md) writes them to `~/Library/Application Support/Metron/history`. Each line is one JSON object. The dates and hours in the file names are in UTC.
 
 | File | One line per | Kept |
 |---|---|---|
@@ -149,11 +162,25 @@ An app with everything that runs for it, as macOS groups it: helpers, and what w
 | `minutes-<date>.ndjson` | minute | up to 30 days |
 | `hours-<date>.ndjson.gz` | hour of a finished day | up to 30 days |
 
-**Finished files are compressed** within minutes and then end in `.ndjson.gz`. They are ordinary gzip files. If the clock was set back, the same hour or day can have both kinds for a while. Files with other endings (`.gz.tmp`) are not finished yet.
+**Compression:** finished files are compressed within minutes and then end in `.ndjson.gz`. They are ordinary gzip files. If the clock was set back, there can be both a compressed and an uncompressed file for the same hour or day. Ignore files that end in `.gz.tmp`, because they aren't finished yet.
 
-**The first line is a header:** `schema` (1), `metron` (the version), `chip`, `tiers`, the tier names in the order used below, and since 0.4.0 `cores`, the number of cores that the load is a share of. In files of hours, `rules` is the version of the rules that made them. After a restart, another header can follow further down. A crash can leave one damaged line, so skip lines that don't parse. The recorder may be writing the last file while you read it.
+**Header:** the first line of every file describes it. After a restart, another header can follow further down.
 
-Names are short because there are 43,200 samples a day. A value that wasn't available is left out.
+| Field | Meaning |
+|---|---|
+| `schema`, `metron` | Schema version (1) and the Metron version that wrote it. |
+| `chip` | The name of the chip. |
+| `tiers` | The names of the tiers, in the order used in the lines below. |
+| `cores` | The number of cores the load is a share of. Since 0.4.0. |
+| `rules` | Only in files of hours: the version of the rules that found the [stretches](#a-stretch). |
+
+**When you read the files:**
+
+- Skip lines that aren't valid JSON. A crash can leave one damaged line.
+- The recorder may be writing to the newest file while you read it.
+- A missing field means that the value wasn't available, or 0 where the tables say so.
+
+Field names are short because a day has 43,200 samples.
 
 ```sh
 # Every CPU spike in the history
@@ -179,36 +206,73 @@ gzcat -f minutes-* | jq -r '.t as $t | .events[]? | select(.kind == "spike")
 | `disk` | Bytes per second read (`r`) and written (`w`). |
 | `bat` | Battery: charge `pct`, and `w`, watts into it (negative while it is being used up). |
 | `gdt`, `ndt` | Only every 10 seconds, when GPU and network per process are read: how many milliseconds the `gpu` and `net` figures in `procs` cover. |
-| `procs` | Up to 10 processes using at least 0.5 % CPU, busiest first: `pid`, `start`, `name`, `cpu` %, `top` (the part on the fastest tier), `mem` in MiB, `qos`. With `gdt` or `ndt` also `gpu` % and `net` (`in` and `out`, bytes per second), and after them up to three more processes each that used the GPU or the network most. Those of other users have no `cpu`. |
+| `procs` | Up to 10 processes using at least 0.5% CPU, busiest first: `pid`, `start`, `name`, `cpu` %, `top` (the part on the fastest tier), `mem` in MiB, `qos`. With `gdt` or `ndt` also `gpu` % and `net` (`in` and `out`, bytes per second), and after them up to three more processes each that used the GPU or the network most. Those of other users have no `cpu`. |
 | `events` | See below. |
 
 ### A minute
 
-`t` is the start of the minute, and `dt` how much of it was recorded. `cpu`, `cpu_w`, `chip_w`, `sys_w`, `gpu`, `cpu_c`, `gpu_c`, `rpm` (one for each fan), `mem`, `swap`, `press`, `net_in`, `net_out`, `disk_r`, `disk_w` (bytes per second), `bat` (charge, %), and each tier's `load` and `cap` are averages with a peak: `{"avg": 13.8, "max": 16.9}`. `thermal` is the worst state seen.
+Fields marked "average" have an average and a peak: `{"avg": 13.8, "max": 16.9}`.
 
-`procs` lists every process name Metron could read that did something: `s` is its CPU time in seconds, `peak` its highest CPU %, and `starts`, `exits` and `spikes` are counts, `gpu_s` is its GPU time in seconds, and `in` and `out` are the bytes it received and sent. `mem` is the memory of all its processes together in MiB, as average and peak while any of them ran, and `n` is the most of them that ran at once, when that was more than one. All of these are left out when 0. A name that did nothing is still listed if it held at least 100 MiB.
+| Field | Meaning |
+|---|---|
+| `t`, `dt` | Start of the minute, and how many milliseconds of it were recorded. |
+| `cpu`, `gpu` | Load, %. Average. |
+| `tiers` | Per tier: `load` and `cap`, as in a sample. Average. |
+| `cpu_w`, `chip_w`, `sys_w` | Watts. Average. |
+| `cpu_c`, `gpu_c`, `rpm` | Temperatures, and the speed of each fan. Average. |
+| `mem`, `swap`, `press` | Memory and swap in MiB, and memory pressure in %. Average. |
+| `net_in`, `net_out`, `disk_r`, `disk_w` | Bytes per second. Average. |
+| `bat` | Battery charge, %. Average. |
+| `thermal` | The worst thermal state of the minute. |
+| `procs` | The programs, see below. |
+| `events` | See [Events](#events). |
 
-When the recorder stops in the middle of a minute, that minute's line is missing or covers only part of it. Metron's Timeline then works the minute out from its samples, whose `procs` only have the busiest processes.
+`procs` lists every process name that Metron could read and that did something. Names that did nothing are listed too if they held at least 100 MiB of memory. Figures that are 0 are left out.
+
+| Field in `procs` | Meaning |
+|---|---|
+| `s`, `peak` | CPU time in seconds, and the highest CPU %. |
+| `starts`, `exits`, `spikes` | How often each happened. |
+| `gpu_s` | GPU time in seconds. |
+| `in`, `out` | Bytes received and sent. |
+| `mem` | Memory of all its processes together, in MiB, while any of them ran. Average. |
+| `n` | The highest number of its processes at one time, if more than one. |
+
+If the recorder stops in the middle of a minute, the line for that minute is missing or covers only part of it. Metron's Timeline then works out the minute from its samples, which list only the busiest processes.
 
 ### An hour
 
-A graph of a month needs no minutes, so a finished day also gets its hours. They are made from the minutes, and can be deleted: the recorder makes them again.
+Each finished day also gets a summary by the hour, so that long ranges can be read quickly. It is made from the minutes. If you delete it, the recorder makes it again.
 
 | Field | Meaning |
 |---|---|
 | `t` | Start of the hour. |
 | `rec` | When it was recorded, in minutes from the start of the hour: `[[0,12],[42,60]]`. |
-| `sum` | All of its minutes as if they were one, with the fields of a minute. In `procs`, `peak_t` is the minute of the peak and `spike_t` the last spike. Spikes are only counted, not listed. |
-| `rebuilt` | How many milliseconds of it come from minutes that were worked out from samples. |
-| `found` | Long stretches of high load that began in this hour, see below. |
+| `sum` | All of its minutes put together, with the fields of a minute. In `procs`, `peak_t` is the minute of the peak and `spike_t` the time of the last spike. Spikes are counted but not listed. |
+| `rebuilt` | How many milliseconds come from minutes that were worked out from samples. |
+| `found` | The [stretches](#a-stretch) that began in this hour. |
 
-**A stretch** has a `kind`: `cpu`, `program` (one program kept a core busy), `gpu`, `heat` or `memory`. `from` and `to` are its ends and `dt` how long it was over the limit, without short pauses. `v` is the figure as average and peak, in % or °C, and `macos` is true when macOS itself reported the heat. `all` is how many seconds of CPU or GPU time everything together used, and `known` the part that macOS attributes to programs. `procs` are the five programs behind it: `v` is seconds of CPU or GPU time, for `memory` MiB, and `grew` how many MiB more it held at the end. One that touches midnight can be shorter than usual, because the other day has the rest.
+### A stretch
+
+A long period of high load, heat or memory use.
+
+| Field | Meaning |
+|---|---|
+| `kind` | `cpu`, `program` (one program kept a core busy), `gpu`, `heat` or `memory`. |
+| `from`, `to` | When it began and ended. |
+| `dt` | How many milliseconds it was over the limit, without short pauses. |
+| `v` | The figure in % or °C, as average and peak. |
+| `macos` | True if macOS itself reported the heat. |
+| `all`, `known` | Seconds of CPU or GPU time used by everything together, and the part that belongs to programs Metron can read. |
+| `procs` | The five programs behind it. `v` is seconds of CPU or GPU time, or MiB for `memory`. `grew` is how many MiB more the program held at the end. |
+
+A stretch that touches midnight can be shorter than usual, because the rest is in the file of the other day.
 
 ### Events
 
 | Field | Meaning |
 |---|---|
-| `t` | Only there when it differs from the line's own `t`. |
-| `kind` | `started`, `exited`, `spike`, `alert` or `thermal`. Minutes only have the last three, hours the last two. |
+| `t` | When it happened, if that differs from the `t` of the line. |
+| `kind` | `started`, `exited`, `spike`, `alert` or `thermal`. Minutes have only the last three, and hours only the last two. |
 | `pid`, `name` | The process. A summary such as "34 processes exited" has no `pid`. |
 | `detail` | A sentence for people, which may change at any time. It can contain the owner's account name. |
