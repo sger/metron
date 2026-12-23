@@ -1,7 +1,7 @@
 //! The records themselves. Field names are short because there are 43,200
 //! samples a day; a value that wasn't available is left out.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use metron_sampler::{CpuPowerSource, ProcessRow, QosClass, Snapshot, ThermalState, UsageReading};
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,8 @@ pub(super) const MIN_BYTES_PER_S: f64 = 1000.0;
 /// A minute lists the names that used at least this much CPU time, started,
 /// exited or spiked.
 const MIN_CPU_SECONDS: f64 = 0.01;
+/// …and those that held this much memory without doing anything.
+const MIN_MEMORY_MIB: f64 = 100.0;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -44,6 +46,12 @@ pub struct Header {
     pub chip: String,
     /// Tier names, in the order of `tiers` in each record.
     pub tiers: Vec<String>,
+    /// How many cores the load is a share of. Not in files before 0.4.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cores: Option<u32>,
+    /// Only in files of hours: the version of the rules that made them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<u32>,
 }
 
 impl Header {
@@ -53,6 +61,15 @@ impl Header {
             metron: version.to_owned(),
             chip: chip.to_owned(),
             tiers,
+            cores: None,
+            rules: None,
+        }
+    }
+
+    pub fn with_cores(self, cores: u32) -> Self {
+        Self {
+            cores: Some(cores),
+            ..self
         }
     }
 }
@@ -381,9 +398,79 @@ pub struct MinuteProcess {
     pub received_bytes: u64,
     #[serde(rename = "out", default, skip_serializing_if = "is_default")]
     pub sent_bytes: u64,
+    /// While any of them ran.
+    #[serde(rename = "mem", default, skip_serializing_if = "Option::is_none")]
+    pub memory_mib: Option<Mean>,
+    /// The most of them that ran at once, when it was more than one.
+    #[serde(rename = "n", default, skip_serializing_if = "is_default")]
+    pub most_processes: u32,
+    /// Only in hours: the start of the minute with the peak.
+    #[serde(rename = "peak_t", default, skip_serializing_if = "Option::is_none")]
+    pub peak_time_ms: Option<u64>,
+    /// Only in hours, which don't list spikes one by one.
+    #[serde(rename = "spike_t", default, skip_serializing_if = "Option::is_none")]
+    pub last_spike_ms: Option<u64>,
 }
 
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+/// A [`MinuteProcess`] that borrows its name, wherever it is kept.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Part<'a> {
+    pub name: &'a str,
+    pub cpu_seconds: f64,
+    pub peak_cpu_pct: f64,
+    pub starts: u32,
+    pub exits: u32,
+    pub spikes: u32,
+    pub gpu_seconds: f64,
+    pub received_bytes: u64,
+    pub sent_bytes: u64,
+    pub memory_mib: Option<Mean>,
+    pub most_processes: u32,
+    pub peak_time_ms: Option<u64>,
+    pub last_spike_ms: Option<u64>,
+}
+
+impl MinuteProcess {
+    pub(super) fn part(&self) -> Part<'_> {
+        Part {
+            name: &self.name,
+            cpu_seconds: self.cpu_seconds,
+            peak_cpu_pct: self.peak_cpu_pct,
+            starts: self.starts,
+            exits: self.exits,
+            spikes: self.spikes,
+            gpu_seconds: self.gpu_seconds,
+            received_bytes: self.received_bytes,
+            sent_bytes: self.sent_bytes,
+            memory_mib: self.memory_mib,
+            most_processes: self.most_processes,
+            peak_time_ms: self.peak_time_ms,
+            last_spike_ms: self.last_spike_ms,
+        }
+    }
+}
+
+impl From<Part<'_>> for MinuteProcess {
+    fn from(p: Part<'_>) -> Self {
+        Self {
+            name: p.name.to_owned(),
+            cpu_seconds: p.cpu_seconds,
+            peak_cpu_pct: p.peak_cpu_pct,
+            starts: p.starts,
+            exits: p.exits,
+            spikes: p.spikes,
+            gpu_seconds: p.gpu_seconds,
+            received_bytes: p.received_bytes,
+            sent_bytes: p.sent_bytes,
+            memory_mib: p.memory_mib,
+            most_processes: p.most_processes,
+            peak_time_ms: p.peak_time_ms,
+            last_spike_ms: p.last_spike_ms,
+        }
+    }
+}
+
+pub(super) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
@@ -413,8 +500,15 @@ pub struct Minute {
     pub gpu_pct: Option<Mean>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_c: Option<Mean>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_c: Option<Mean>,
+    /// The speed of each fan.
+    #[serde(rename = "rpm", default, skip_serializing_if = "Vec::is_empty")]
+    pub fans_rpm: Vec<Mean>,
     #[serde(rename = "mem", default, skip_serializing_if = "Option::is_none")]
     pub memory_used_mib: Option<Mean>,
+    #[serde(rename = "swap", default, skip_serializing_if = "Option::is_none")]
+    pub swap_mib: Option<Mean>,
     #[serde(rename = "press", default, skip_serializing_if = "Option::is_none")]
     pub pressure_pct: Option<Mean>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -467,7 +561,7 @@ impl MeanBuilder {
     }
 }
 
-/// Adds up the samples of one minute.
+/// Adds up the samples of one minute, or the minutes of one hour.
 #[derive(Debug, Default)]
 pub(super) struct MinuteBuilder {
     time_ms: u64,
@@ -479,7 +573,10 @@ pub(super) struct MinuteBuilder {
     system_w: MeanBuilder,
     gpu: MeanBuilder,
     cpu_c: MeanBuilder,
+    gpu_c: MeanBuilder,
+    fans: Vec<MeanBuilder>,
     memory: MeanBuilder,
+    swap: MeanBuilder,
     pressure: MeanBuilder,
     net_in: MeanBuilder,
     net_out: MeanBuilder,
@@ -520,7 +617,11 @@ impl MinuteBuilder {
         self.system_w.add(s.watts.and_then(|p| p.system), w);
         self.gpu.add(s.gpu_pct, w);
         self.cpu_c.add(s.cpu_c, w);
+        self.gpu_c.add(s.gpu_c, w);
+        let fans = s.fans_rpm.iter().map(|&rpm| Mean::of(f64::from(rpm)));
+        self.add_fans(fans, w);
         self.memory.add(s.memory.map(|m| m.used_mib as f64), w);
+        self.swap.add(s.memory.map(|m| m.swap_mib as f64), w);
         let pressure = s.memory.and_then(|m| m.pressure_pct);
         self.pressure.add(pressure.map(f64::from), w);
         self.net_in.add(s.traffic.map(|t| t.received as f64), w);
@@ -540,6 +641,49 @@ impl MinuteBuilder {
                 })
                 .map(|e| StoredEvent::new(e.event(s.time_ms), self.time_ms)),
         );
+    }
+
+    /// Everything but the processes and events.
+    pub(super) fn add_minute(&mut self, m: &Minute) {
+        let w = m.covered_ms.max(1) as f64;
+        self.covered_ms += m.covered_ms;
+        self.cpu.add_mean(Some(m.cpu_pct), w);
+        if self.tiers.len() < m.tiers.len() {
+            self.tiers.resize_with(m.tiers.len(), Default::default);
+        }
+        for ((load, capacity), t) in self.tiers.iter_mut().zip(&m.tiers) {
+            load.add_mean(Some(t.load_pct), w);
+            capacity.add_mean(t.capacity_pct, w);
+        }
+        self.add_fans(m.fans_rpm.iter().copied(), w);
+        for (builder, mean) in [
+            (&mut self.cpu_w, m.cpu_w),
+            (&mut self.chip_w, m.chip_w),
+            (&mut self.system_w, m.system_w),
+            (&mut self.gpu, m.gpu_pct),
+            (&mut self.cpu_c, m.cpu_c),
+            (&mut self.gpu_c, m.gpu_c),
+            (&mut self.memory, m.memory_used_mib),
+            (&mut self.swap, m.swap_mib),
+            (&mut self.pressure, m.pressure_pct),
+            (&mut self.net_in, m.net_in),
+            (&mut self.net_out, m.net_out),
+            (&mut self.disk_r, m.disk_r),
+            (&mut self.disk_w, m.disk_w),
+            (&mut self.battery, m.battery_pct),
+        ] {
+            builder.add_mean(mean, w);
+        }
+        self.thermal = self.thermal.max(m.thermal);
+    }
+
+    fn add_fans(&mut self, fans: impl ExactSizeIterator<Item = Mean>, weight: f64) {
+        if self.fans.len() < fans.len() {
+            self.fans.resize_with(fans.len(), Default::default);
+        }
+        for (builder, mean) in self.fans.iter_mut().zip(fans) {
+            builder.add_mean(Some(mean), weight);
+        }
     }
 
     pub(super) fn finish(self, processes: Vec<MinuteProcess>) -> Minute {
@@ -562,7 +706,14 @@ impl MinuteBuilder {
             system_w: self.system_w.finish(),
             gpu_pct: self.gpu.finish(),
             cpu_c: self.cpu_c.finish(),
+            gpu_c: self.gpu_c.finish(),
+            fans_rpm: self
+                .fans
+                .into_iter()
+                .map(|f| f.finish().unwrap_or(none))
+                .collect(),
             memory_used_mib: self.memory.finish(),
+            swap_mib: self.swap.finish(),
             pressure_pct: self.pressure.finish(),
             net_in: self.net_in.finish(),
             net_out: self.net_out.finish(),
@@ -633,6 +784,7 @@ fn worth_keeping(p: &MinuteProcess) -> bool {
     p.cpu_seconds.max(p.gpu_seconds) >= MIN_CPU_SECONDS
         || p.starts + p.exits + p.spikes > 0
         || p.received_bytes + p.sent_bytes > 0
+        || p.memory_mib.is_some_and(|m| m.avg >= MIN_MEMORY_MIB)
 }
 
 impl From<InsightRow> for MinuteProcess {
@@ -647,6 +799,107 @@ impl From<InsightRow> for MinuteProcess {
             gpu_seconds: round2(row.gpu_seconds),
             received_bytes: row.received_bytes,
             sent_bytes: row.sent_bytes,
+            memory_mib: row.memory_bytes.map(|m| Mean {
+                avg: (m.avg / MIB as f64).round(),
+                max: (m.max / MIB as f64).round(),
+            }),
+            most_processes: if row.most_processes > 1 {
+                row.most_processes
+            } else {
+                0
+            },
+            peak_time_ms: None,
+            last_spike_ms: None,
+        }
+    }
+}
+
+/// What the processes of each name used over many minutes.
+#[derive(Debug, Default)]
+pub(super) struct Names(HashMap<String, Total>);
+
+#[derive(Debug, Default)]
+struct Total {
+    sum: MinuteProcess,
+    memory: MeanBuilder,
+}
+
+impl Names {
+    /// `m` is what `parts` belong to; its own processes aren't looked at.
+    pub(super) fn add<'a>(&mut self, m: &Minute, parts: impl Iterator<Item = Part<'a>>) {
+        for p in parts {
+            let total = self.total(p.name);
+            let sum = &mut total.sum;
+            sum.cpu_seconds += p.cpu_seconds;
+            if p.peak_cpu_pct > sum.peak_cpu_pct {
+                sum.peak_cpu_pct = p.peak_cpu_pct;
+                sum.peak_time_ms = p.peak_time_ms.or(Some(m.time_ms));
+            }
+            sum.starts += p.starts;
+            sum.exits += p.exits;
+            sum.spikes += p.spikes;
+            sum.gpu_seconds += p.gpu_seconds;
+            sum.received_bytes += p.received_bytes;
+            sum.sent_bytes += p.sent_bytes;
+            sum.most_processes = sum.most_processes.max(p.most_processes);
+            sum.last_spike_ms = sum.last_spike_ms.max(p.last_spike_ms);
+            total
+                .memory
+                .add_mean(p.memory_mib, m.covered_ms.max(1) as f64);
+        }
+        for e in m.events.iter().filter(|e| e.kind == EventKind::Spike) {
+            // One that isn't listed used nothing, which can't be a spike.
+            if let Some(total) = self.0.get_mut(&e.name) {
+                let time = Some(e.time_ms.unwrap_or(m.time_ms));
+                total.sum.last_spike_ms = total.sum.last_spike_ms.max(time);
+            }
+        }
+    }
+
+    fn total(&mut self, name: &str) -> &mut Total {
+        if !self.0.contains_key(name) {
+            self.0.insert(name.to_owned(), Total::default());
+        }
+        self.0.get_mut(name).expect("inserted above")
+    }
+
+    /// By name.
+    pub(super) fn finish(self) -> Vec<MinuteProcess> {
+        let mut rows: Vec<_> = self
+            .0
+            .into_iter()
+            .map(|(name, total)| MinuteProcess {
+                name,
+                cpu_seconds: round2(total.sum.cpu_seconds),
+                gpu_seconds: round2(total.sum.gpu_seconds),
+                memory_mib: total.memory.finish(),
+                ..total.sum
+            })
+            .collect();
+        rows.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        rows
+    }
+}
+
+impl From<MinuteProcess> for InsightRow {
+    fn from(p: MinuteProcess) -> Self {
+        Self {
+            name: p.name,
+            cpu_seconds: p.cpu_seconds,
+            peak_cpu_pct: p.peak_cpu_pct,
+            peak_time_ms: p.peak_time_ms,
+            spikes: p.spikes,
+            last_spike_ms: p.last_spike_ms,
+            starts: p.starts,
+            exits: p.exits,
+            gpu_seconds: p.gpu_seconds,
+            received_bytes: p.received_bytes,
+            sent_bytes: p.sent_bytes,
+            memory_bytes: p.memory_mib.map(|m| Mean {
+                avg: m.avg * MIB as f64,
+                max: m.max * MIB as f64,
+            }),
+            most_processes: p.most_processes,
         }
     }
 }

@@ -22,7 +22,12 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     };
     const HOUR: u64 = 3_600_000;
-    for (name, hours) in [("1 hour", 1), ("24 hours", 24), ("7 days", 168)] {
+    for (name, hours) in [
+        ("1 hour", 1),
+        ("24 hours", 24),
+        ("7 days", 168),
+        ("30 days", 720),
+    ] {
         let t = open();
         let from = end.saturating_sub(hours * HOUR);
         let view = time(&format!("{name}: first view"), || t.view(from, end, 600))?;
@@ -42,8 +47,10 @@ fn main() -> std::io::Result<()> {
         time(&format!("{name}: a moment"), || {
             t.moment(from + hours * HOUR / 2)
         })?;
+        let stretches = time(&format!("{name}: what happened"), || t.stretches(from, end))?;
         println!(
-            "    {} points, {} gaps, {} events, {} names",
+            "    {} stretches, {} points, {} gaps, {} events, {} names",
+            stretches.len(),
             view.points.len(),
             view.gaps.len(),
             view.events.len(),

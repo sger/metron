@@ -59,7 +59,8 @@ fn main() {
         "0.2.0",
         "Apple M5 Pro",
         vec!["Super".into(), "Performance".into()],
-    );
+    )
+    .with_cores(15);
     let mut writer = Writer::new(Path::new(dir), header, Limits::default());
     let mut recorder = Recorder::default();
     recorder.set_rules(vec![AlertRule {

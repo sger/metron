@@ -172,7 +172,7 @@ fn a_moment_is_the_nearest_record_but_never_across_a_gap() {
 fn without_samples_a_moment_is_its_minute() {
     let dir = Dir::new();
     fill(&dir, TEN, TEN + 2 * HOUR + 2, |_| 10.0);
-    fs::remove_file(dir.0.join("samples-2026-12-21T10.ndjson")).unwrap();
+    fs::remove_file(dir.0.join("samples-2026-12-21T10.ndjson.gz")).unwrap();
     let timeline = Timeline::open(&dir.0);
     let Some(Moment::Minute(m)) = timeline.moment(ms(TEN + 90)).unwrap() else {
         panic!("not a minute");
@@ -651,4 +651,54 @@ fn damaged_and_foreign_csv_files() {
         let error = Timeline::open_recording(&path).unwrap_err();
         assert_eq!(error.to_string(), "not a recording made by Metron");
     }
+}
+
+/// Beyond eight days everything comes from hours; they must tell the same as
+/// the minutes they were made of.
+#[test]
+fn a_month_by_the_hour_says_what_its_minutes_say() {
+    let dir = Dir::new();
+    let gap = TEN + 2 * HOUR + 10 * MIN;
+    fill(&dir, TEN + 2, gap + 2, |t| (t / 60 % 50) as f64 * 4.0);
+    fill(&dir, gap + 30 * MIN, TEN + 5 * HOUR, |t| {
+        if t == TEN + 4 * HOUR + 1000 {
+            900.0
+        } else {
+            50.0
+        }
+    });
+    let timeline = Timeline::open(&dir.0);
+    let (day, month) = (TEN - 10 * HOUR, TEN - 20 * DAY);
+    let end = day + DAY;
+
+    // To the minute, although neither end is a whole hour.
+    let (first, last) = (TEN + 61 * MIN, TEN + 4 * HOUR + 20 * MIN);
+    let short = timeline.totals(ms(first), ms(last)).unwrap();
+    let early = timeline.totals(ms(first - 9 * DAY), ms(first)).unwrap();
+    let long = timeline.totals(ms(first - 9 * DAY), ms(last)).unwrap();
+    assert_eq!(long.covered_ms - early.covered_ms, short.covered_ms);
+    let cpu = |t: &metron_model::history::Totals| t.rows[0].cpu_seconds;
+    assert!((cpu(&long) - cpu(&early) - cpu(&short)).abs() < 0.05);
+    let peak = timeline.totals(ms(month), ms(end)).unwrap().rows[0].clone();
+    assert_eq!(peak.peak_cpu_pct, 900.0);
+    let minute = TEN + 4 * HOUR + 960;
+    assert_eq!(peak.peak_time_ms, Some(ms(minute)));
+
+    let view = timeline.view(ms(month), ms(end), 600).unwrap();
+    assert_eq!(view.tiers, header().tiers);
+    let max = |points: &[ViewPoint]| points.iter().map(|p| p.cpu_pct.max).fold(0.0, f64::max);
+    assert_eq!(max(&view.points), 90.0);
+    // The gap in the middle of an hour is still one, to the minute.
+    let expected = [
+        (ms(month), ms(TEN)),
+        (ms(gap + MIN), ms(gap + 30 * MIN)),
+        (ms(TEN + 5 * HOUR), ms(end)),
+    ];
+    assert_eq!(view.gaps, expected);
+
+    let names = ["cargo".to_owned()];
+    let lines = timeline.process_lines(&names, Figure::Cpu, ms(month), ms(end), 600);
+    let line = &lines.unwrap()[0];
+    let highest = line.points.iter().map(|p| p.value.max).fold(0.0, f64::max);
+    assert_eq!(highest, 900.0);
 }

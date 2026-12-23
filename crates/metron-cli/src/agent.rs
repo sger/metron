@@ -126,7 +126,8 @@ fn record(paths: &Paths, args: &RunArgs) -> Result<()> {
     sampler.set_extras(Extras::every(EXTRAS_INTERVAL));
     let topology = sampler.topology();
     let tiers = topology.tiers.iter().map(|t| t.name.clone()).collect();
-    let header = Header::new(env!("CARGO_PKG_VERSION"), &topology.chip, tiers);
+    let cores = topology.cpus.len() as u32;
+    let header = Header::new(env!("CARGO_PKG_VERSION"), &topology.chip, tiers).with_cores(cores);
     let mut writer = Writer::new(dir, header, Limits::default());
     let mut recorder = Recorder::default();
     let mut rules = Rules::new(&paths.rules);

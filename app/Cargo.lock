@@ -4303,6 +4303,7 @@ name = "metron-model"
 version = "0.3.1"
 dependencies = [
  "metron-sampler",
+ "miniz_oxide 0.9.1",
  "serde",
  "serde_json",
 ]

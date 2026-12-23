@@ -146,17 +146,20 @@ An app with everything that runs for it, as macOS groups it: helpers, and what w
 | File | One line per | Kept |
 |---|---|---|
 | `samples-<date>T<hour>.ndjson` | 2 seconds | up to 7 days, deleted first when space runs out |
-| `minutes-<date>.ndjson` | minute | up to 7 days |
+| `minutes-<date>.ndjson` | minute | up to 30 days |
+| `hours-<date>.ndjson.gz` | hour of a finished day | up to 30 days |
 
-**The first line is a header:** `schema` (1), `metron` (the version), `chip`, and `tiers`, the tier names in the order used below. After a restart, another header can follow further down. A crash can leave one damaged line, so skip lines that don't parse. The recorder may be writing the last file while you read it.
+**Finished files are compressed** within minutes and then end in `.ndjson.gz`. They are ordinary gzip files. If the clock was set back, the same hour or day can have both kinds for a while. Files with other endings (`.gz.tmp`) are not finished yet.
+
+**The first line is a header:** `schema` (1), `metron` (the version), `chip`, `tiers`, the tier names in the order used below, and since 0.4.0 `cores`, the number of cores that the load is a share of. In files of hours, `rules` is the version of the rules that made them. After a restart, another header can follow further down. A crash can leave one damaged line, so skip lines that don't parse. The recorder may be writing the last file while you read it.
 
 Names are short because there are 43,200 samples a day. A value that wasn't available is left out.
 
 ```sh
 # Every CPU spike in the history
 cd ~/Library/Application\ Support/Metron/history
-jq -r '.t as $t | .events[]? | select(.kind == "spike")
-  | "\((.t // $t) / 1000 | todate)\t\(.name)\t\(.detail)"' minutes-*.ndjson
+gzcat -f minutes-* | jq -r '.t as $t | .events[]? | select(.kind == "spike")
+  | "\((.t // $t) / 1000 | todate)\t\(.name)\t\(.detail)"'
 ```
 
 ### A sample
@@ -181,17 +184,31 @@ jq -r '.t as $t | .events[]? | select(.kind == "spike")
 
 ### A minute
 
-`t` is the start of the minute, and `dt` how much of it was recorded. `cpu`, `cpu_w`, `chip_w`, `sys_w`, `gpu`, `cpu_c`, `mem`, `press`, `net_in`, `net_out`, `disk_r`, `disk_w` (bytes per second), `bat` (charge, %), and each tier's `load` and `cap` are averages with a peak: `{"avg": 13.8, "max": 16.9}`. `thermal` is the worst state seen.
+`t` is the start of the minute, and `dt` how much of it was recorded. `cpu`, `cpu_w`, `chip_w`, `sys_w`, `gpu`, `cpu_c`, `gpu_c`, `rpm` (one for each fan), `mem`, `swap`, `press`, `net_in`, `net_out`, `disk_r`, `disk_w` (bytes per second), `bat` (charge, %), and each tier's `load` and `cap` are averages with a peak: `{"avg": 13.8, "max": 16.9}`. `thermal` is the worst state seen.
 
-`procs` lists every process name Metron could read that did something: `s` is its CPU time in seconds, `peak` its highest CPU %, and `starts`, `exits` and `spikes` are counts, `gpu_s` is its GPU time in seconds, and `in` and `out` are the bytes it received and sent. All of these are left out when 0.
+`procs` lists every process name Metron could read that did something: `s` is its CPU time in seconds, `peak` its highest CPU %, and `starts`, `exits` and `spikes` are counts, `gpu_s` is its GPU time in seconds, and `in` and `out` are the bytes it received and sent. `mem` is the memory of all its processes together in MiB, as average and peak while any of them ran, and `n` is the most of them that ran at once, when that was more than one. All of these are left out when 0. A name that did nothing is still listed if it held at least 100 MiB.
 
 When the recorder stops in the middle of a minute, that minute's line is missing or covers only part of it. Metron's Timeline then works the minute out from its samples, whose `procs` only have the busiest processes.
+
+### An hour
+
+A graph of a month needs no minutes, so a finished day also gets its hours. They are made from the minutes, and can be deleted: the recorder makes them again.
+
+| Field | Meaning |
+|---|---|
+| `t` | Start of the hour. |
+| `rec` | When it was recorded, in minutes from the start of the hour: `[[0,12],[42,60]]`. |
+| `sum` | All of its minutes as if they were one, with the fields of a minute. In `procs`, `peak_t` is the minute of the peak and `spike_t` the last spike. Spikes are only counted, not listed. |
+| `rebuilt` | How many milliseconds of it come from minutes that were worked out from samples. |
+| `found` | Long stretches of high load that began in this hour, see below. |
+
+**A stretch** has a `kind`: `cpu`, `program` (one program kept a core busy), `gpu`, `heat` or `memory`. `from` and `to` are its ends and `dt` how long it was over the limit, without short pauses. `v` is the figure as average and peak, in % or °C, and `macos` is true when macOS itself reported the heat. `all` is how many seconds of CPU or GPU time everything together used, and `known` the part that macOS attributes to programs. `procs` are the five programs behind it: `v` is seconds of CPU or GPU time, for `memory` MiB, and `grew` how many MiB more it held at the end. One that touches midnight can be shorter than usual, because the other day has the rest.
 
 ### Events
 
 | Field | Meaning |
 |---|---|
 | `t` | Only there when it differs from the line's own `t`. |
-| `kind` | `started`, `exited`, `spike`, `alert` or `thermal`. Minutes only have the last three. |
+| `kind` | `started`, `exited`, `spike`, `alert` or `thermal`. Minutes only have the last three, hours the last two. |
 | `pid`, `name` | The process. A summary such as "34 processes exited" has no `pid`. |
 | `detail` | A sentence for people, which may change at any time. It can contain the owner's account name. |

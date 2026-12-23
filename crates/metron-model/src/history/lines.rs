@@ -8,10 +8,10 @@
 use std::collections::BTreeMap;
 
 use super::record::{
-    MIN_BYTES_PER_S, MIN_CPU_PCT, MIN_GPU_PCT, Mean, TOP_OTHERS, TOP_PROCESSES, round2,
+    MIN_BYTES_PER_S, MIN_CPU_PCT, MIN_GPU_PCT, Mean, Part, TOP_OTHERS, TOP_PROCESSES, round2,
 };
 use super::timeline::Buckets;
-use super::{GAP_MS, MINUTE_MS, Minute, Sample};
+use super::{GAP_MS, Minute, Sample};
 
 /// What a line shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -141,10 +141,25 @@ impl<'a> Lines<'a> {
         Known::AtMost(figures.get(count - 1).map_or(least, |v| v.max(least)))
     }
 
-    pub(super) fn add_minute(&mut self, m: &Minute) {
+    /// A minute, or part of an hour with the figures of all of it.
+    /// `m` is what `parts` belong to; its own processes aren't looked at.
+    pub(super) fn add_minutes<'p>(
+        &mut self,
+        m: &Minute,
+        parts: impl Iterator<Item = Part<'p>>,
+        span: (u64, u64),
+    ) {
         let ms = m.covered_ms.max(1) as f64;
-        for (name, line) in &mut self.lines {
-            let known = match m.processes.iter().find(|p| p.name == *name) {
+        let mut listed = vec![None; self.lines.len()];
+        for p in parts {
+            for ((name, _), listed) in self.lines.iter().zip(&mut listed) {
+                if *name == p.name {
+                    *listed = Some(p);
+                }
+            }
+        }
+        for ((_, line), listed) in self.lines.iter_mut().zip(listed) {
+            let known = match listed {
                 Some(p) => {
                     let (avg, max) = match self.figure {
                         Figure::Cpu => (p.cpu_seconds * 1e5 / ms, Some(p.peak_cpu_pct)),
@@ -165,7 +180,6 @@ impl<'a> Lines<'a> {
                     _ => Known::Nothing,
                 },
             };
-            let span = (m.time_ms, m.time_ms + MINUTE_MS);
             line.add(&self.buckets, self.figure, span, known);
         }
     }

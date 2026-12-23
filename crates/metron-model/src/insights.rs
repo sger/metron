@@ -7,6 +7,7 @@ use metron_sampler::{Snapshot, UsageReading};
 use serde::{Deserialize, Serialize};
 
 use crate::event::{Event, EventKind};
+use crate::history::Mean;
 use crate::{Key, key};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -26,11 +27,26 @@ pub struct InsightRow {
     pub gpu_seconds: f64,
     pub received_bytes: u64,
     pub sent_bytes: u64,
+    /// Of all processes with this name together, while any of them ran.
+    /// Restricted ones don't report it.
+    pub memory_bytes: Option<Mean>,
+    /// The most of them that ran at the same time.
+    pub most_processes: u32,
+}
+
+/// The processes of one name in one tick.
+#[derive(Default)]
+struct Together {
+    cpu_pct: f64,
+    memory_bytes: Option<u64>,
+    count: u32,
 }
 
 #[derive(Debug, Default)]
 pub struct Insights {
     rows: HashMap<String, InsightRow>,
+    /// For how many seconds each name's memory was counted.
+    memory_seconds: HashMap<String, f64>,
     since_ms: Option<u64>,
     /// The previous snapshot's processes, for starts and exits.
     previous: Option<HashMap<Key, String>>,
@@ -44,14 +60,24 @@ impl Insights {
         let time = s.taken_at_ms;
         self.since_ms.get_or_insert(time);
 
-        let mut tick_cpu: HashMap<&str, f64> = HashMap::new();
+        let mut names: HashMap<&str, Together> = HashMap::new();
         for row in &s.processes {
             if let Some(cpu) = row.cpu_pct {
-                *tick_cpu.entry(&row.name).or_default() += cpu;
+                let together = names.entry(&row.name).or_default();
+                together.cpu_pct += cpu;
+                together.count += 1;
+                if let Some(bytes) = row.footprint_bytes {
+                    *together.memory_bytes.get_or_insert(0) += bytes;
+                }
             }
         }
-        for (name, cpu) in tick_cpu {
+        for (name, together) in names {
+            if let Some(bytes) = together.memory_bytes {
+                self.remember(name, bytes as f64, s.interval_ms.max(1.0) / 1000.0);
+            }
             let r = self.row(name);
+            r.most_processes = r.most_processes.max(together.count);
+            let cpu = together.cpu_pct;
             r.cpu_seconds += cpu / 100.0 * (s.interval_ms / 1000.0);
             if cpu > r.peak_cpu_pct {
                 r.peak_cpu_pct = cpu;
@@ -133,9 +159,27 @@ impl Insights {
     /// running, so no start or exit goes uncounted.
     pub fn take(&mut self) -> Vec<InsightRow> {
         self.since_ms = None;
+        self.memory_seconds.clear();
         let mut rows: Vec<InsightRow> = std::mem::take(&mut self.rows).into_values().collect();
         rows.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         rows
+    }
+
+    /// Takes this tick into the name's average.
+    fn remember(&mut self, name: &str, bytes: f64, seconds: f64) {
+        let before = match self.memory_seconds.get_mut(name) {
+            Some(total) => {
+                *total += seconds;
+                *total - seconds
+            }
+            None => {
+                self.memory_seconds.insert(name.to_owned(), seconds);
+                0.0
+            }
+        };
+        let memory = self.row(name).memory_bytes.get_or_insert(Mean::of(bytes));
+        memory.avg += (bytes - memory.avg) * seconds / (before + seconds);
+        memory.max = memory.max.max(bytes);
     }
 
     fn row(&mut self, name: &str) -> &mut InsightRow {

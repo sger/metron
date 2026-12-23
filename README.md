@@ -147,11 +147,11 @@ metron agent status      # is it recording, and how much is there (--json for sc
 metron agent uninstall   # stop; add --delete-history to delete the history too
 ```
 
-- **What it records:** every 2 seconds, each tier's and cluster's load, power, temperatures, fans, memory, thermal state, network and disk traffic, battery and the 10 busiest processes, plus process starts, exits, CPU spikes and alerts. Every minute, a summary with the CPU time of each process name it can read. Every 10 seconds it also reads each process's GPU and network use.
+- **What it records:** every 2 seconds, each tier's and cluster's load, power, temperatures, fans, memory, thermal state, network and disk traffic, battery and the 10 busiest processes, plus process starts, exits, CPU spikes and alerts. Every minute, a summary with the CPU time and memory of each process name it can read. Every 10 seconds it also reads each process's GPU and network use.
 - **Where:** `~/Library/Application Support/Metron/history`, readable only by you. Nothing leaves your Mac, and it stores process names and the account they belong to, but no paths or arguments.
-- **How much:** the last 7 days, up to 500 MB. On a Mac mini M5 Pro it writes about 50 MB a day when lightly loaded and about 80 MB during builds. If the limit is reached early, the 2-second files go first and the minute summaries stay.
+- **How much:** the 2-second records of the last 7 days and a summary of every minute of the last 30, up to 500 MB. On a Mac mini M5 Pro a day takes 50 to 80 MB, and about a seventh of that once it is compressed. If the limit is reached early, the 2-second files go first and the minute summaries stay.
 - **What it costs:** about 1% of one Performance core, 2.4 mW and 18 MB of memory, measured on the same Mac. It runs at background priority, so it stays off the Super cores.
-- **Files:** `samples-<date>T<hour>.ndjson` and `minutes-<date>.ndjson`, in UTC, one JSON object per line. [docs/json.md](docs/json.md) describes them.
+- **Files:** `samples-<date>T<hour>.ndjson`, `minutes-<date>.ndjson` and `hours-<date>.ndjson`, in UTC, one JSON object per line. Finished ones are compressed (`.gz`). [docs/json.md](docs/json.md) describes them.
 - **After an update,** macOS may not let the new copy run until you approve the app. The recorder doesn't restart itself, so open Metron once and check Settings › Recording.
 
 Alerts you set up in the app are recorded too, but notifications need the app to be running: open, or in the menu bar.

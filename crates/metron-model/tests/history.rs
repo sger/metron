@@ -14,7 +14,10 @@ use metron_model::history::{
     lock,
 };
 use metron_model::{AlertRule, EventKind};
-use metron_sampler::{BatteryInfo, BatteryState, DiskInfo, NetworkInfo, Snapshot, ThermalState};
+use metron_sampler::{
+    BatteryInfo, BatteryState, DiskInfo, FanInfo, MemoryInfo, NetworkInfo, Snapshot, Temps,
+    ThermalState,
+};
 
 #[test]
 fn samples_come_back_as_written() {
@@ -56,9 +59,9 @@ fn files_change_every_hour_and_every_day() {
     assert_eq!(
         dir.names(),
         [
-            "minutes-2026-12-21.ndjson",
+            "minutes-2026-12-21.ndjson.gz",
             "minutes-2026-12-22.ndjson",
-            "samples-2026-12-21T23.ndjson",
+            "samples-2026-12-21T23.ndjson.gz",
             "samples-2026-12-22T00.ndjson",
         ]
     );
@@ -258,14 +261,20 @@ fn old_files_go_and_other_files_stay() {
             "minutes-2026-12-21.ndjson",
             "notes.txt",
             "samples-2020.ndjson",
-            "samples-2026-12-21T10.ndjson",
+            "samples-2026-12-21T10.ndjson.gz",
             "samples-2026-12-28T10.ndjson",
         ]
     );
-    // The 21st's minutes go once the whole day is more than a week old.
-    let later = TEN + 8 * DAY;
-    record(&mut recorder, &mut writer, later, later + 2);
-    assert!(!dir.names().contains(&"minutes-2026-12-21.ndjson".into()));
+    // The 21st's minutes and hours stay until the whole day is a month old.
+    let has = |name: &str| dir.names().iter().any(|n| n.starts_with(name));
+    for (days, stay) in [(30, true), (31, false)] {
+        let later = TEN + days * DAY;
+        record(&mut recorder, &mut writer, later, later + 182);
+        assert_eq!(has("minutes-2026-12-21"), stay, "after {days} days");
+        assert_eq!(has("hours-2026-12-21"), stay, "after {days} days");
+        assert!(!has("samples-2026-12-21"));
+    }
+    assert!(has("notes.txt") && has("samples-2020.ndjson"));
 }
 
 #[test]
@@ -278,26 +287,18 @@ fn over_the_size_limit_the_oldest_samples_go_first() {
     }
     let size = |name: &str| fs::metadata(dir.0.join(name)).unwrap().len();
     let newest = "samples-2026-12-21T13.ndjson";
+    let packed = |hour: u64| format!("samples-2026-12-21T{hour}.ndjson.gz");
     let limits = Limits {
-        // Room for the minutes, the newest samples and half an hour file.
-        max_bytes: size("minutes-2026-12-21.ndjson") + size(newest) * 5 / 2,
+        // Room for the minutes, the newest samples (which get a few more
+        // bytes below) and one compressed hour.
+        max_bytes: size("minutes-2026-12-21.ndjson") + size(newest) + size(&packed(12)) + 500,
         ..Limits::default()
     };
+    let last = TEN + 3 * HOUR + 64;
     let mut writer = Writer::new(&dir.0, header(), limits);
-    record(
-        &mut recorder,
-        &mut writer,
-        TEN + 3 * HOUR + 64,
-        TEN + 3 * HOUR + 66,
-    );
-    assert_eq!(
-        dir.names(),
-        [
-            "minutes-2026-12-21.ndjson",
-            "samples-2026-12-21T12.ndjson",
-            newest
-        ]
-    );
+    record(&mut recorder, &mut writer, last, last + 2);
+    let minutes = "minutes-2026-12-21.ndjson";
+    assert_eq!(dir.names(), [minutes, &packed(12), newest]);
 
     // Even with no room at all, the files being written stay.
     let limits = Limits {
@@ -305,13 +306,8 @@ fn over_the_size_limit_the_oldest_samples_go_first() {
         ..limits
     };
     let mut writer = Writer::new(&dir.0, header(), limits);
-    record(
-        &mut recorder,
-        &mut writer,
-        TEN + 3 * HOUR + 120,
-        TEN + 3 * HOUR + 182,
-    );
-    assert_eq!(dir.names(), ["minutes-2026-12-21.ndjson", newest]);
+    record(&mut recorder, &mut writer, last + 56, last + 118);
+    assert_eq!(dir.names(), [minutes, newest]);
 }
 
 #[test]
@@ -598,4 +594,56 @@ fn script_names_stay_out_of_the_files() {
         let text = fs::read_to_string(dir.0.join(name)).unwrap();
         assert!(text.contains("python3") && !text.contains("secret-project"));
     }
+}
+
+/// New in 0.4.0: memory and the number of processes per name, fans, the GPU's
+/// temperature and swap.
+#[test]
+fn the_format_of_memory_and_sensors() {
+    let mut recorder = Recorder::default();
+    for (i, mib) in [(0, 300), (1, 500)] {
+        let mut idle = started(8, "browser", 0.0, 6);
+        idle.footprint_bytes = Some(mib << 20);
+        let mut helper = started(9, "browser", 0.0, 7);
+        helper.footprint_bytes = Some(100 << 20);
+        let mut small = started(10, "small", 0.0, 8);
+        small.footprint_bytes = Some(99 << 20);
+        // The second one lives for one tick only.
+        let rows = if i == 0 {
+            vec![idle, helper, small]
+        } else {
+            vec![idle, small]
+        };
+        let mut s = tick(TEN + 2 * i, rows);
+        s.temps = Some(Temps {
+            cpu_c: None,
+            gpu_c: Some(41.04),
+        });
+        s.fans = vec![FanInfo {
+            name: "Fan".into(),
+            rpm: 1000 + 100 * i as u32,
+            max_rpm: None,
+        }];
+        s.memory = Some(MemoryInfo {
+            ram_total: 8 << 30,
+            ram_used: 4 << 30,
+            swap_total: 0,
+            swap_used: 7 << 20,
+            pressure_pct: None,
+        });
+        recorder.ingest(&s, None);
+    }
+    let minute = recorder.ingest(&tick(TEN + 60, vec![]), None).minute;
+    let minute = minute.unwrap();
+    let json = serde_json::to_string(&minute).unwrap();
+    assert_eq!(
+        json,
+        r#"{"t":1797847200000,"dt":4000,"cpu":{"avg":0.0,"max":0.0},"tiers":[],"gpu_c":{"avg":41.0,"max":41.0},"rpm":[{"avg":1050.0,"max":1100.0}],"mem":{"avg":4096.0,"max":4096.0},"swap":{"avg":7.0,"max":7.0},"procs":[{"name":"browser","s":0.0,"peak":0.0,"exits":1,"mem":{"avg":450.0,"max":500.0},"n":2}]}"#
+    );
+    assert_eq!(serde_json::from_str::<Minute>(&json).unwrap(), minute);
+    let header = header().with_cores(15);
+    assert_eq!(
+        serde_json::to_string(&header).unwrap(),
+        r#"{"schema":1,"metron":"0.2.0","chip":"Test","tiers":["Super","Performance"],"cores":15}"#
+    );
 }

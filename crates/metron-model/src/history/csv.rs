@@ -157,6 +157,8 @@ fn parse_system(text: &str) -> io::Result<Recording> {
             metron: String::new(),
             chip: String::new(),
             tiers: tiers.into_iter().map(tier_name).collect(),
+            cores: None,
+            rules: None,
         },
         samples,
     })

@@ -2,8 +2,17 @@
 
 ## 0.4.0 — unreleased
 
+### New
+
+- The recorder keeps 30 days of minute summaries (before: 7), in much less space: finished files are compressed to about a seventh. The 2-second records stay 7 days, and the limit is still 500 MB. An existing history is compressed bit by bit, one file a minute.
+- Every minute also records the memory and the number of processes of each program, fans, the GPU's temperature and swap.
+- Finished days get a summary by the hour ([docs/json.md](docs/json.md)).
+
+**Going back to 0.3.1:** it can't read compressed files. They stay on the disk and are there again with 0.4.0.
+
 ### Changed
 
+- The Timeline needs less memory for a week, although every minute holds more.
 - A sample needs less CPU and is taken faster. Temperatures and fans are read every 10 seconds and repeated in between, because each of the many sensors has to be waited for. Everything else is as fresh as before.
 - Metron starts a little faster (about 0.3 seconds).
 - Memory is read without IOReport. It stays when power figures are missing, with `--no-power`, and when Metron is only in the menu bar.

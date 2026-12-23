@@ -1,21 +1,26 @@
 //! What the Timeline window asks: a graph of some hours or days, one moment
 //! of it, and the totals of a stretch.
 
-use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use super::compact::{Kept, Minutes};
+use super::hours::is_partial;
 use super::lines::{Figure, Lines, ProcessLine};
 use super::names::Kind;
 use super::read::{Shared, still_there};
-use super::record::{MeanBuilder, minute_of, rebuild};
-use super::{GAP_MS, HOUR_MS, Header, MINUTE_MS, Mean, Minute, Reader, Sample, csv};
+use super::record::{MeanBuilder, MinuteProcess, Names, Part, minute_of, rebuild};
+use super::stretches::{Finder, Stretch, join, reaches_back, reaches_on};
+use super::{DAY_MS, GAP_MS, HOUR_MS, Header, MINUTE_MS, Mean, Minute, Reader, Sample, csv};
 use crate::alert::name_matches;
 use crate::{Event, EventKind, InsightRow};
 
 /// Up to this length a view is drawn from samples, beyond it from minutes.
 const SAMPLES_UP_TO_MS: u64 = 3 * HOUR_MS;
+/// And up to this from minutes, beyond it from hours: a month of minutes
+/// would take half a gigabyte.
+const MINUTES_UP_TO_MS: u64 = 8 * DAY_MS;
 
 /// A point of the graph: the records of a short stretch together.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,17 +79,17 @@ pub struct Totals {
 
 #[derive(Debug)]
 enum Source {
-    Folder(Reader),
+    Folder(Box<Reader>),
     /// A CSV file, all of it in memory.
     Recording {
         header: Header,
         samples: Arc<Vec<Sample>>,
-        minutes: Arc<Vec<Minute>>,
+        minutes: Arc<Minutes>,
     },
 }
 
-/// A sample or a minute, as the graph sees it.
-struct Stretch<'a> {
+/// A sample, a minute or part of an hour, as the graph sees it.
+struct Piece<'a> {
     start_ms: u64,
     end_ms: u64,
     weight: f64,
@@ -106,7 +111,7 @@ impl Timeline {
     /// The background recorder's folder. It may be empty or missing.
     pub fn open(dir: &Path) -> Self {
         Self {
-            source: Source::Folder(Reader::new(dir)),
+            source: Source::Folder(Box::new(Reader::new(dir))),
         }
     }
 
@@ -119,7 +124,7 @@ impl Timeline {
         Ok(Self {
             source: Source::Recording {
                 header: recording.header,
-                minutes: Arc::new(by_minute.filter_map(rebuild).collect()),
+                minutes: Arc::new(by_minute.filter_map(rebuild).collect::<Vec<_>>().into()),
                 samples: Arc::new(recording.samples),
             },
         })
@@ -147,7 +152,7 @@ impl Timeline {
             // A sample covers the time before it.
             let (header, samples) = self.samples(from_ms + 1, to_ms + 1)?;
             for s in &samples {
-                view.add(Stretch {
+                view.add(Piece {
                     start_ms: s.time_ms.saturating_sub(s.interval_ms),
                     end_ms: s.time_ms,
                     weight: s.interval_ms.max(1) as f64,
@@ -165,25 +170,24 @@ impl Timeline {
                 view.events.extend(marks.map(|e| e.event(s.time_ms)));
             }
             header
+        } else if let Some(reader) = self.by_the_hour(from_ms, to_ms) {
+            let hours = reader.shared_hours(from_ms, to_ms)?;
+            for h in &hours.records {
+                for (start, end) in h.recorded_ms() {
+                    if end > from_ms && start < to_ms {
+                        view.add_minutes(&h.sum, start, end);
+                    }
+                }
+                let events = h.sum.events.iter().map(|e| e.event(h.time_ms));
+                view.events
+                    .extend(events.filter(|e| (from_ms..to_ms).contains(&e.time_ms)));
+            }
+            hours.header
         } else {
             let (header, minutes) = self.minutes(from_ms, to_ms)?;
             for m in &minutes {
-                view.add(Stretch {
-                    start_ms: m.time_ms,
-                    end_ms: m.time_ms + MINUTE_MS,
-                    weight: m.covered_ms.max(1) as f64,
-                    cpu: m.cpu_pct,
-                    tiers: &mut m.tiers.iter().map(|t| t.load_pct),
-                    pressure: m.pressure_pct,
-                    chip_w: m.chip_w,
-                    gpu: m.gpu_pct,
-                    // The two may peak at different times; there is no closer
-                    // figure for both together.
-                    traffic: m.net_in.zip(m.net_out).map(|(received, sent)| Mean {
-                        avg: received.avg + sent.avg,
-                        max: received.max.max(sent.max).max(received.avg + sent.avg),
-                    }),
-                });
+                let m = m.figures();
+                view.add_minutes(m, m.time_ms, m.time_ms + MINUTE_MS);
                 view.events
                     .extend(m.events.iter().map(|e| e.event(m.time_ms)));
             }
@@ -200,7 +204,8 @@ impl Timeline {
 
     /// A line for each of `names` from `from_ms` to `to_ms`, in the same
     /// buckets as [`Timeline::view`]. Up to three hours it comes from samples,
-    /// which list the ten busiest processes, beyond that from minutes.
+    /// which list the ten busiest processes, beyond that from minutes or
+    /// hours.
     pub fn process_lines(
         &self,
         names: &[String],
@@ -215,9 +220,22 @@ impl Timeline {
             for s in &self.samples(from_ms + 1, to_ms + 1)?.1 {
                 lines.add_sample(s);
             }
+        } else if let Some(reader) = self.by_the_hour(from_ms, to_ms) {
+            for h in &reader.shared_hours(from_ms, to_ms)?.records {
+                for part in h.recorded_ms() {
+                    if part.1 > from_ms && part.0 < to_ms {
+                        lines.add_minutes(
+                            &h.sum,
+                            h.sum.processes.iter().map(MinuteProcess::part),
+                            part,
+                        );
+                    }
+                }
+            }
         } else {
             for m in &self.minutes(from_ms, to_ms)?.1 {
-                lines.add_minute(m);
+                let start = m.figures().time_ms;
+                lines.add_minutes(m.figures(), m.parts(), (start, start + MINUTE_MS));
             }
         }
         Ok(lines.finish())
@@ -279,7 +297,7 @@ impl Timeline {
         }
         let (_, minutes) = self.minutes(time_ms, time_ms + 1)?;
         let minute = minutes.first();
-        Ok(minute.map(|m| Moment::Minute(Minute::clone(m))))
+        Ok(minute.map(|m| Moment::Minute(m.minute())))
     }
 
     /// The time of the next or previous record, across gaps and files.
@@ -300,16 +318,28 @@ impl Timeline {
             } else {
                 (first, time.min(samples_from))
             };
-            if from >= to {
-                return Ok(None);
+            // A day at a time, as there can be a month of them.
+            let mut days: Vec<_> = of(Kind::Minutes)
+                .map(|f| (f.start_ms.max(from), f.end_ms().min(to)))
+                .filter(|(from, to)| from < to)
+                .collect();
+            days.dedup();
+            if !forward {
+                days.reverse();
             }
-            let (_, minutes) = self.minutes(from, to)?;
-            let mut times = minutes.iter().map(|m| m.time_ms);
-            Ok(if forward {
-                times.find(|&t| t > time)
-            } else {
-                times.rfind(|&t| t < time)
-            })
+            for (from, to) in days {
+                let (_, minutes) = self.minutes(from, to)?;
+                let mut times = minutes.iter().map(|m| m.figures().time_ms);
+                let found = if forward {
+                    times.find(|&t| t > time)
+                } else {
+                    times.rfind(|&t| t < time)
+                };
+                if found.is_some() {
+                    return Ok(found);
+                }
+            }
+            Ok(None)
         };
         let next_sample = || -> io::Result<Option<u64>> {
             let mut candidates: Vec<_> = of(Kind::Samples)
@@ -350,45 +380,90 @@ impl Timeline {
     /// `to_ms`. Minutes count whole, so pass whole minutes for an exact
     /// answer.
     pub fn totals(&self, from_ms: u64, to_ms: u64) -> io::Result<Totals> {
-        let (_, minutes) = self.minutes(from_ms, to_ms)?;
-        let mut names: BTreeMap<&str, InsightRow> = BTreeMap::new();
-        let mut last_spike: HashMap<&str, u64> = HashMap::new();
-        let mut totals = Totals::default();
-        let mut rebuilt_ms = 0;
-        for m in &minutes {
-            totals.covered_ms += m.covered_ms;
-            if m.rebuilt {
-                rebuilt_ms += m.covered_ms;
+        let mut sum = Summing::default();
+        if let Some(reader) = self.by_the_hour(from_ms, to_ms) {
+            // Whole hours from their summaries, what is beside them exactly.
+            let first = from_ms.next_multiple_of(HOUR_MS);
+            let last = to_ms - to_ms % HOUR_MS;
+            for m in &self.minutes(from_ms, first)?.1 {
+                sum.add_minute(m);
             }
-            for p in &m.processes {
-                let row = names.entry(&p.name).or_default();
-                row.cpu_seconds += p.cpu_seconds;
-                if p.peak_cpu_pct > row.peak_cpu_pct {
-                    row.peak_cpu_pct = p.peak_cpu_pct;
-                    row.peak_time_ms = Some(m.time_ms);
+            for h in &reader.shared_hours(first, last)?.records {
+                if (first..last).contains(&h.time_ms) {
+                    let parts = h.sum.processes.iter().map(MinuteProcess::part);
+                    sum.add(&h.sum, parts, h.rebuilt_ms);
                 }
-                row.starts += p.starts;
-                row.exits += p.exits;
-                row.spikes += p.spikes;
-                row.gpu_seconds += p.gpu_seconds;
-                row.received_bytes += p.received_bytes;
-                row.sent_bytes += p.sent_bytes;
             }
-            for e in m.events.iter().filter(|e| e.kind == EventKind::Spike) {
-                last_spike.insert(&e.name, e.time_ms.unwrap_or(m.time_ms));
+            for m in &self.minutes(last, to_ms)?.1 {
+                sum.add_minute(m);
+            }
+        } else {
+            for m in &self.minutes(from_ms, to_ms)?.1 {
+                sum.add_minute(m);
             }
         }
-        totals.partial =
-            matches!(self.source, Source::Recording { .. }) || rebuilt_ms * 20 > totals.covered_ms;
-        totals.rows = names
-            .into_iter()
-            .map(|(name, row)| InsightRow {
-                name: name.to_owned(),
-                last_spike_ms: last_spike.get(name).copied(),
-                ..row
-            })
-            .collect();
-        Ok(totals)
+        let is_recording = matches!(self.source, Source::Recording { .. });
+        Ok(Totals {
+            partial: is_recording || is_partial(sum.rebuilt_ms, sum.covered_ms),
+            covered_ms: sum.covered_ms,
+            rows: sum.names.finish().into_iter().map(Into::into).collect(),
+        })
+    }
+
+    /// Long stretches of high CPU, GPU, heat or memory that overlap the time
+    /// from `from_ms` to `to_ms`, by time. Each has its true start and end,
+    /// also beyond that time.
+    pub fn stretches(&self, from_ms: u64, to_ms: u64) -> io::Result<Vec<Stretch>> {
+        let mut found = Vec::new();
+        match &self.source {
+            Source::Recording { minutes, .. } => {
+                let mut finder = Finder::new(None);
+                for m in Kept::each(minutes) {
+                    finder.add(&m.minute());
+                }
+                found = finder.finish();
+            }
+            Source::Folder(reader) => {
+                let day_of = |time: u64| time - time % DAY_MS;
+                let on = |from, to| -> io::Result<Vec<Stretch>> {
+                    let hours = reader.shared_hours(from, to)?.records;
+                    let all = hours.iter().flat_map(|h| h.stretches.iter().cloned());
+                    Ok(all.collect())
+                };
+                let (mut start, mut end) = (day_of(from_ms), to_ms.next_multiple_of(DAY_MS));
+                found.extend(on(start, end)?);
+                // Midnight may have cut one in two, even several times.
+                while start > 0 && reaches_back(&found, start) {
+                    let before = on(start - DAY_MS, start)?;
+                    start -= DAY_MS;
+                    if before.is_empty() {
+                        break;
+                    }
+                    found.extend(before);
+                }
+                while reaches_on(&found, end) {
+                    let after = on(end, end + DAY_MS)?;
+                    end += DAY_MS;
+                    if after.is_empty() {
+                        break;
+                    }
+                    found.extend(after);
+                }
+            }
+        }
+        let mut found = join(found);
+        found.retain(|s| s.from_ms < to_ms && s.to_ms > from_ms);
+        Ok(found)
+    }
+
+    /// Where to read so much time by the hour; `None` when minutes do.
+    fn by_the_hour(&self, from_ms: u64, to_ms: u64) -> Option<&Reader> {
+        match &self.source {
+            Source::Folder(reader) if to_ms.saturating_sub(from_ms) > MINUTES_UP_TO_MS => {
+                Some(reader)
+            }
+            _ => None,
+        }
     }
 
     fn samples(&self, from: u64, to: u64) -> io::Result<(Option<Header>, Vec<Shared<Sample>>)> {
@@ -406,7 +481,7 @@ impl Timeline {
         }
     }
 
-    fn minutes(&self, from: u64, to: u64) -> io::Result<(Option<Header>, Vec<Shared<Minute>>)> {
+    fn minutes(&self, from: u64, to: u64) -> io::Result<(Option<Header>, Vec<Kept>)> {
         match &self.source {
             Source::Folder(reader) => {
                 let found = reader.shared_minutes(from, to)?;
@@ -416,10 +491,36 @@ impl Timeline {
                 header, minutes, ..
             } => {
                 let range = minute_of(from)..to;
-                let inside = Shared::all(minutes).filter(|m| range.contains(&m.time_ms));
+                let inside = Kept::each(minutes).filter(|m| range.contains(&m.figures().time_ms));
                 Ok((Some(header.clone()), inside.collect()))
             }
         }
+    }
+}
+
+/// Totals of minutes and hours.
+#[derive(Default)]
+struct Summing {
+    names: Names,
+    covered_ms: u64,
+    rebuilt_ms: u64,
+}
+
+impl Summing {
+    fn add_minute(&mut self, m: &Kept) {
+        let figures = m.figures();
+        let rebuilt_ms = if figures.rebuilt {
+            figures.covered_ms
+        } else {
+            0
+        };
+        self.add(figures, m.parts(), rebuilt_ms);
+    }
+
+    fn add<'a>(&mut self, m: &Minute, parts: impl Iterator<Item = Part<'a>>, rebuilt_ms: u64) {
+        self.names.add(m, parts);
+        self.covered_ms += m.covered_ms;
+        self.rebuilt_ms += rebuilt_ms;
     }
 }
 
@@ -505,7 +606,7 @@ impl ViewBuilder {
         }
     }
 
-    fn add(&mut self, s: Stretch<'_>) {
+    fn add(&mut self, s: Piece<'_>) {
         if s.start_ms > self.end_ms + GAP_MS {
             self.gaps.push((self.end_ms, s.start_ms));
             self.segment += 1;
@@ -536,6 +637,31 @@ impl ViewBuilder {
         b.chip_w.add_mean(s.chip_w, s.weight);
         b.gpu.add_mean(s.gpu, s.weight);
         b.traffic.add_mean(s.traffic, s.weight);
+    }
+
+    /// A minute, or part of an hour with the figures of all of it.
+    fn add_minutes(&mut self, m: &Minute, start_ms: u64, end_ms: u64) {
+        let is_minute = end_ms - start_ms == MINUTE_MS;
+        self.add(Piece {
+            start_ms,
+            end_ms,
+            weight: if is_minute {
+                m.covered_ms.max(1) as f64
+            } else {
+                (end_ms - start_ms) as f64
+            },
+            cpu: m.cpu_pct,
+            tiers: &mut m.tiers.iter().map(|t| t.load_pct),
+            pressure: m.pressure_pct,
+            chip_w: m.chip_w,
+            gpu: m.gpu_pct,
+            // The two may peak at different times; there is no closer figure
+            // for both together.
+            traffic: m.net_in.zip(m.net_out).map(|(received, sent)| Mean {
+                avg: received.avg + sent.avg,
+                max: received.max.max(sent.max).max(received.avg + sent.avg),
+            }),
+        });
     }
 
     /// Something after the range covers it from `start_ms` on.

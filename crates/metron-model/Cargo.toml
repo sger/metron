@@ -17,6 +17,7 @@ targets = ["aarch64-apple-darwin"]
 
 [dependencies]
 metron-sampler.workspace = true
+miniz_oxide.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
