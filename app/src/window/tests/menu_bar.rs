@@ -206,7 +206,7 @@ fn a_spike_colours_the_icon_until_somebody_looks(cx: &mut TestAppContext) {
     assert_eq!(
         count(cx),
         1,
-        "the main window, until the Timeline shows a moment"
+        "the Timeline with a recorder, else the main window"
     );
 }
 

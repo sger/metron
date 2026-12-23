@@ -209,10 +209,10 @@ fn a_dragged_edge_stays_where_it_was_put(cx: &mut TestAppContext) {
     cx.simulate_resize(Insights::SIZE);
     cx.run_until_parked();
     let first = left("total CPU time", cx);
-    // The names get what a wider window has to give.
+    // What a wider window has to give goes to all seven alike.
     cx.simulate_resize(size(px(900.), px(512.)));
     cx.run_until_parked();
-    assert_eq!(left("total CPU time", cx), first + 140.);
+    assert_eq!(left("total CPU time", cx), first + 20.);
 
     let edge = cx.debug_bounds("total CPU time").expect("the title");
     let from = point(edge.left(), edge.top() + px(12.));
@@ -220,11 +220,11 @@ fn a_dragged_edge_stays_where_it_was_put(cx: &mut TestAppContext) {
         cx.executor().advance_clock(Duration::from_secs(2));
         cx.run_until_parked();
     });
-    assert_eq!(left("total CPU time", cx), first + 80.);
+    assert_eq!(left("total CPU time", cx), first - 40.);
     cx.executor().advance_clock(Duration::from_secs(2));
     cx.run_until_parked();
     cx.simulate_resize(size(px(1000.), px(512.)));
     cx.run_until_parked();
-    assert_eq!(left("total CPU time", cx), first + 80., "the user's choice");
+    assert_eq!(left("total CPU time", cx), first - 40., "the user's choice");
     assert_eq!(names(cx).0[0], "compiler", "that was no click on a title");
 }

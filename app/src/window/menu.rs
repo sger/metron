@@ -5,7 +5,9 @@ use gpui_kit::{Action, NoAction, Pixels, Point};
 use metron_view::{Column, Preset};
 
 use crate::actions::{Background, OWN_BACKGROUND_HELP, State};
+use crate::history::Subject;
 use crate::model::Model;
+use crate::windows::ShowInTimeline;
 
 /// Shows exactly these columns.
 #[derive(Clone, PartialEq, Action)]
@@ -76,6 +78,11 @@ fn item(title: impl Into<String>, action: Option<impl Action>) -> Entry {
     Entry::Item(title.into(), action.map(|a| Box::new(a) as Box<dyn Action>))
 }
 
+/// Opens the Timeline at something that is listed elsewhere.
+pub fn in_timeline(subject: Subject) -> Entry {
+    item("Show in Timeline", Some(ShowInTimeline(subject)))
+}
+
 pub fn native(entries: Vec<Entry>) -> NativeMenu {
     let menu = NativeMenu::new();
     entries.into_iter().fold(menu, |menu, entry| match entry {
@@ -103,9 +110,12 @@ pub fn row(model: &Model, pid: i32) -> Option<Vec<Entry>> {
         texts.push(item("PID", copy(pid.to_string())));
     }
     texts.push(item("Path", path.clone().map(CopyText)));
+    let names = model.arrangement.history_names(pid);
+    let names = names.into_iter().map(str::to_owned).collect();
     let mut entries = vec![
         item(format!("{verb} “{name}”"), Some(TogglePin(name.clone()))),
         item("Show in Inspector", Some(Inspect(pid))),
+        in_timeline(Subject::Processes(names)),
         Entry::Rule,
         item("Reveal in Finder", path.clone().map(Reveal)),
         Entry::Below("Copy", texts),
@@ -201,6 +211,7 @@ mod tests {
             [
                 "Pin “Orbit”",
                 "Show in Inspector",
+                "Show in Timeline",
                 "Reveal in Finder",
                 "Copy: Name, PID, Path",
                 "Pause",
@@ -212,7 +223,7 @@ mod tests {
         assert_eq!(of(&model, 2140)[0], "Unpin “Orbit Helper (Renderer)”");
         model.change(|s| s.layout = Layout::Apps);
         let app = model.lines.iter().find(|l| l.pid < 0).unwrap().pid;
-        assert_eq!(of(&model, app)[3], "Copy: Name, Path");
+        assert_eq!(of(&model, app)[4], "Copy: Name, Path");
         assert!(row(&model, 99_999).is_none());
     }
 

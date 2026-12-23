@@ -3,6 +3,7 @@
 //! draws a list with rounded stripes.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::table::{
@@ -12,11 +13,15 @@ use gpui_kit::component::{ActiveTheme, FocusableExt, SelectionKey, Sizable, Size
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use metron_model::InsightRow;
+use metron_model::history::Figure;
+use metron_view::drawn::DrawnNames;
 use metron_view::{Clock, TotalsColumn, TotalsOrder, totals};
 
+use super::menu;
 use super::spoken::Press;
 use super::tip::Tip;
 use crate::draw::{self, even_digits};
+use crate::history::Subject;
 use crate::icons::icon;
 use crate::{look, menus};
 
@@ -33,10 +38,12 @@ const LEAST_NAME: f32 = 140.;
 /// The table keeps this much of a title for an arrow of its own.
 const KEPT: f32 = 8.;
 
-/// Before the user changes it. The names get what is left.
-fn usual_width(column: TotalsColumn) -> f32 {
+/// Before the user changes it, in a small window. What is left in a wider one
+/// goes to all of them alike.
+fn usual_width(column: TotalsColumn, shows_day: bool) -> f32 {
     match column {
         TotalsColumn::Name => 192.,
+        TotalsColumn::LastSpike if shows_day => 135.,
         TotalsColumn::CpuTime | TotalsColumn::PeakCpu | TotalsColumn::LastSpike => 105.,
         TotalsColumn::GpuTime | TotalsColumn::Network => 95.,
         TotalsColumn::Spikes | TotalsColumn::Starts => 75.,
@@ -64,7 +71,56 @@ struct List {
     search: String,
     order: TotalsOrder,
     clock: Clock,
+    /// Over more than a day: each time says its day.
+    shows_day: bool,
     selected: HashSet<SharedString>,
+    /// The names can be drawn, instead of the rows selected.
+    drawing: Option<Drawing>,
+}
+
+/// What a click on this name does.
+type Toggle = Rc<dyn Fn(&str, &mut App)>;
+
+/// Which names the graphs above draw, and what a click on one does.
+#[derive(Clone)]
+pub struct Drawing {
+    pub drawn: DrawnNames,
+    pub toggle: Toggle,
+}
+
+impl Drawing {
+    /// A name with a circle in its line's colour, or an empty one.
+    pub fn name(&self, name: &str, cx: &App) -> Stateful<Div> {
+        let slot = self.drawn.slot(name);
+        let circle = div().flex_none().size(px(8.)).rounded_full();
+        let circle = match slot {
+            Some(slot) => circle.bg(draw::line_ink(slot, cx)),
+            None => {
+                let grey = cx.theme().muted_foreground.opacity(0.5);
+                circle.border_1().border_color(grey)
+            }
+        };
+        let (toggle, of) = (Rc::clone(&self.toggle), name.to_owned());
+        let help = match slot {
+            None => format!("Draw “{name}” in the graph"),
+            Some(_) => format!("Take “{name}” out of the graph"),
+        };
+        let selector = of.clone();
+        div()
+            .id("draw")
+            .debug_selector(move || format!("draw {selector}"))
+            .size_full()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(circle)
+            .child(div().min_w_0().truncate().child(of.clone()))
+            .role(Role::Button)
+            .aria_label(name.to_owned())
+            .aria_toggled(slot.is_some().into())
+            .on_press(move |_, _, cx| toggle(&of, cx))
+            .tip(move |_| Some(help.clone()))
+    }
 }
 
 impl List {
@@ -90,9 +146,23 @@ impl List {
         if self.is_chosen {
             return false;
         }
-        let others: f32 = self.widths[1..].iter().sum();
-        let name = (room - TRAILING - others).max(LEAST_NAME);
-        std::mem::replace(&mut self.widths[0], name) != name
+        let usual = self.columns.iter();
+        let usual: Vec<f32> = usual.map(|c| usual_width(*c, self.shows_day)).collect();
+        let left = room - TRAILING - usual.iter().sum::<f32>();
+        let share = left.max(0.) / usual.len() as f32;
+        let mut widths: Vec<f32> = usual.iter().map(|w| w + share).collect();
+        widths[0] = (widths[0] + left.min(0.)).max(LEAST_NAME);
+        std::mem::replace(&mut self.widths, widths) != self.widths
+    }
+
+    /// Those a menu on this row is about: all that are selected if it is one
+    /// of them.
+    fn meant(&self, ix: usize) -> Vec<String> {
+        let is_one = self.is_selected(ix);
+        let all = self.shown.iter().enumerate();
+        all.filter(|(i, _)| *i == ix || is_one && self.is_selected(*i))
+            .map(|(_, (_, name))| name.to_string())
+            .collect()
     }
 }
 
@@ -126,7 +196,7 @@ impl TableDelegate for List {
         // The title and its arrow.
         let title = wide(column.title(), 11., FontWeight::SEMIBOLD) + 11. + 22.;
         let cells = self.shown.iter().map(|(row, _)| {
-            let text = column.cell(&self.rows[*row], &self.clock);
+            let text = column.cell(&self.rows[*row], &self.clock, self.shows_day);
             wide(&text, 13., FontWeight::NORMAL) + 18.
         });
         Some(px(cells.fold(title, f32::max)).ceil())
@@ -204,11 +274,23 @@ impl TableDelegate for List {
             .debug_selector(|| format!("total row {ix}"))
             .relative()
             .border_b_0()
-            .rounded(px(6.))
-            .on_a11y_action(AccessibleAction::Click, {
-                let table = cx.entity();
-                move |_, _, cx| table.update(cx, |table, cx| table.set_selected_rows([ix], cx))
-            });
+            .rounded(px(6.));
+        let row = row.when(self.drawing.is_none(), |d| {
+            let table = cx.entity();
+            d.on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
+                table.update(cx, |table, cx| table.set_selected_rows([ix], cx));
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |table, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    table.set_right_clicked_row(Some(ix), cx);
+                    let names = table.delegate().meant(ix);
+                    let entries = vec![menu::in_timeline(Subject::Processes(names))];
+                    menu::native(entries).show(event.position, window, cx);
+                }),
+            )
+        });
         // Not the row's own colour: the table replaces that under the
         // pointer.
         let is_striped = ix % 2 == 1 && !self.is_selected(ix);
@@ -220,7 +302,7 @@ impl TableDelegate for List {
         row_ix: usize,
         ix: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let column = self.columns[ix];
         let cell = div()
@@ -238,8 +320,11 @@ impl TableDelegate for List {
         let Some(row) = self.row(row_ix) else {
             return cell.into_any_element();
         };
-        let text = column.cell(row, &self.clock);
-        let has_tip = column.tooltip(row, &self.clock).is_some();
+        if let (TotalsColumn::Name, Some(drawing)) = (column, &self.drawing) {
+            return cell.child(drawing.name(&row.name, cx)).into_any_element();
+        }
+        let text = column.cell(row, &self.clock, self.shows_day);
+        let has_tip = column.tooltip(row, &self.clock, self.shows_day).is_some();
         let cell = cell
             .font_features(even_digits())
             .when(column.is_numeric(), |d| d.justify_end())
@@ -248,9 +333,9 @@ impl TableDelegate for List {
         if !has_tip {
             return cell.into_any_element();
         }
-        let (row, clock) = (row.clone(), self.clock.clone());
+        let (row, clock, shows_day) = (row.clone(), self.clock.clone(), self.shows_day);
         cell.id("tip")
-            .tip(move |_| column.tooltip(&row, &clock))
+            .tip(move |_| column.tooltip(&row, &clock, shows_day))
             .into_any_element()
     }
 
@@ -272,7 +357,7 @@ impl TableDelegate for List {
 
     fn cell_label(&self, row_ix: usize, ix: usize, _: &App) -> Option<SharedString> {
         let column = self.columns[ix];
-        let text = column.cell(self.row(row_ix)?, &self.clock);
+        let text = column.cell(self.row(row_ix)?, &self.clock, self.shows_day);
         if column == TotalsColumn::Name {
             return Some(text.into());
         }
@@ -297,12 +382,14 @@ impl Totals {
     /// `width` is how wide it will be; see [`Self::fit`].
     pub fn new(
         columns: Vec<TotalsColumn>,
+        drawing: Option<Drawing>,
         width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let is_selectable = drawing.is_none();
         let mut list = List {
-            widths: columns.iter().map(|c| usual_width(*c)).collect(),
+            widths: columns.iter().map(|c| usual_width(*c, false)).collect(),
             columns,
             is_chosen: false,
             rows: Arc::new([]),
@@ -310,12 +397,15 @@ impl Totals {
             search: String::new(),
             order: TotalsOrder::default(),
             clock: Clock::default(),
+            shows_day: false,
             selected: HashSet::new(),
+            drawing,
         };
         list.fit(width - 2. * BESIDE);
         let table = cx.new(|cx| {
             TableState::new(list, window, cx)
                 .multiple(true)
+                .row_selectable(is_selectable)
                 .col_movable(false)
                 .col_selectable(false)
                 .sortable(false)
@@ -348,6 +438,33 @@ impl Totals {
     /// Shows these rows; selection, order and search stay.
     pub fn show(&mut self, rows: Arc<[InsightRow]>, clock: Clock, cx: &mut Context<Self>) {
         self.change(cx, |list| (list.rows, list.clock) = (rows, clock));
+    }
+
+    /// Whether the rows are of more than a day.
+    pub fn show_day(&mut self, shows_day: bool, width: f32, cx: &mut Context<Self>) {
+        if self.table.read(cx).delegate().shows_day != shows_day {
+            self.change(cx, |list| {
+                list.shows_day = shows_day;
+                list.fit(width - 2. * BESIDE);
+            });
+        }
+    }
+
+    /// Whose lines are drawn now.
+    pub fn draw(&mut self, drawn: DrawnNames, cx: &mut Context<Self>) {
+        self.table.update(cx, |t, cx| {
+            if let Some(drawing) = &mut t.delegate_mut().drawing
+                && drawing.drawn != drawn
+            {
+                drawing.drawn = drawn;
+                cx.notify();
+            }
+        });
+    }
+
+    /// Who used most of this first.
+    pub fn order_by(&mut self, figure: Figure, cx: &mut Context<Self>) {
+        self.change(cx, |list| list.order = TotalsOrder::by(figure));
     }
 
     /// Only the names with this in them.

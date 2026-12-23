@@ -24,6 +24,8 @@ const DAY: i64 = 86_400;
 const SPIKE: i64 = NOW - 31 * 60 - 30;
 const ALERT: i64 = NOW - 22 * 60;
 
+const RECORDING: &str = "metron-2026-01-15-093000";
+
 /// The end of the history, Unix ms.
 fn now() -> u64 {
     NOW_MS as u64
@@ -34,7 +36,13 @@ pub fn source() -> Source {
     Source {
         folder: folder().to_owned(),
         now: Rc::new(now),
+        choose: |chosen| chosen(recording()),
     }
+}
+
+/// A CSV recording of the build, from 9:30 to 9:40.
+pub fn recording() -> PathBuf {
+    folder().join(format!("{RECORDING}.csv"))
 }
 
 /// Where it is. Written the first time that somebody asks.
@@ -80,7 +88,33 @@ fn files() -> BTreeMap<String, String> {
     for t in (NOW - 3600 + 2..NOW).step_by(2).filter(is_recorded) {
         add(format!("samples-{}T09.ndjson", day(NOW)), sample(t));
     }
+    let [system, processes] = csv();
+    files.insert(format!("{RECORDING}.csv"), system);
+    files.insert(format!("{RECORDING}-procs.csv"), processes);
     files
+}
+
+/// Ten minutes, one record each second.
+fn csv() -> [String; 2] {
+    let mut system = "t_ms,elapsed_s,interval_ms,cpu_pct,cpu_user_pct,cpu_sys_pct,\
+                      super_load_pct,super_mhz,performance_load_pct,performance_mhz,cpu_w,gpu_w,\
+                      ane_w,ram_w,chip_w,system_w,mem_pressure_pct\n"
+        .to_owned();
+    let mut listed = "t_ms,elapsed_s,pid,ppid,name,user,cpu_pct\n".to_owned();
+    for second in 0..=600 {
+        let t = NOW - 30 * 60 + second;
+        let all = processes(t);
+        let l = load(t, &all);
+        let (chip, whole) = (round(l.watts + 0.7), round(l.watts + 6.));
+        system += &format!(
+            "{t}000,{second},1000,{0},{0},0,{1},3900,{2},2100,{3},0.4,0,0.3,{chip},{whole},{4}\n",
+            l.cpu, l.top, l.rest, l.watts, l.pressure
+        );
+        for p in all {
+            listed += &format!("{t}000,{second},{},1,{},alex,{}\n", p.pid, p.name, p.cpu);
+        }
+    }
+    [system, listed]
 }
 
 /// "2026-01-15"; the history lies within one month.

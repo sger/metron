@@ -7,9 +7,9 @@
 mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::{
-    ClickWatch, Processes, StatusItem, allow_notices, app_icon, ask, clock, computer, dialog,
-    reveal, show_about, signature, signature_problem, started_at_login, watch_clicks_elsewhere,
-    watch_front_app,
+    ClickWatch, Processes, StatusItem, allow_notices, app_icon, ask, choose_recording, clock,
+    computer, dialog, reveal, show_about, signature, signature_problem, started_at_login,
+    watch_clicks_elsewhere, watch_front_app,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -90,6 +90,8 @@ mod other {
 
     pub fn ask(_: Question, _: Box<dyn FnOnce(bool)>) {}
 
+    pub fn choose_recording(_: crate::history::Chosen) {}
+
     /// Refuses everything until this system has its own.
     pub struct Processes;
 
@@ -133,7 +135,7 @@ mod other {
 }
 #[cfg(not(target_os = "macos"))]
 pub use other::{
-    ClickWatch, Processes, StatusItem, allow_notices, app_icon, ask, clock, computer, dialog,
-    reveal, show_about, signature, signature_problem, started_at_login, watch_clicks_elsewhere,
-    watch_front_app,
+    ClickWatch, Processes, StatusItem, allow_notices, app_icon, ask, choose_recording, clock,
+    computer, dialog, reveal, show_about, signature, signature_problem, started_at_login,
+    watch_clicks_elsewhere, watch_front_app,
 };

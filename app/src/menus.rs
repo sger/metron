@@ -56,6 +56,9 @@ actions!(
         // With the arrow keys in the Timeline's strip.
         StripEarlier,
         StripLater,
+        RecordBefore,
+        RecordAfter,
+        ClearSelection,
         // The details of a tile, and the panel in the menu bar.
         CloseDetails,
         ClosePanel,
@@ -107,6 +110,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", NoAction {}, list),
         KeyBinding::new("left", StripEarlier, Some("Strip")),
         KeyBinding::new("right", StripLater, Some("Strip")),
+        KeyBinding::new("left", RecordBefore, Some("Timeline")),
+        KeyBinding::new("right", RecordAfter, Some("Timeline")),
+        KeyBinding::new("escape", ClearSelection, Some("Timeline")),
+        KeyBinding::new("escape", ClearSelection, Some("Timeline > DataTable")),
         KeyBinding::new("escape", CloseDetails, Some("Details")),
         KeyBinding::new("escape", ClosePanel, Some("Panel")),
         KeyBinding::new("escape", Decline, Some("Welcome")),

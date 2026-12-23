@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 
 use gpui_kit::{
-    ActivationPolicy, AnyWindowHandle, App, AppContext, Bounds, Entity, Global, Pixels, TaskExt,
-    TitlebarOptions, WindowBounds, WindowKind, WindowOptions, point, px, size,
+    Action, ActivationPolicy, AnyWindowHandle, App, AppContext, Bounds, Entity, Global, Pixels,
+    TaskExt, TitlebarOptions, WeakEntity, WindowBounds, WindowKind, WindowOptions, point, px, size,
 };
 
-use crate::history::{History, Source};
+use crate::history::{History, Source, Subject};
 use crate::menu_bar::MenuBar;
 use crate::model::Model;
 use crate::recorder::Recorder;
@@ -55,12 +55,21 @@ impl Place {
     }
 }
 
+/// Opens the Timeline at something. Every window's menus and buttons can ask
+/// for it.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = metron, no_json)]
+pub struct ShowInTimeline(pub Subject);
+
 pub struct Windows {
     pub model: Entity<Model>,
     pub sampling: Entity<Sampling>,
     pub recorder: Entity<Recorder>,
     /// What the Timeline reads.
     pub history: Source,
+    /// What the open Timeline shows, and what the next one opens at.
+    timeline: WeakEntity<History>,
+    opens_at: Option<Subject>,
     /// The main window in the lower right corner, another one in the lower
     /// left, without taking the focus.
     pub is_aside: bool,
@@ -86,6 +95,8 @@ impl Windows {
             sampling,
             recorder,
             history,
+            timeline: WeakEntity::new_invalid(),
+            opens_at: None,
             is_aside: false,
             welcomes: false,
             menu_bar: None,
@@ -109,6 +120,7 @@ pub fn begin(mut windows: Windows, cx: &mut App) {
     cx.on_action(|_: &menus::ShowInsights, cx| show(Place::Insights, cx));
     cx.on_action(|_: &menus::ShowTimeline, cx| show(Place::Timeline, cx));
     cx.on_action(|_: &menus::ShowSources, cx| show(Place::Sources, cx));
+    cx.on_action(|at: &ShowInTimeline, cx| show_in_timeline(at.0.clone(), cx));
     cx.on_window_closed(move |cx, id| {
         menu_bar.update(cx, |m, cx| m.window_closed(id, cx));
         let windows = cx.global_mut::<Windows>();
@@ -144,6 +156,37 @@ pub fn show_panel(cx: &mut App) {
 /// Only in the menu bar from now on, until a window opens.
 pub fn hide_from_dock(cx: &mut App) {
     cx.set_activation_policy(ActivationPolicy::Accessory);
+}
+
+/// Whether the Timeline has what is on screen now: unless it is known that
+/// nothing records in the background.
+pub fn records(cx: &App) -> bool {
+    cx.try_global::<Windows>().is_some_and(|windows| {
+        let recorder = windows.recorder.read(cx);
+        recorder.failure().is_none() && (recorder.status.is_none() || recorder.is_on())
+    })
+}
+
+/// Where a spike or an alert can be looked at: in the Timeline if that has
+/// it, or else in the main window with its list of events.
+pub fn show_event(subject: Subject, cx: &mut App) {
+    if records(cx) {
+        show_in_timeline(subject, cx);
+    } else {
+        show(Place::Main, cx);
+    }
+}
+
+/// Opens the Timeline at this, or turns the open one to it.
+pub fn show_in_timeline(subject: Subject, cx: &mut App) {
+    let Some(windows) = cx.try_global::<Windows>() else {
+        return;
+    };
+    match windows.timeline.upgrade() {
+        Some(history) => history.update(cx, |h, cx| h.open(subject, cx)),
+        None => cx.global_mut::<Windows>().opens_at = Some(subject),
+    }
+    show(Place::Timeline, cx);
 }
 
 /// Opens it, or brings it to the front if it is open.
@@ -301,7 +344,14 @@ fn open_timeline(cx: &mut App) {
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
         is_open(Place::Timeline, window.window_handle(), cx);
         // What it has read goes with the window.
-        let history = cx.new(|_| History::new(source));
+        let history = cx.new(|cx| {
+            let mut history = History::new(source);
+            if let Some(subject) = cx.global_mut::<Windows>().opens_at.take() {
+                history.open(subject, cx);
+            }
+            history
+        });
+        cx.global_mut::<Windows>().timeline = history.downgrade();
         cx.new(|cx| {
             let mut timeline = Timeline::new(model, history, recorder, window, cx);
             timeline.follow(window, cx);

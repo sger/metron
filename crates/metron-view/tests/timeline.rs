@@ -264,6 +264,7 @@ mod clock {
         assert_eq!(label(100, 2), "11 Jan 6:00 – 7:00");
         assert_eq!(label(8 * 24, 14 * 24), "7 Jan 10:00 – Yesterday 10:00");
         assert_eq!(utc.moment(NOW, NOW), "Today 10:00:20");
+        assert_eq!(utc.minute(NOW, NOW), "Today 10:00");
     }
 
     /// The same moment is another day elsewhere.

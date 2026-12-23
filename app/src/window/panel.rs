@@ -9,7 +9,7 @@ use metron_model::Event;
 use metron_sampler::{Snapshot, SourceStatus};
 use metron_view::agent::AgentState;
 use metron_view::busiest::{BusyApp, busiest_apps};
-use metron_view::events::MarkerKind;
+use metron_view::events::{MarkerKind, process_names};
 use metron_view::format;
 
 use super::fit;
@@ -17,6 +17,7 @@ use super::inspector::parts::button;
 use super::spoken::{Press, Spoken};
 use super::tip::Tip;
 use crate::draw::{Ink, even_digits, text_width};
+use crate::history::Subject;
 use crate::icons::{AppIcons, icon};
 use crate::look;
 use crate::menu_bar::leave;
@@ -280,12 +281,21 @@ impl Panel {
             let picture = icon(picture, 14., ink.of(cx)).ml(px(-1.)).mr(px(-1.));
             let picture = picture.into_any_element();
             let time = clock.time(event.time_ms);
+            let subject = Subject::Moment(event.time_ms, process_names(&event));
             let detail = event.detail;
+            // Without the recorder the Timeline doesn't have it.
+            let is_recorded = windows::records(cx);
+            let help = if is_recorded {
+                format!("{detail}. Click to show it in the Timeline.")
+            } else {
+                format!("{detail}. Click to open Metron.")
+            };
             Self::line(("event", i), EVENT, picture, event.name, time, cx)
                 .debug_selector(move || format!("event {i}"))
-                .tip(move |_| Some(format!("{detail}. Click to open Metron.")))
-                .on_press(cx.listener(|this, _, window, cx| {
-                    this.leave(window, cx, |cx| windows::show(Place::Main, cx));
+                .tip(move |_| Some(help.clone()))
+                .on_press(cx.listener(move |this, _, window, cx| {
+                    let subject = subject.clone();
+                    this.leave(window, cx, |cx| windows::show_event(subject, cx));
                 }))
         };
         let lines: Vec<_> = events.into_iter().enumerate().map(line).collect();

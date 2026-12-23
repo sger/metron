@@ -34,7 +34,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use actions::Actions;
-use history::Source;
+use history::{Source, Subject};
 use model::Model;
 use reads::Reads;
 use recorder::Recorder;
@@ -52,7 +52,7 @@ const HOME: &str = "https://github.com/sger/metron";
 /// itself, `-record <folder>` starts a recording there, `-open settings` opens
 /// that window too, and `-closed` opens none if Metron is in the menu bar.
 /// `-panel` opens the panel there. `-history <folder>` shows another history
-/// in the Timeline.
+/// in the Timeline, and `-draw <name,name>` opens that with these lines.
 struct Options {
     demo: bool,
     aside: bool,
@@ -63,6 +63,7 @@ struct Options {
     opens: Option<Place>,
     closed: bool,
     panel: bool,
+    draws: Vec<String>,
 }
 
 impl Options {
@@ -84,6 +85,9 @@ impl Options {
             settings: place("-settings").or_else(usual),
             closed: has("-closed"),
             panel: has("-panel"),
+            draws: place("-draw")
+                .and_then(|names| Some(names.to_str()?.split(',').map(str::to_owned).collect()))
+                .unwrap_or_default(),
             opens: place("-open").and_then(|name| Place::named(name.to_str()?)),
         }
     }
@@ -202,6 +206,9 @@ pub fn run() {
         windows::show(Place::Main, cx);
         if let Some(place) = options.opens {
             windows::show(place, cx);
+        }
+        if !options.draws.is_empty() {
+            windows::show_in_timeline(Subject::Processes(options.draws), cx);
         }
         if !options.aside {
             cx.activate(true);

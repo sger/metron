@@ -20,17 +20,17 @@ use crate::window::Timeline;
 use crate::windows::{self, Place};
 use crate::{demo, look, menus};
 
-const MINUTE: u64 = 60_000;
-const DAY: u64 = 1440 * MINUTE;
-const NOW: u64 = 1_768_471_200_000;
+pub const MINUTE: u64 = 60_000;
+pub const DAY: u64 = 1440 * MINUTE;
+pub const NOW: u64 = 1_768_471_200_000;
 
 /// `minutes` after 9:00.
-fn at(minutes: i64) -> u64 {
+pub fn at(minutes: i64) -> u64 {
     NOW.saturating_add_signed((minutes - 60) * MINUTE as i64)
 }
 
 /// The window, 1040 points wide: the graphs go from 12 to 984.
-fn open(source: Source, cx: &mut TestAppContext) -> (Entity<History>, &mut VisualTestContext) {
+pub fn open(source: Source, cx: &mut TestAppContext) -> (Entity<History>, &mut VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         menus::init(cx);
@@ -50,7 +50,7 @@ fn open(source: Source, cx: &mut TestAppContext) -> (Entity<History>, &mut Visua
     (history, cx)
 }
 
-fn range(history: &Entity<History>, cx: &VisualTestContext) -> (u64, u64, bool) {
+pub fn range(history: &Entity<History>, cx: &VisualTestContext) -> (u64, u64, bool) {
     history.read_with(cx, |h, _| {
         let range = h.range();
         // Everything that was asked for has been read.
@@ -61,7 +61,7 @@ fn range(history: &Entity<History>, cx: &VisualTestContext) -> (u64, u64, bool) 
 }
 
 /// How often graphs and strip were drawn.
-fn drawn(cx: &mut VisualTestContext) -> (usize, usize) {
+pub fn drawn(cx: &mut VisualTestContext) -> (usize, usize) {
     cx.update(|window, cx| {
         let window = window.root::<Timeline>().flatten().expect("the window");
         let timeline = window.read(cx);

@@ -4,6 +4,7 @@
 use std::cmp::Ordering;
 
 use metron_model::InsightRow;
+use metron_model::history::Figure;
 
 use crate::clock::Clock;
 use crate::{format, text};
@@ -73,8 +74,9 @@ impl TotalsColumn {
     }
 
     /// What the cell says. Nothing instead of a zero, so that the few that
-    /// did something stand out.
-    pub fn cell(self, row: &InsightRow, clock: &Clock) -> String {
+    /// did something stand out. Totals over more than a day say the day of
+    /// each time too.
+    pub fn cell(self, row: &InsightRow, clock: &Clock, shows_day: bool) -> String {
         let count = |n: u32| match n {
             0 => String::new(),
             _ => n.to_string(),
@@ -89,8 +91,11 @@ impl TotalsColumn {
             Self::Network => format::bytes(network(row)),
             Self::Spikes => count(row.spikes),
             Self::LastSpike => {
-                let time = row.last_spike_ms.map(|ms| clock.time_with_seconds(ms));
-                time.unwrap_or_default()
+                let time = |ms| match shows_day {
+                    true => clock.day_and_time(ms),
+                    false => clock.time_with_seconds(ms),
+                };
+                row.last_spike_ms.map(time).unwrap_or_default()
             }
             Self::Starts => count(row.starts),
             Self::Exits => count(row.exits),
@@ -98,12 +103,16 @@ impl TotalsColumn {
     }
 
     /// What there is to add when the pointer rests on the cell.
-    pub fn tooltip(self, row: &InsightRow, clock: &Clock) -> Option<String> {
+    pub fn tooltip(self, row: &InsightRow, clock: &Clock, shows_day: bool) -> Option<String> {
         match self {
             Self::Name => Some(row.name.clone()),
             Self::PeakCpu => {
-                let time = clock.time_with_seconds(row.peak_time_ms?);
-                Some(format!("at {time}"))
+                let at = row.peak_time_ms?;
+                let time = clock.time_with_seconds(at);
+                Some(match shows_day {
+                    true => format!("on {} at {time}", clock.date(at)),
+                    false => format!("at {time}"),
+                })
             }
             Self::Network if network(row) > 0 => {
                 let (received, sent) = (row.received_bytes, row.sent_bytes);
@@ -147,6 +156,19 @@ impl Default for TotalsOrder {
 }
 
 impl TotalsOrder {
+    /// Who used most of what a graph shows.
+    pub fn by(figure: Figure) -> Self {
+        let column = match figure {
+            Figure::Cpu => TotalsColumn::CpuTime,
+            Figure::Gpu => TotalsColumn::GpuTime,
+            Figure::Network => TotalsColumn::Network,
+        };
+        Self {
+            column,
+            ascending: false,
+        }
+    }
+
     /// After a click on a column's title: names from A, figures from the
     /// highest, and the other way around with the next click.
     pub fn clicked(self, column: TotalsColumn) -> Self {

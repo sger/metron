@@ -63,6 +63,20 @@ impl Ink {
     }
 }
 
+/// The lines of up to five processes. In this order they can be told apart by
+/// people who are colour-blind too, so it must stay.
+pub fn line_ink(slot: usize, cx: &App) -> Hsla {
+    let all = [
+        (0x00b894, 0x00a888),
+        (0xf2a600, 0xd28e05),
+        (0x6a4ce2, 0x9887ef),
+        (0xee7fac, 0xe24d8b),
+        (0x008a17, 0x0aac23),
+    ];
+    let (light, dark) = all[slot % all.len()];
+    rgb(if cx.theme().is_dark() { dark } else { light }).into()
+}
+
 /// The upper end of a bar, as SwiftUI's `Color.gradient` makes it.
 pub fn lighter(color: Hsla) -> Hsla {
     let c = Rgba::from(color);

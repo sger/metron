@@ -1,6 +1,6 @@
 //! The processes the Timeline draws as lines, and the figures it draws.
 
-use metron_model::history::Figure;
+use metron_model::history::{Figure, LinePoint};
 
 use crate::format;
 
@@ -130,6 +130,34 @@ pub fn figure_top(figure: Figure, peak: f64) -> f64 {
             round_up(peak / unit, least) * unit
         }
     }
+}
+
+/// At the graph's edge, where "/s" has no room.
+pub fn figure_label(figure: Figure, value: f64) -> String {
+    let text = match figure {
+        Figure::Cpu | Figure::Gpu => format::whole_percent(value),
+        Figure::Network => format::rate(value),
+    };
+    text.trim_end_matches("/s").to_owned()
+}
+
+/// What the lines mean, beside their names.
+pub fn figure_note(figure: Figure) -> &'static str {
+    match figure {
+        Figure::Cpu => "100% is one core",
+        Figure::Gpu => "Share of the GPU's time",
+        Figure::Network => "Per second, received and sent together",
+    }
+}
+
+/// A line's figure at `time_ms`: that of its closest point, if there is one
+/// within `reach_ms`. Further away it has a gap there.
+pub fn value_at(points: &[LinePoint], time_ms: u64, reach_ms: u64) -> Option<f64> {
+    let next = points.partition_point(|p| p.time_ms < time_ms);
+    let around = points[next.saturating_sub(1)..].iter().take(2);
+    let away = |p: &&LinePoint| p.time_ms.abs_diff(time_ms);
+    let near = around.min_by_key(away).filter(|p| away(p) <= reach_ms)?;
+    Some(near.value.avg)
 }
 
 /// 1, 2, 5, 10, 20, 50, …

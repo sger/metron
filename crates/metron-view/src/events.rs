@@ -42,6 +42,22 @@ impl EventLog {
     }
 }
 
+/// Whose lines the Timeline draws for an event. An alert's name is its rule's
+/// pattern. A summary ("25 processes started") is about nobody.
+pub fn process_names(event: &Event) -> Vec<String> {
+    let is_about_one = match event.kind {
+        EventKind::Spike | EventKind::Alert => true,
+        EventKind::Started | EventKind::Exited | EventKind::Quit | EventKind::Action => {
+            event.pid.is_some()
+        }
+        EventKind::Thermal | EventKind::Frontmost | EventKind::Recording => false,
+    };
+    is_about_one
+        .then(|| event.name.clone())
+        .into_iter()
+        .collect()
+}
+
 /// "80 rows over 1 m 20 s · CPU avg 34.0% · chip avg 14.6 W · 1168 J".
 pub fn recorded(summary: &Summary, error: Option<&str>) -> String {
     let time = duration((summary.seconds * 1000.) as u64);

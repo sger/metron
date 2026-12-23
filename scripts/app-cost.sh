@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What the GPUI app and the Swift app cost, side by side.
 
-Usage: scripts/app-cost.sh [-s visible|hidden|icon] [-t seconds] [-w seconds] [-e yes] [-i yes] [-r yes] [-o insights|sources|timeline] [-l folder] <app> [<other app> ...]
+Usage: scripts/app-cost.sh [-s visible|hidden|icon] [-t seconds] [-w seconds] [-e yes] [-i yes] [-r yes] [-o insights|sources|timeline] [-l folder] [-d name,name] <app> [<other app> ...]
 
 Starts all of them together, once in the given order and once reversed, and
 prints for each: CPU (% of one core), instructions, CPU energy, GPU time and
@@ -10,7 +10,8 @@ as a tree, sorted by CPU. `-w 310` lets the graphs fill first and then measures
 in one order only. `-e yes` opens the events in all of them; only in the GPUI
 app, `-i yes` opens the inspector, `-r yes` records and `-o insights` opens
 that window too; `-l <folder>` shows another history in the Timeline, such as
-one from the example `fake-history` that goes on past now. `-s icon` measures
+one from the example `fake-history` that goes on past now, and `-d <name,name>`
+opens it with the lines of these processes. `-s icon` measures
 the GPUI app with only its icon in the menu bar, no window. Hidden, GPU must be
 0.00. GPU 0.00 in a visible window means that it was covered: leave the windows
 alone meanwhile. GPU time leaves out what macOS's own window
@@ -71,13 +72,14 @@ def running(path):
     return {int(p) for p in out.split()}
 
 
-args, state, seconds, wait, opens, place, history = sys.argv[1:], "visible", 12.0, 8.0, set(), None, None
+args, state, seconds, wait, opens, place, history, draws = sys.argv[1:], "visible", 12.0, 8.0, set(), None, None, None
 while args and args[0].startswith("-"):
     if args[0] == "-s": state = args[1]
     elif args[0] == "-t": seconds = float(args[1])
     elif args[0] == "-w": wait = float(args[1])
     elif args[0] == "-o": place = args[1]
     elif args[0] == "-l": history = os.path.abspath(args[1])
+    elif args[0] == "-d": draws = args[1]
     elif args[0] in ("-e", "-i", "-r") and args[1] == "yes": opens.add(args[0])
     else: raise SystemExit(__doc__)
     args = args[2:]
@@ -115,6 +117,7 @@ try:
                     if "-i" in opens: extra += ["-inspect"]
                     if place: extra += ["-open", place]
                     if history: extra += ["-history", history]
+                    if draws: extra += ["-draw", draws]
                     if "-r" in opens: extra += ["-record", folder]
                 subprocess.check_call(["open", "-n", "-g", app, "--args"] + extra)
                 end = time.time() + 10

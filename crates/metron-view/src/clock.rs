@@ -109,6 +109,16 @@ impl Clock {
         format!("{} at {}", self.date(time_ms), self.time(time_ms))
     }
 
+    /// "14 Jan, 10:05", for a list.
+    pub fn day_and_time(&self, time_ms: u64) -> String {
+        let t = self.at(time_ms);
+        format!(
+            "{}, {}",
+            self.day_and_month(t.date()),
+            self.time_of(&t, false)
+        )
+    }
+
     /// "Wed".
     pub fn weekday(&self, time_ms: u64) -> &'static str {
         weekday(self.at(time_ms).date())
@@ -118,6 +128,12 @@ impl Clock {
     pub fn weekday_and_day(&self, time_ms: u64) -> String {
         let date = self.at(time_ms).date();
         format!("{} {}", weekday(date), date.day())
+    }
+
+    /// "Today 10:00", for a whole minute.
+    pub fn minute(&self, time_ms: u64, now_ms: u64) -> String {
+        let t = self.at(time_ms);
+        format!("{} {}", self.day_of(&t, now_ms), self.time_of(&t, false))
     }
 
     /// "Today 10:00:42".

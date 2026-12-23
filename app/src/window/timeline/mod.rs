@@ -1,9 +1,10 @@
 //! Window › Timeline: the history that the background recorder wrote, as
 //! graphs. Below them is all of it as a strip, with a window over the part
-//! they show.
+//! they show, and then what is known about a moment or a range.
 
+mod details;
 mod graphs;
-mod marks;
+mod overlay;
 mod strip;
 
 use gpui_kit::component::ActiveTheme;
@@ -18,25 +19,31 @@ use super::spoken::{Press, Spoken, cached};
 use super::tip::Tip;
 use super::{follow_appearance, frame, window_actions};
 use crate::draw::{Ink, even_digits};
-use crate::history::{History, Read};
+use crate::history::{Chosen, History, Read, Selection};
 use crate::icons::icon;
 use crate::look;
-use crate::menus::{StripEarlier, StripLater};
+use crate::menus::{ClearSelection, RecordAfter, RecordBefore, StripEarlier, StripLater};
 use crate::model::Model;
 use crate::recorder::Recorder;
 use crate::settings::SettingsTab;
 use crate::sys;
 use crate::windows::{self, Place};
-use graphs::{Graphs, LABELS, LEGEND};
-use marks::Marks;
+use details::Details;
+use graphs::{Graphs, LABELS};
+use overlay::Overlay;
 use strip::{Strip, window_over};
 
 /// Beside the graphs.
 const SIDE: f32 = 12.;
 const BAR: f32 = 40.;
-const LATER: &str = "Comes with a later version";
+/// How high the graphs with the strip can be. With the names of the lines
+/// they need the least, and it stays the same without: a row that is clicked
+/// to draw its name must not move away.
+const GRAPHS: std::ops::RangeInclusive<f32> = 275.0..=600.;
+const LEAST_DETAILS: f32 = 160.;
 const STRIP: &str = "Visible part of the history";
 const STRIP_HELP: &str = "Drag the window to another time, or its edges to show more or less";
+const OPEN_HELP: &str = "Open a CSV file from the Record button or “metron record”";
 const NOTHING: &str = "Nothing recorded yet";
 const OFFER: &str = "Turn on background recording and Metron keeps the last 7 days, up to 500 MB, \
                      also while it is closed. Everything stays on this Mac.";
@@ -44,22 +51,32 @@ const IS_ON: &str = "Recording is on. The first records appear here in a few sec
 const TURN_ON: &str = "Turn On Background Recording";
 const GAP: &str = "Nothing was recorded in this time";
 
-/// What the pointer holds in the strip since it was pressed there.
-struct Held {
-    grip: Grip,
-    /// Where the pointer was, and what the graphs showed.
-    from: f32,
-    range: TimelineRange,
-    place: StripPlace,
+/// What the pointer holds since it was pressed there.
+enum Held {
+    Strip {
+        grip: Grip,
+        /// Where the pointer was, and what the graphs showed.
+        from: f32,
+        range: TimelineRange,
+        place: StripPlace,
+    },
+    /// The line between graphs and details: the pointer, and how high the
+    /// graphs were.
+    Divider { from: f32, height: f32 },
 }
 
 pub struct Timeline {
     model: Entity<Model>,
-    history: Entity<History>,
+    pub(super) history: Entity<History>,
     recorder: Entity<Recorder>,
     pub(super) graphs: Entity<Graphs>,
-    marks: Entity<Marks>,
+    overlay: Entity<Overlay>,
     pub(super) strip: Entity<Strip>,
+    pub(super) details: Entity<Details>,
+    /// How much of the window the graphs have.
+    share: f32,
+    /// What was selected when it last looked.
+    selection: Selection,
     /// Has the keys when nothing else does: menus only reach what is focused.
     focus: FocusHandle,
     strip_focus: FocusHandle,
@@ -80,7 +97,15 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) -> Self {
         let watch = vec![
-            cx.observe(&history, |_, _, cx| cx.notify()),
+            cx.observe_in(&history, window, |this, history, window, cx| {
+                // The arrow keys step from what was just selected.
+                let selection = history.read(cx).selection();
+                let is_new = std::mem::replace(&mut this.selection, selection) != selection;
+                if is_new && selection != Selection::Nothing {
+                    this.focus.focus(window, cx);
+                }
+                cx.notify();
+            }),
             cx.observe(&recorder, |_, _, cx| cx.notify()),
             // The switch in an empty Timeline follows the recorder.
             cx.subscribe(&history, |this, history, _: &Read, cx| {
@@ -100,7 +125,10 @@ impl Timeline {
         ];
         let graphs = cx.new(|cx| Graphs::new(model.clone(), &history, cx));
         let timeline = Self {
-            marks: cx.new(|cx| Marks::new(model.clone(), graphs.clone(), cx)),
+            overlay: cx.new(|cx| Overlay::new(model.clone(), history.clone(), graphs.clone(), cx)),
+            details: cx.new(|cx| Details::new(model.clone(), history.clone(), window, cx)),
+            share: 0.5,
+            selection: history.read(cx).selection(),
             strip: cx.new(|cx| Strip::new(model.clone(), history.clone(), cx)),
             graphs,
             model,
@@ -138,6 +166,9 @@ impl Timeline {
     fn draw_again(&self, cx: &mut Context<Self>) {
         self.graphs.update(cx, |_, cx| cx.notify());
         self.strip.update(cx, |_, cx| cx.notify());
+        self.overlay.update(cx, |_, cx| cx.notify());
+        self.details
+            .update(cx, |details, cx| details.draw_again(cx));
         cx.notify();
     }
 
@@ -183,7 +214,7 @@ impl Timeline {
             range = history.centered(place.time_ms(f64::from(from)));
             self.tell(cx, |h, cx| h.drag(Grip::Window, 0, &range, cx));
         }
-        self.held = Some(Held {
+        self.held = Some(Held::Strip {
             grip: grip.unwrap_or(Grip::Window),
             from,
             range,
@@ -192,16 +223,68 @@ impl Timeline {
         cx.notify();
     }
 
-    fn drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn drag(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
         if event.pressed_button != Some(MouseButton::Left) {
             return self.let_go(cx);
         }
-        if let Some(held) = &self.held {
-            let by = f32::from(event.position.x) - SIDE - held.from;
-            let by = held.place.ms(f64::from(by));
-            self.history
-                .update(cx, |h, cx| h.drag(held.grip, by, &held.range, cx));
+        match &self.held {
+            Some(Held::Strip {
+                grip,
+                from,
+                range,
+                place,
+            }) => {
+                let by = f32::from(event.position.x) - SIDE - from;
+                let by = place.ms(f64::from(by));
+                self.history
+                    .update(cx, |h, cx| h.drag(*grip, by, range, cx));
+            }
+            Some(Held::Divider { from, height }) => {
+                let height = height + f32::from(event.position.y) - from;
+                self.share = height / room(window);
+                cx.notify();
+            }
+            None => {}
         }
+    }
+
+    // MARK: Graphs and details
+
+    /// How high the graphs with their strip are in this window.
+    fn graphs_height(&self, window: &Window) -> f32 {
+        let room = room(window);
+        let most = GRAPHS.end().min(room - LEAST_DETAILS);
+        (room * self.share).min(most).max(*GRAPHS.start()).round()
+    }
+
+    /// The line between them. It can be dragged.
+    fn divider(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let height = self.graphs_height(window);
+        let handle = div()
+            .id("divider")
+            .debug_selector(|| "divider".into())
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(-4.))
+            .h(px(9.))
+            .cursor_row_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let from = f32::from(event.position.y);
+                    this.held = Some(Held::Divider { from, height });
+                    cx.notify();
+                }),
+            );
+        div()
+            .flex_none()
+            .relative()
+            .h(px(1.))
+            .w_full()
+            .bg(cx.theme().border)
+            .child(deferred(handle))
     }
 
     fn let_go(&mut self, cx: &mut Context<Self>) {
@@ -210,15 +293,15 @@ impl Timeline {
         }
     }
 
-    /// Follows the pointer wherever it goes while it holds the strip.
+    /// Follows the pointer wherever it goes while it holds something.
     fn follow_pointer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         self.held.as_ref()?;
         let this = cx.entity();
         let listen = move |_, (), window: &mut Window, _: &mut App| {
             let up = this.clone();
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
-                    this.update(cx, |this, cx| this.drag(event, cx));
+                    this.update(cx, |this, cx| this.drag(event, window, cx));
                 }
             });
             window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
@@ -299,90 +382,112 @@ impl Timeline {
     }
 
     fn spans(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let [ground, chosen, rule] = look::segments(cx);
         let shown = self.history.read(cx).range().span();
-        let place = |span| Span::ALL.iter().position(|s| Some(*s) == span);
-        let now = place(shown);
-        let all = Span::ALL.into_iter().enumerate().map(|(i, span)| {
-            let is_chosen = now == Some(i);
-            // Not beside the one that counts.
-            let has_rule = i > 0 && !is_chosen && now != Some(i - 1);
-            div()
-                .id(span.name())
-                .debug_selector(|| span.name().into())
-                .relative()
-                .w(px(78.))
-                .h_full()
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(is_chosen, |d| d.bg(chosen))
-                .when(has_rule, |d| {
-                    let line = div().absolute().left_0().top(px(5.)).w(px(1.));
-                    d.child(line.h(px(14.)).bg(rule))
-                })
-                .child(span.name())
-                .role(Role::RadioButton)
-                .aria_label(span.name())
-                .aria_toggled(is_chosen.into())
-                .on_press(Self::on(cx, move |h, cx| h.show(span, cx)))
-        });
-        let all: Vec<_> = all.collect();
-        div()
-            .id("Range")
+        let choice = |span: Span| Segment {
+            name: span.name(),
+            is_chosen: shown == Some(span),
+            press: Box::new(Self::on(cx, move |h, cx| h.show(span, cx))),
+        };
+        segments("Range", (234., 24.), Span::ALL.map(choice).into(), cx)
+    }
+
+    /// The name of the recording, and the way back to the history.
+    fn recording(&self, cx: &mut Context<Self>) -> Option<[AnyElement; 3]> {
+        let history = self.history.read(cx);
+        let name = history.recording()?.name.clone();
+        let usual = look::button(cx)[0];
+        let back = "Back to History";
+        let ink = cx.theme().foreground;
+        let button = div()
+            .id(back)
+            .debug_selector(|| back.into())
             .flex_none()
             .h(px(24.))
+            .pl(px(9.))
+            .pr(px(12.))
             .rounded(px(6.))
-            .bg(ground)
             .flex()
-            .role(Role::RadioGroup)
-            .aria_label("Range")
-            .children(all)
+            .items_center()
+            .gap(px(6.))
+            .bg(usual)
+            .active(|d| d.bg(look::button(cx)[1]))
+            .child(icon("earlier", 15., ink))
+            .child(back)
+            .role(Role::Button)
+            .aria_label(back)
+            .on_press(Self::on(cx, |h, cx| h.close_recording(cx)));
+        let is_part = history.can_go_earlier() || history.can_go_later();
+        let all = Self::on(cx, |h, cx| h.show_all(cx));
+        let all = form::button("Whole Recording", is_part, cx, all);
+        let all = all.when(is_part, |d| d.bg(usual));
+        let name = div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis_middle()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(name.clone())
+            .says("recording", name);
+        Some([
+            button.into_any_element(),
+            name.into_any_element(),
+            all.into_any_element(),
+        ])
+    }
+
+    /// Asks for a CSV file, once this window isn't busy any more.
+    fn choose_recording(&self, cx: &mut Context<Self>) {
+        let (history, choose) = (self.history.downgrade(), self.history.read(cx).choose);
+        cx.spawn(async move |_, cx| {
+            let app = cx.clone();
+            let chosen: Chosen = Box::new(move |path| {
+                app.spawn(async move |cx| {
+                    let _ = history.update(cx, |h, cx| h.open_recording(path, cx));
+                })
+                .detach();
+            });
+            // Not in an update: macOS tells the window at once that it isn't in
+            // front any more.
+            choose(chosen);
+        })
+        .detach();
     }
 
     fn bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let follows = self.history.read(cx).range().follows();
-        let [usual, pressed, disabled] = look::button(cx);
-        let ink = cx.theme().foreground;
-        let arrow = |name: &'static str, picture, is_enabled: bool| {
-            let ink = if is_enabled { ink } else { ink.opacity(0.3) };
-            div()
-                .id(name)
-                .debug_selector(move || name.into())
-                .flex_none()
-                .w(px(34.))
-                .h(px(21.5))
-                .rounded(px(5.5))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(if is_enabled { usual } else { disabled })
-                .when(is_enabled, |d| d.active(|d| d.bg(pressed)))
-                .child(icon(picture, 15., ink))
-                .role(Role::Button)
-                .aria_label(name)
+        let history = self.history.read(cx);
+        let follows = history.range().follows();
+        let (can_go_earlier, can_go_later) = (history.can_go_earlier(), history.can_go_later());
+        let recording = self.recording(cx);
+        let is_recording = recording.is_some();
+        let [usual, _, disabled] = look::button(cx);
+        let arrow = |name, picture, is_enabled, by| {
+            arrow(name, picture, is_enabled, cx)
                 .tip(move |_| Some(name.into()))
+                .when(is_enabled, |d| {
+                    d.on_press(Self::on(cx, move |h, cx| h.step(by, cx)))
+                })
         };
-        let earlier = arrow("Earlier", "earlier", true);
-        let earlier = earlier.on_press(Self::on(cx, |h, cx| h.step(-1, cx)));
-        let later = arrow("Later", "later", !follows).when(!follows, |d| {
-            d.on_press(Self::on(cx, |h, cx| h.step(1, cx)))
-        });
+        let earlier = arrow("Earlier", "earlier", can_go_earlier, -1);
+        let later = arrow("Later", "later", can_go_later, 1);
         let ground = |is_enabled: bool| if is_enabled { usual } else { disabled };
         let now = form::button("Now", !follows, cx, Self::on(cx, |h, cx| h.show_now(cx)));
         let now = now
             .bg(ground(!follows))
             .tip(|_| Some("Show the latest records and keep up with them".into()));
+        let now = (!is_recording).then_some(now);
         // Two days with their times need the room in a small window.
-        let is_small = window.viewport_size().width < px(860.);
+        let least = if is_recording { 940. } else { 860. };
+        let is_small = window.viewport_size().width < px(least);
         let open = if is_small {
             "Open…"
         } else {
             "Open Recording…"
         };
-        let open = form::button(open, false, cx, |_, _, _| ());
-        let open = open.bg(disabled).tip(|_| Some(LATER.into()));
+        let press = cx.listener(|this, _: &ClickEvent, _, cx| this.choose_recording(cx));
+        let open = form::button(open, true, cx, press)
+            .bg(usual)
+            .tip(|_| Some(OPEN_HELP.into()));
+        let spans = (!is_recording).then(|| self.spans(cx));
         let label = self.label(cx);
         div()
             .flex_none()
@@ -393,12 +498,15 @@ impl Timeline {
             .flex()
             .items_center()
             .gap(px(10.))
-            .child(self.spans(cx))
+            .children(spans)
+            .children(recording.into_iter().flatten())
             .child(div().flex_1())
             .child(earlier)
             .child(
                 div()
                     .min_w_0()
+                    // The name of a recording gives way first.
+                    .when(is_recording, |d| d.flex_none())
                     .truncate()
                     .font_features(even_digits())
                     .child(label.clone())
@@ -406,7 +514,7 @@ impl Timeline {
             )
             .child(later)
             .child(div().flex_1())
-            .child(now)
+            .children(now)
             .child(open)
     }
 
@@ -540,23 +648,17 @@ impl Timeline {
                         .says_itself(GAP),
                 )
                 .child(
-                    // The gap below it is as grey as a button.
+                    // The gap below it is as grey as a button. It must not
+                    // hear of the click.
                     form::button("Go to the Last Record", true, cx, press)
-                        .bg(cx.theme().background),
+                        .bg(cx.theme().background)
+                        .occlude(),
                 )
         })
     }
 
     fn plots(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let whole = StyleRefinement::default().size_full();
-        let below = self.graphs.read(cx).below_load();
-        let marks = div()
-            .absolute()
-            .top(px(LEGEND))
-            .left_0()
-            .right(px(LABELS))
-            .bottom(px(below))
-            .child(self.marks.clone());
         div()
             .id("plots")
             .debug_selector(|| "plots".into())
@@ -579,7 +681,7 @@ impl Timeline {
                 this.zoom(factor, event.position, window, cx);
             }))
             .child(cached(&self.graphs, whole, window))
-            .child(marks)
+            .child(div().absolute().inset_0().child(self.overlay.clone()))
             .children(self.gap(cx))
     }
 }
@@ -592,18 +694,42 @@ impl Render for Timeline {
         let content = if is_empty {
             self.nothing(cx)
         } else {
-            div()
-                .flex_1()
-                .min_h_0()
+            let whole = StyleRefinement::default().size_full();
+            let graphs = div()
+                .flex_none()
+                .h(px(self.graphs_height(window)))
                 .px(px(SIDE))
                 .py(px(8.))
                 .flex()
                 .flex_col()
                 .gap(px(4.))
                 .child(self.plots(window, cx))
-                .child(self.strip(window, cx))
+                .child(self.strip(window, cx));
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(graphs)
+                .child(self.divider(window, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(cached(&self.details, whole, window)),
+                )
         };
         window_actions(div().track_focus(&self.focus))
+            .key_context("Timeline")
+            .on_action(cx.listener(|this, _: &RecordBefore, _, cx| {
+                this.tell(cx, |h, cx| h.step_moment(false, cx));
+            }))
+            .on_action(cx.listener(|this, _: &RecordAfter, _, cx| {
+                this.tell(cx, |h, cx| h.step_moment(true, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ClearSelection, _, cx| {
+                this.tell(cx, |h, cx| h.clear_selection(cx));
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -616,4 +742,89 @@ impl Render for Timeline {
             .children(error)
             .child(content)
     }
+}
+
+/// What the graphs and the details share, without the line between them.
+fn room(window: &Window) -> f32 {
+    f32::from(window.viewport_size().height) - BAR - 2.
+}
+
+/// A button with an arrow on it.
+fn arrow(name: &'static str, picture: &'static str, is_enabled: bool, cx: &App) -> Stateful<Div> {
+    let [usual, pressed, disabled] = look::button(cx);
+    let ink = cx.theme().foreground;
+    let ink = if is_enabled { ink } else { ink.opacity(0.3) };
+    div()
+        .id(name)
+        .debug_selector(move || name.into())
+        .flex_none()
+        .w(px(34.))
+        .h(px(21.5))
+        .rounded(px(5.5))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(if is_enabled { usual } else { disabled })
+        .when(is_enabled, |d| d.active(|d| d.bg(pressed)))
+        .child(icon(picture, 15., ink))
+        .role(Role::Button)
+        .aria_label(name)
+}
+
+type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// One of several choices beside each other.
+struct Segment {
+    name: &'static str,
+    is_chosen: bool,
+    press: OnClick,
+}
+
+fn segments(
+    name: &'static str,
+    (width, height): (f32, f32),
+    all: Vec<Segment>,
+    cx: &App,
+) -> Stateful<Div> {
+    let [ground, chosen, rule] = look::segments(cx);
+    let now = all.iter().position(|s| s.is_chosen);
+    let each = width / all.len() as f32;
+    let inset = if height < 24. { 4. } else { 5. };
+    let all = all.into_iter().enumerate().map(|(i, segment)| {
+        let name = segment.name;
+        // Not beside the one that counts.
+        let has_rule = i > 0 && !segment.is_chosen && now != Some(i - 1);
+        div()
+            .id(name)
+            .debug_selector(|| name.into())
+            .relative()
+            .w(px(each))
+            .h_full()
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(segment.is_chosen, |d| d.bg(chosen))
+            .when(has_rule, |d| {
+                let line = div().absolute().left_0().top(px(inset)).w(px(1.));
+                d.child(line.h(px(height - 2. * inset)).bg(rule))
+            })
+            .child(name)
+            .role(Role::RadioButton)
+            .aria_label(name)
+            .aria_toggled(segment.is_chosen.into())
+            .on_press(segment.press)
+    });
+    let all: Vec<_> = all.collect();
+    div()
+        .id(name)
+        .flex_none()
+        .w(px(width))
+        .h(px(height))
+        .rounded(px(6.))
+        .bg(ground)
+        .flex()
+        .role(Role::RadioGroup)
+        .aria_label(name)
+        .children(all)
 }

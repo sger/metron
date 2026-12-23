@@ -16,13 +16,16 @@ use metron_view::{SystemHistory, busiest::BusyName};
 
 use super::graph::{self, LABELS, NOW};
 use crate::draw::even_digits;
+use crate::history::Subject;
 use crate::icons::icon;
 use crate::look;
 use crate::model::Model;
+use crate::windows::{self, ShowInTimeline};
 
 const WIDTH: f32 = 220.;
 /// How close, in points, the pointer must be to a mark.
 const REACH: f32 = 6.;
+const OPENS: &str = "Click to open in the Timeline";
 
 pub struct Moment {
     model: Entity<Model>,
@@ -50,6 +53,47 @@ impl Moment {
             cx.notify();
         }
     }
+}
+
+/// Which moment and which mark are at the pointer.
+struct Under<'a> {
+    moment: &'a SystemPoint,
+    mark: Option<&'a GraphMarker>,
+    /// The moment's place, from the plot's left edge.
+    at: f32,
+}
+
+impl Under<'_> {
+    /// A mark near the pointer wins, and brings its processes.
+    fn subject(&self) -> Subject {
+        match self.mark {
+            Some(mark) => Subject::Moment(mark.time_ms, mark.names.clone()),
+            None => Subject::Moment(self.moment.time_ms, vec![]),
+        }
+    }
+}
+
+fn under<'a>(
+    model: &'a Model,
+    markers: &'a [GraphMarker],
+    (x, width): (f32, f32),
+) -> Option<Under<'a>> {
+    let start = model.now().saturating_sub(SystemHistory::SPAN_MS);
+    let span = SystemHistory::SPAN_MS as f32;
+    let time = start + (f64::from(x / width) * SystemHistory::SPAN_MS as f64) as u64;
+    let moment = model.history.point_near(time)?;
+    let place = |time: u64| time.saturating_sub(start) as f32 / span * width;
+    let mark = markers
+        .iter()
+        .map(|mark| (mark, (place(mark.time_ms) - x).abs()))
+        .filter(|(_, away)| *away <= REACH)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(mark, _)| mark);
+    Some(Under {
+        moment,
+        mark,
+        at: place(moment.time_ms),
+    })
 }
 
 /// Tells where the pointer is over this element, from its left edge, and how
@@ -93,7 +137,8 @@ fn figures(moment: &SystemPoint, tiers: &[String]) -> String {
     parts.join(" · ")
 }
 
-fn bubble(model: &Model, moment: &SystemPoint, mark: Option<&GraphMarker>, cx: &App) -> Div {
+fn bubble(model: &Model, under: &Under, can_open: bool, cx: &App) -> Div {
+    let Under { moment, mark, .. } = *under;
     let grey = cx.theme().muted_foreground;
     let time = model.clock.time_with_seconds(moment.time_ms);
     let head = div()
@@ -172,6 +217,7 @@ fn bubble(model: &Model, moment: &SystemPoint, mark: Option<&GraphMarker>, cx: &
                 .child(figures(moment, model.history.tier_names())),
         )
         .children(busiest)
+        .children(can_open.then(|| div().text_color(grey).child(OPENS)))
 }
 
 impl Render for Moment {
@@ -183,25 +229,30 @@ impl Render for Moment {
             .absolute()
             .inset_0()
             .child(watch.right(LABELS).bottom(NOW));
-        let Some((x, width)) = self.pointer else {
+        let Some(pointer) = self.pointer else {
             return layer;
         };
+        let (_, width) = pointer;
+        // Without the recorder the Timeline has nothing of now.
+        let can_open = windows::records(cx);
+        let layer = layer.children(can_open.then(|| {
+            let press = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                let model = this.model.read(cx);
+                let markers = model.markers().markers;
+                let under = this.pointer.and_then(|at| under(model, &markers, at));
+                if let Some(subject) = under.map(|u| u.subject()) {
+                    window.dispatch_action(Box::new(ShowInTimeline(subject)), cx);
+                }
+            });
+            let plot = div().id("open").absolute().top_0().left_0();
+            plot.right(LABELS).bottom(NOW).on_click(press)
+        }));
         let model = self.model.read(cx);
-        let start = model.now().saturating_sub(SystemHistory::SPAN_MS);
-        let span = SystemHistory::SPAN_MS as f32;
-        let time = start + (f64::from(x / width) * SystemHistory::SPAN_MS as f64) as u64;
-        let Some(moment) = model.history.point_near(time) else {
+        let markers = model.markers().markers;
+        let Some(under) = under(model, &markers, pointer) else {
             return layer;
         };
-        let place = |time: u64| time.saturating_sub(start) as f32 / span * width;
-        let markers = model.markers().markers;
-        let mark = markers
-            .iter()
-            .map(|mark| (mark, (place(mark.time_ms) - x).abs()))
-            .filter(|(_, away)| *away <= REACH)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(mark, _)| mark);
-        let at = place(moment.time_ms);
+        let at = under.at;
         let whole = width + f32::from(LABELS);
         let left = if at + 8. + WIDTH > whole {
             (at - 8. - WIDTH).max(0.)
@@ -216,7 +267,7 @@ impl Render for Moment {
             .w(px(1.))
             .bg(cx.theme().muted_foreground);
         layer.child(line).child(
-            bubble(model, moment, mark, cx)
+            bubble(model, &under, can_open, cx)
                 .debug_selector(|| "bubble".into())
                 .absolute()
                 .top(px(4.))

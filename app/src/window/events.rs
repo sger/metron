@@ -6,12 +6,16 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use metron_model::{Event, EventKind};
 use metron_view::Clock;
+use metron_view::events::process_names;
 
-use super::SelectProcess;
 use super::spoken::{Press, Spoken};
+use super::tip::Tip;
+use super::{SelectProcess, menu};
 use crate::draw::{Ink, even_digits};
+use crate::history::Subject;
 use crate::icons::icon;
 use crate::model::Model;
+use crate::windows::ShowInTimeline;
 
 /// How high they can be.
 pub const HEIGHT: std::ops::RangeInclusive<f32> = 80.0..=400.0;
@@ -84,8 +88,28 @@ fn sentence(event: &Event, clock: &Clock) -> String {
     parts.collect::<Vec<_>>().join(", ")
 }
 
+/// Beside what one wants to look at more closely.
+fn to_timeline(subject: Subject, cx: &App) -> Stateful<Div> {
+    let title = "Show in Timeline";
+    div()
+        .id(title)
+        .debug_selector(|| "event in timeline".into())
+        .flex_none()
+        .child(icon("timeline", 12., cx.theme().muted_foreground))
+        .role(Role::Button)
+        .aria_label(title)
+        .on_press(move |_, window, cx| {
+            cx.stop_propagation();
+            window.dispatch_action(Box::new(ShowInTimeline(subject.clone())), cx);
+        })
+        .tip(move |_| Some(title.into()))
+}
+
 fn row(ix: usize, event: &Event, is_last: bool, clock: &Clock, cx: &App) -> Stateful<Div> {
     let grey = cx.theme().muted_foreground;
+    let subject = Subject::Moment(event.time_ms, process_names(event));
+    let is_notable = matches!(event.kind, EventKind::Spike | EventKind::Alert);
+    let look_closer = is_notable.then(|| to_timeline(subject.clone(), cx));
     let pid = event
         .pid
         .map(|pid| div().text_color(grey).child(pid.to_string()));
@@ -95,6 +119,11 @@ fn row(ix: usize, event: &Event, is_last: bool, clock: &Clock, cx: &App) -> Stat
         .w_full()
         .h(ROW)
         .pl_2()
+        .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+            cx.stop_propagation();
+            let entries = vec![menu::in_timeline(subject.clone())];
+            menu::native(entries).show(event.position, window, cx);
+        })
         .child(
             div()
                 .size_full()
@@ -128,12 +157,12 @@ fn row(ix: usize, event: &Event, is_last: bool, clock: &Clock, cx: &App) -> Stat
                 .children(pid.map(|p| p.flex_none()))
                 .child(
                     div()
-                        .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_color(grey)
                         .child(event.detail.clone()),
-                ),
+                )
+                .children(look_closer),
         )
         .map(|d| match target(event) {
             Some(_) => d.role(Role::Button).aria_label(sentence(event, clock)),

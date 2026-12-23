@@ -315,6 +315,43 @@ fn frame(cx: &mut HeadlessAppContext, window: AnyWindowHandle) {
     .expect("the window is open");
 }
 
+/// Presses at one place and lets go at another.
+fn drag(cx: &mut HeadlessAppContext, window: AnyWindowHandle, from: (f32, f32), to: (f32, f32)) {
+    let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+    let at = |(x, y): (f32, f32)| point(px(x), px(y));
+    let moved = |position, pressed_button| {
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            modifiers,
+            pressed_button,
+        })
+    };
+    let events = [
+        moved(at(from), None),
+        PlatformInput::MouseDown(MouseDownEvent {
+            position: at(from),
+            modifiers,
+            button,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        moved(at(to), Some(button)),
+        PlatformInput::MouseUp(MouseUpEvent {
+            position: at(to),
+            modifiers,
+            button,
+            click_count: 1,
+        }),
+    ];
+    for event in events {
+        cx.update_window(window, |_, window, cx| {
+            window.dispatch_event(event, cx);
+        })
+        .expect("the window is open");
+        frame(cx, window);
+    }
+}
+
 /// Clicks there, or lets the pointer rest until a tooltip comes.
 fn point_at(cx: &mut HeadlessAppContext, window: AnyWindowHandle, at: (f32, f32), clicks: bool) {
     let position = point(px(at.0), px(at.1));
@@ -760,21 +797,21 @@ fn draw_sources(p: &mut Pictures) {
 
 fn draw_timeline(p: &mut Pictures) {
     let usual = demo::history::source;
-    // As high as its part of the Swift app's picture.
-    let room = (1040., 340.);
+    let room = (1040., 640.);
+    // Just below the smallest window's edge.
+    let small = (760., 480.);
+    // Left of a name in the totals, and a time in the graphs of an hour.
+    const ROW: [f32; 5] = [417., 441., 465., 489., 513.];
+    fn at(minutes: f32) -> f32 {
+        12. + 972. * minutes / 60.
+    }
     p.timeline("timeline", &[LIGHT, DARK], room, usual, |_, _| ());
     p.timeline("timeline-week", &[LIGHT, DARK], room, usual, |cx, w| {
         point_at(cx, w, (207., 20.), true);
     });
-    p.timeline(
-        "timeline-day-small",
-        &[LIGHT],
-        (760., 452.),
-        usual,
-        |cx, w| {
-            point_at(cx, w, (129., 20.), true);
-        },
-    );
+    p.timeline("timeline-day-small", &[LIGHT], small, usual, |cx, w| {
+        point_at(cx, w, (129., 20.), true);
+    });
     // The pointer near the spike's mark.
     p.timeline("timeline-spike", &[LIGHT, DARK], room, usual, |cx, w| {
         point_at(cx, w, (476., 120.), false);
@@ -784,6 +821,84 @@ fn draw_timeline(p: &mut Pictures) {
         point_at(cx, w, (207., 20.), true);
         point_at(cx, w, (408., 20.), true);
     });
+    p.timeline("timeline-moment", &[LIGHT, DARK], room, usual, |cx, w| {
+        point_at(cx, w, (at(28.55), 120.), true);
+        point_at(cx, w, (at(28.55), 600.), false);
+        // Without the line its mark drew.
+        point_at(cx, w, (60., 152.), true);
+    });
+    p.timeline("timeline-moment-gap", &[LIGHT], room, usual, |cx, w| {
+        point_at(cx, w, (at(15.), 120.), true);
+    });
+    p.timeline("timeline-moment-small", &[LIGHT], small, usual, |cx, w| {
+        point_at(cx, w, (560., 120.), true);
+    });
+    p.timeline("timeline-range", &[LIGHT, DARK], room, usual, |cx, w| {
+        drag(cx, w, (at(34.02), 120.), (at(44.98), 120.));
+    });
+    p.timeline("timeline-lines", &[LIGHT, DARK], room, usual, |cx, w| {
+        for row in [ROW[0], ROW[1], ROW[4]] {
+            point_at(cx, w, (60., row), true);
+        }
+    });
+    p.timeline(
+        "timeline-lines-hover",
+        &[LIGHT, DARK],
+        room,
+        usual,
+        |cx, w| {
+            for row in &ROW[..2] {
+                point_at(cx, w, (60., *row), true);
+            }
+            point_at(cx, w, (632.5, 200.), false);
+        },
+    );
+    p.timeline("timeline-lines-small", &[LIGHT], small, usual, |cx, w| {
+        point_at(cx, w, (60., 393.), true);
+    });
+    p.timeline("timeline-alert", &[LIGHT], room, usual, |cx, w| {
+        point_at(cx, w, (at(38.), 120.), true);
+    });
+    p.timeline("timeline-gpu", &[LIGHT, DARK], room, usual, |cx, w| {
+        point_at(cx, w, (107., 59.), true);
+        for row in &ROW[..2] {
+            point_at(cx, w, (60., *row), true);
+        }
+    });
+    p.timeline("timeline-network-small", &[LIGHT], small, usual, |cx, w| {
+        point_at(cx, w, (171., 59.), true);
+        for row in [393., 417.] {
+            point_at(cx, w, (60., row), true);
+        }
+    });
+    p.timeline("timeline-week-lines", &[LIGHT], room, usual, |cx, w| {
+        point_at(cx, w, (207., 20.), true);
+        for row in &ROW[..2] {
+            point_at(cx, w, (60., *row), true);
+        }
+    });
+    p.timeline("timeline-moment-old", &[LIGHT], room, usual, |cx, w| {
+        point_at(cx, w, (207., 20.), true);
+        point_at(cx, w, (704., 120.), true);
+    });
+    p.timeline(
+        "timeline-recording",
+        &[LIGHT, DARK],
+        room,
+        usual,
+        |cx, w| {
+            point_at(cx, w, (960., 20.), true);
+        },
+    );
+    p.timeline(
+        "timeline-recording-small",
+        &[LIGHT],
+        small,
+        usual,
+        |cx, w| {
+            point_at(cx, w, (690., 20.), true);
+        },
+    );
     let nowhere = || Source {
         folder: "/nowhere".into(),
         ..demo::history::source()

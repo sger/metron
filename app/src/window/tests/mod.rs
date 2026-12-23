@@ -5,6 +5,7 @@ mod events;
 mod insights;
 mod inspector;
 mod menu_bar;
+mod moments;
 mod recording;
 mod settings;
 mod spoken;

@@ -7,8 +7,12 @@ use metron_view::{ProcessHistory, format};
 
 use super::parts;
 use crate::draw::{Ink, Line, even_digits, paint_line, points};
+use crate::history::Subject;
 use crate::look;
 use crate::model::{Inspected, Model};
+use crate::window::spoken::Press;
+use crate::window::tip::Tip;
+use crate::windows::ShowInTimeline;
 
 const SPAN: u64 = ProcessHistory::SPAN_MS;
 /// Between two of the dashed lines.
@@ -34,6 +38,39 @@ fn quarters(now_ms: u64) -> Vec<f32> {
         .step_by(STEP_MS as usize)
         .map(|at| (at - from) as f32 / SPAN as f32)
         .collect()
+}
+
+/// Leads to the hours and days before.
+fn to_timeline(model: &Model, inspected: &Inspected, cx: &App) -> Stateful<Div> {
+    let row = &inspected.row;
+    let names = model.arrangement.history_names(row.pid);
+    let mut names: Vec<String> = names.into_iter().map(str::to_owned).collect();
+    if names.is_empty() {
+        // It has ended.
+        names.push(row.name.clone());
+    }
+    let lines = if row.pid < 0 {
+        "its busiest processes"
+    } else {
+        "its line"
+    };
+    let help = format!("Draw {lines} over the recorded hours and days");
+    let title = "Show in Timeline";
+    div()
+        .id(title)
+        .debug_selector(|| title.into())
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .text_color(look::link(cx))
+        .cursor_pointer()
+        .child(title)
+        .role(Role::Link)
+        .aria_label(title)
+        .on_press(move |_, window, cx| {
+            let subject = Subject::Processes(names.clone());
+            window.dispatch_action(Box::new(ShowInTimeline(subject)), cx);
+        })
+        .tip(move |_| Some(help.clone()))
 }
 
 pub fn chart(model: &Model, inspected: &Inspected, cx: &App) -> Div {
@@ -145,7 +182,7 @@ pub fn chart(model: &Model, inspected: &Inspected, cx: &App) -> Div {
          tier's cores."
     );
     parts::section()
-        .child(parts::heading("CPU, last 60 s"))
+        .child(parts::heading("CPU, last 60 s").child(to_timeline(model, inspected, cx)))
         .children(row.cpu_pct.is_none().then(|| {
             let why = "macOS doesn't report CPU figures for this process without root.";
             parts::caption(why, cx)

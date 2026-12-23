@@ -34,7 +34,7 @@ impl Insights {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let width = |window: &Window| f32::from(window.viewport_size().width);
         let columns = TotalsColumn::live();
-        let totals = cx.new(|cx| Totals::new(columns, width(window), window, cx));
+        let totals = cx.new(|cx| Totals::new(columns, None, width(window), window, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
         let watch = vec![
             cx.subscribe(&search, |this, search, event, cx| {

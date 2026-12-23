@@ -73,7 +73,7 @@ fn the_search_ignores_case_and_spaces_around_it() {
 fn cells_say_nothing_instead_of_zero() {
     use TotalsColumn::*;
     let clock = Clock::default();
-    let texts = |row: &InsightRow| TotalsColumn::ALL.map(|c| c.cell(row, &clock));
+    let texts = |row: &InsightRow| TotalsColumn::ALL.map(|c| c.cell(row, &clock, false));
     let idle = texts(&row("shell", 0.));
     assert_eq!(idle, ["shell", "0:00.00", "0.0", "", "", "", "", "", ""]);
     let busy = InsightRow {
@@ -94,13 +94,18 @@ fn cells_say_nothing_instead_of_zero() {
     assert_eq!(said[7..], ["7", "6"]);
     assert_eq!(said[6], clock.time_with_seconds(0));
 
-    let peak = PeakCpu.tooltip(&busy, &clock).unwrap();
+    let peak = PeakCpu.tooltip(&busy, &clock, false).unwrap();
     assert_eq!(peak, format!("at {}", clock.time_with_seconds(0)));
-    let traffic = Network.tooltip(&busy, &clock).unwrap();
+    let traffic = Network.tooltip(&busy, &clock, false).unwrap();
     assert_eq!(traffic, "Received 3.0 MB, sent 1.0 MB");
     // A name can be cut off.
-    assert_eq!(Name.tooltip(&busy, &clock).unwrap(), "compiler");
-    assert_eq!(PeakCpu.tooltip(&row("shell", 0.), &clock), None);
+    assert_eq!(Name.tooltip(&busy, &clock, false).unwrap(), "compiler");
+    assert_eq!(PeakCpu.tooltip(&row("shell", 0.), &clock, false), None);
+
+    // Over several days a time alone says too little.
+    assert_eq!(LastSpike.cell(&busy, &clock, true), "1 Jan, 0:00");
+    let peak = PeakCpu.tooltip(&busy, &clock, true).unwrap();
+    assert_eq!(peak, "on 1 Jan 1970 at 0:00:00");
 }
 
 #[test]
@@ -108,4 +113,13 @@ fn the_live_table_leaves_out_what_is_only_read_now_and_then() {
     let live = TotalsColumn::live();
     assert_eq!(live.len(), 7);
     assert!(!live.contains(&TotalsColumn::GpuTime) && !live.contains(&TotalsColumn::Network));
+}
+
+#[test]
+fn the_graphs_figure_puts_its_own_column_first() {
+    use metron_model::history::Figure;
+    let first = |figure| TotalsOrder::by(figure).column;
+    assert_eq!(TotalsOrder::by(Figure::Cpu), TotalsOrder::default());
+    assert_eq!(first(Figure::Gpu), TotalsColumn::GpuTime);
+    assert_eq!(first(Figure::Network), TotalsColumn::Network);
 }

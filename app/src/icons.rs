@@ -68,6 +68,8 @@ icons!(
     "plus",
     "minus",
     "check",
+    "close",
+    "asleep",
     "cpu",
     "power",
     "not-recording",
