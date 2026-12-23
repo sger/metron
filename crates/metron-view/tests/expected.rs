@@ -1,7 +1,7 @@
-//! The same results as the Swift code this crate replaced in 0.3.0.
+//! Compares everything this crate makes of a set of invented processes with
+//! the saved results in `fixtures/expected.json`.
 //!
-//! That code wrote `fixtures/swift.json`: invented processes, and everything
-//! it made of them. It is gone, so after an intended change the file is
+//! The app before 0.3.0 wrote that file. After an intended change it is
 //! changed by hand.
 
 use std::collections::{BTreeSet, HashSet};
@@ -33,7 +33,7 @@ struct Recorded {
 
 static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
     let results: Value =
-        serde_json::from_str(include_str!("fixtures/swift.json")).expect("valid JSON");
+        serde_json::from_str(include_str!("fixtures/expected.json")).expect("valid JSON");
     let mut machine = results["machine"][0].clone();
     machine["processes"] = results["rows"].clone();
     let exited: Vec<ProcessRow> = read(&results["exited"]);
@@ -55,8 +55,8 @@ fn section(name: &str) -> &'static [Value] {
 }
 
 #[track_caller]
-fn expect<T: PartialEq + Debug + DeserializeOwned>(ours: T, swift: &Value, what: &str) {
-    assert_eq!(ours, read::<T>(swift), "{what}");
+fn expect<T: PartialEq + Debug + DeserializeOwned>(ours: T, expected: &Value, what: &str) {
+    assert_eq!(ours, read::<T>(expected), "{what}");
 }
 
 fn query(entry: &Value) -> Query {
@@ -125,8 +125,8 @@ fn lists() {
     }
 }
 
-fn titles(a: &Arrangement, swift: &Value, what: &str) {
-    for row in swift.as_array().into_iter().flatten() {
+fn titles(a: &Arrangement, expected: &Value, what: &str) {
+    for row in expected.as_array().into_iter().flatten() {
         let pid: i32 = read(&row[0]);
         let (title, shown) = (a.title(pid), a.shown(pid).expect("a row"));
         let ours = json!([
@@ -180,7 +180,7 @@ fn cells_and_their_tooltips() {
         .chain(RECORDED.exited.iter().map(Arc::as_ref))
         .collect();
     assert_eq!(rows.len(), section("cells").len());
-    for (row, swift) in rows.into_iter().zip(section("cells")) {
+    for (row, expected) in rows.into_iter().zip(section("cells")) {
         let shades = Column::ALL.map(|c| shade(c, row).to_string()).concat();
         let tooltips = Column::ALL.iter().filter_map(|&c| format::tooltip(c, row));
         let share = format::top_tier_share(row).map(|s| format::percent(s * 100.0));
@@ -192,14 +192,14 @@ fn cells_and_their_tooltips() {
             is_active(row),
             share,
         ]);
-        assert_eq!(&ours, swift, "{row:?}");
+        assert_eq!(&ours, expected, "{row:?}");
     }
 }
 
 #[test]
 fn columns_and_presets() {
     assert_eq!(section("columns").len(), Column::ALL.len());
-    for (column, swift) in Column::ALL.into_iter().zip(section("columns")) {
+    for (column, expected) in Column::ALL.into_iter().zip(section("columns")) {
         let ours = json!([
             column,
             column.title(None),
@@ -210,12 +210,12 @@ fn columns_and_presets() {
             column.default_ascending(),
             column.is_numeric(),
         ]);
-        assert_eq!(&ours, swift);
+        assert_eq!(&ours, expected);
     }
-    for (preset, swift) in Preset::ALL.into_iter().zip(section("presets")) {
+    for (preset, expected) in Preset::ALL.into_iter().zip(section("presets")) {
         let mut ours = vec![json!(preset.title())];
         ours.extend(preset.columns().iter().map(|c| json!(c)));
-        assert_eq!(&json!(ours), swift);
+        assert_eq!(&json!(ours), expected);
     }
 }
 
@@ -235,12 +235,12 @@ fn totals_above_the_columns() {
         ours.push(column_totals(s, a.matched_count(), a.matched()));
     }
     assert_eq!(ours.len(), section("totals").len());
-    for (ours, swift) in ours.iter().zip(section("totals")) {
+    for (ours, expected) in ours.iter().zip(section("totals")) {
         let ours: Vec<Value> = ours
             .iter()
             .map(|(column, total)| json!([column, total.text, total.note]))
             .collect();
-        assert_eq!(&json!(ours), swift);
+        assert_eq!(&json!(ours), expected);
     }
 }
 
@@ -259,13 +259,13 @@ fn tiles_and_who_is_busiest() {
         Tile::Power,
     ];
     assert_eq!(tiles.len(), section("tiles").len());
-    for (tile, swift) in tiles.into_iter().zip(section("tiles")) {
+    for (tile, expected) in tiles.into_iter().zip(section("tiles")) {
         let top = top_processes(&s.processes, 12, |r| tile.share(r, s));
         let ours: Vec<String> = top
             .iter()
             .map(|(row, share)| format!("{} {}", row.pid, tile.share_text(*share)))
             .collect();
-        expect(ours, swift, &format!("{tile:?}"));
+        expect(ours, expected, &format!("{tile:?}"));
     }
 
     let names: Vec<String> = busiest_names(&s.processes, 12)
@@ -340,9 +340,9 @@ fn what_works() {
     };
     let snapshots = [machine, refused, off, partly];
     assert_eq!(snapshots.len(), section("sources").len());
-    for (s, swift) in snapshots.iter().zip(section("sources")) {
+    for (s, expected) in snapshots.iter().zip(section("sources")) {
         let ours = SourceReport::new(s, &topology).text(machine_text);
-        expect(ours, swift, "sources");
+        expect(ours, expected, "sources");
     }
 }
 

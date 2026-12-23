@@ -77,7 +77,7 @@ pub fn line_ink(slot: usize, cx: &App) -> Hsla {
     rgb(if cx.theme().is_dark() { dark } else { light }).into()
 }
 
-/// The upper end of a bar, as SwiftUI's `Color.gradient` makes it.
+/// The upper end of a bar: a little lighter than its colour.
 pub fn lighter(color: Hsla) -> Hsla {
     let c = Rgba::from(color);
     let up = |v: f32| ((v + (1.0 - v) * 0.18) * 1.08).min(1.0);

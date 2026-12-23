@@ -1,7 +1,5 @@
 //! Made-up data, for the tests and for `-demo`: an invented Mac, user and
-//! processes, the same as in the pictures
-//! (`MetronSnapshotTests/Fixtures.swift`), so that both can be laid side by
-//! side. Nothing here comes from a real machine.
+//! processes. Nothing here comes from a real machine.
 
 pub mod history;
 

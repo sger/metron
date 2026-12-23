@@ -49,7 +49,7 @@ cd app && cargo clippy --all-targets -- -D warnings
 3. **Check the app from the DMG by hand**, using the list below.
 4. **Publish:** tag `v<version>` and create a GitHub release with the DMG and its checksum. Use `release-notes.md` as the notes. The crates aren't published to crates.io.
 
-`swift scripts/make-icon.swift` draws the app icon again and saves it in `app/Metron.iconset`.
+The app icon is in `app/Metron.iconset`, in every size macOS needs.
 
 ### What to check by hand
 
