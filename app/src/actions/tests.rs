@@ -443,6 +443,7 @@ fn show(row: &ProcessRow, model: &mut Model) {
     let tick = Tick {
         snapshot,
         events: vec![],
+        alerts: vec![],
         thermal: None,
         recording: None,
     };

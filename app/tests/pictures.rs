@@ -16,16 +16,20 @@ use std::time::Duration;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{
-    AnyWindowHandle, AppContext, HeadlessAppContext, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, PlatformTextSystem, point, px,
-    size,
+    AnyWindowHandle, App, AppContext, Entity, HeadlessAppContext, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, PlatformTextSystem,
+    Render, Window, point, px, size,
 };
 use image::RgbaImage;
 use metron_app::actions::{Refusal, Target, confirmation, dialog, explanation};
 use metron_app::feed::Recording;
 use metron_app::model::Model;
-use metron_app::{demo, icons, look, window::Main};
+use metron_app::recorder::Recorder;
+use metron_app::settings::SettingsTab;
+use metron_app::window::{Main, Settings};
+use metron_app::{demo, icons, look, recorder};
 use metron_sampler::{BatteryInfo, CpuPowerSource, ThermalState};
+use metron_view::agent::{AgentState, AgentStatus, AppLocation};
 use metron_view::{Column, Layout, Preset, Scope, Tile, TileKind};
 
 const DARK: ThemeMode = ThemeMode::Dark;
@@ -62,20 +66,71 @@ impl Pictures {
         change: impl Fn(&mut Model),
         act: fn(&mut HeadlessAppContext, AnyWindowHandle),
     ) {
+        self.each(name, modes, |this, mode| {
+            this.draw(
+                mode,
+                room,
+                |window, cx| {
+                    let model = cx.new(|_| {
+                        let mut model = demo::filled();
+                        change(&mut model);
+                        model
+                    });
+                    cx.new(|cx| Main::new(model, window, cx))
+                },
+                act,
+            )
+        });
+    }
+
+    /// The settings, of which `change` chooses the part.
+    fn settings(
+        &mut self,
+        name: &str,
+        modes: &[ThemeMode],
+        change: impl Fn(&mut Model),
+        recorder: impl Fn() -> Recorder,
+    ) {
+        let room = (Settings::SIZE.width.into(), Settings::SIZE.height.into());
+        let name = format!("settings-{name}");
+        self.each(&name, modes, |this, mode| {
+            this.draw(
+                mode,
+                room,
+                |window, cx| {
+                    let model = cx.new(|_| {
+                        let mut model = demo::filled();
+                        change(&mut model);
+                        model
+                    });
+                    let recorder = cx.new(|_| recorder());
+                    cx.new(|cx| Settings::new(model, recorder, window, cx))
+                },
+                |_, _| (),
+            )
+        });
+    }
+
+    fn each(
+        &mut self,
+        name: &str,
+        modes: &[ThemeMode],
+        draw: impl Fn(&Self, ThemeMode) -> RgbaImage,
+    ) {
         for &mode in modes {
             let name = format!("{name}.{}", if mode == DARK { "dark" } else { "light" });
             if self.words.is_empty() || self.words.iter().any(|w| name.contains(w.as_str())) {
-                let picture = self.draw(mode, room, &change, act);
+                let picture = draw(self, mode);
                 self.compare(&name, &picture);
             }
         }
     }
 
-    fn draw(
+    fn draw<V: Render>(
         &self,
         mode: ThemeMode,
         room: (f32, f32),
-        change: &impl Fn(&mut Model),
+        view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
         act: fn(&mut HeadlessAppContext, AnyWindowHandle),
     ) -> RgbaImage {
         let assets = Arc::new(icons::Assets);
@@ -87,14 +142,7 @@ impl Pictures {
             Theme::change(mode, None, cx);
             look::apply(cx);
         });
-        let model = cx.new(|_| {
-            let mut model = demo::filled();
-            change(&mut model);
-            model
-        });
-        let opened = cx.open_window(size(px(room.0), px(room.1)), |window, cx| {
-            cx.new(|cx| Main::new(model, window, cx))
-        });
+        let opened = cx.open_window(size(px(room.0), px(room.1)), view);
         let window = opened.expect("a window in memory").into();
         // Pictures of apps come with the second frame.
         frame(&mut cx, window);
@@ -190,6 +238,7 @@ fn draw_all(p: &mut Pictures) {
     draw_status(p);
     draw_inspector(p);
     draw_events(p);
+    draw_settings(p);
     p.window("list-flat", &[LIGHT, DARK], list, |m| {
         without_graph(m);
         m.change(|s| s.layout = Layout::Flat);
@@ -460,6 +509,56 @@ fn draw_events(p: &mut Pictures) {
     });
 }
 
+fn draw_settings(p: &mut Pictures) {
+    fn show(tab: SettingsTab) -> impl Fn(&mut Model) {
+        move |m| {
+            m.change(|s| (s.settings_tab, s.alert_rules) = (tab, demo::alert_rules()));
+        }
+    }
+    let usual = || demo::recorder(demo::recorder_status());
+    p.settings("general", &[LIGHT, DARK], show(SettingsTab::General), usual);
+    p.settings("alerts", &[LIGHT, DARK], show(SettingsTab::Alerts), usual);
+    let recording = || show(SettingsTab::Recording);
+    p.settings("recording", &[LIGHT, DARK], recording(), usual);
+    let off = || AgentStatus {
+        state: AgentState::Off,
+        installed: false,
+        history_bytes: 0,
+        first_record_ms: None,
+        ..demo::recorder_status()
+    };
+    p.settings("recording-off", &[LIGHT], recording(), || {
+        demo::recorder(off())
+    });
+    p.settings("recording-not-installed", &[LIGHT], recording(), || {
+        let mut recorder = demo::recorder(off());
+        recorder.location = AppLocation::Temporary;
+        recorder
+    });
+    // The recorder of the app that this one is to replace.
+    p.settings("recording-only-shown", &[LIGHT], recording(), || {
+        let mut recorder = demo::recorder(demo::recorder_status());
+        recorder.can_change = false;
+        recorder
+    });
+    let full = "can't write the history: No space left on device (os error 28)";
+    for (name, state, error) in [
+        ("stopped", AgentState::Stopped, None),
+        ("waiting", AgentState::Waiting, None),
+        ("failing", AgentState::Recording, Some(full.to_owned())),
+    ] {
+        let name = format!("recording-{name}");
+        p.settings(&name, &[LIGHT], recording(), || {
+            demo::recorder(AgentStatus {
+                state,
+                error: error.clone(),
+                history_bytes: 820_000,
+                ..demo::recorder_status()
+            })
+        });
+    }
+}
+
 fn draw_status(p: &mut Pictures) {
     let without_graph = |m: &mut Model| m.change(|s| s.shows_graph = false);
     p.window("status-recording", &[LIGHT, DARK], (1600., 200.), |m| {
@@ -525,6 +624,10 @@ fn check_dialogs() {
     let force = dialog(confirmation(&target, true));
     let keys = [button("Force Quit", ""), button("Cancel", "\r")];
     assert_eq!(force.buttons, keys);
+    let history = dialog(recorder::confirmation());
+    assert_eq!(history.title, "Delete the recorded history?");
+    let keys = [button("Delete History", ""), button("Cancel", "\r")];
+    assert_eq!(history.buttons, keys);
     let why = dialog(explanation(&Refusal::Gone, "Orbit", "paused"));
     assert_eq!(why.title, "“Orbit” can’t be paused");
     assert_eq!(why.text, "It has already ended.");

@@ -2,6 +2,7 @@
 //! window or a recording runs, every three otherwise. Also what the user
 //! asks of the feed, which is away while it takes one.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -11,7 +12,7 @@ use metron_view::{SamplingPace, TickSchedule};
 
 use crate::feed::Feed;
 use crate::model::Model;
-use crate::sys;
+use crate::{notices, sys};
 
 /// Where recordings go, and how the user gets to see them.
 pub struct Shelf {
@@ -38,10 +39,20 @@ pub fn now_ms() -> u64 {
     now.map_or(0, |d| d.as_millis() as u64)
 }
 
+/// A window that needs samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Viewer {
+    Main,
+}
+
 pub struct Sampling {
     model: Entity<Model>,
-    /// Away while it takes a sample.
+    demo: bool,
+    /// Away while it takes a sample, and gone while nobody needs any.
     feed: Option<Feed>,
+    is_busy: bool,
+    /// The open windows, and whether any part of them can be seen.
+    viewers: BTreeMap<Viewer, bool>,
     schedule: TickSchedule,
     audience: Audience,
     shelf: Shelf,
@@ -55,20 +66,12 @@ pub struct Sampling {
 
 impl Sampling {
     pub fn new(model: Entity<Model>, demo: bool, shelf: Shelf, cx: &mut Context<Self>) -> Self {
-        let work = cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let feed = cx.background_spawn(async move { Feed::new(demo) }).await;
-            let _ = this.update(cx, |this, cx| match feed {
-                Ok(feed) => {
-                    this.feed = Some(feed);
-                    this.schedule = TickSchedule::new(cx.background_executor().now());
-                    this.go_on(cx);
-                }
-                Err(e) => this.fail(&e, cx),
-            });
-        });
-        Self {
+        let mut sampling = Self {
             model,
+            demo,
             feed: None,
+            is_busy: false,
+            viewers: BTreeMap::from([(Viewer::Main, true)]),
             schedule: TickSchedule::new(cx.background_executor().now()),
             audience: Audience {
                 visible: true,
@@ -77,24 +80,63 @@ impl Sampling {
             shelf,
             wants_recording: false,
             nap: Task::ready(()),
-            work,
-        }
+            work: Task::ready(()),
+        };
+        sampling.start(cx);
+        sampling
     }
 
-    /// Whether any part of the window can be seen.
-    pub fn seen(&mut self, is_seen: bool, cx: &mut Context<Self>) {
-        if is_seen == self.audience.visible {
+    fn start(&mut self, cx: &mut Context<Self>) {
+        self.is_busy = true;
+        let demo = self.demo;
+        self.work = cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let feed = cx.background_spawn(async move { Feed::new(demo) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.is_busy = false;
+                match feed {
+                    Ok(feed) => {
+                        this.feed = Some(feed);
+                        this.schedule = TickSchedule::new(cx.background_executor().now());
+                        this.go_on(cx);
+                    }
+                    Err(e) => this.fail(&e, cx),
+                }
+            });
+        });
+    }
+
+    /// Whether any part of an open window can be seen.
+    pub fn seen(&mut self, viewer: Viewer, is_seen: bool, cx: &mut Context<Self>) {
+        if self.viewers.insert(viewer, is_seen) == Some(is_seen) {
             return;
         }
-        (self.audience.visible, self.audience.hidden) = (is_seen, !is_seen);
         if is_seen {
             self.schedule.hurry();
             self.model.update(cx, |model, cx| {
-                model.look_again();
+                if viewer == Viewer::Main {
+                    model.look_again();
+                }
                 cx.notify();
             });
         }
+        self.count_viewers(cx);
+    }
+
+    /// The window has been closed.
+    pub fn closed(&mut self, viewer: Viewer, cx: &mut Context<Self>) {
+        if self.viewers.remove(&viewer).is_some() {
+            self.count_viewers(cx);
+        }
+    }
+
+    fn count_viewers(&mut self, cx: &mut Context<Self>) {
+        self.audience.visible = self.viewers.values().any(|is_seen| *is_seen);
+        self.audience.hidden = !self.audience.visible && !self.viewers.is_empty();
         self.wait(cx);
+    }
+
+    fn sees(&self, viewer: Viewer) -> bool {
+        self.viewers.get(&viewer) == Some(&true)
     }
 
     /// Starts a recording, or stops the one that runs and shows its files.
@@ -117,6 +159,7 @@ impl Sampling {
         let stamp = self.model.read(cx).clock.file_stamp(now);
         let folder = self.shelf.folder.clone();
         self.nap = Task::ready(());
+        self.is_busy = true;
         self.work = cx.spawn(async move |this, cx: &mut AsyncApp| {
             let change = async move {
                 let recording = if stops {
@@ -128,7 +171,7 @@ impl Sampling {
             };
             let (feed, recording) = cx.background_spawn(change).await;
             let _ = this.update(cx, |this, cx| {
-                this.feed = Some(feed);
+                (this.feed, this.is_busy) = (Some(feed), false);
                 this.model.update(cx, |model, cx| {
                     match recording {
                         Ok(Some(ended)) if stops => {
@@ -155,9 +198,17 @@ impl Sampling {
 
     fn wait(&mut self, cx: &mut Context<Self>) {
         // While a sample is taken, `sample` goes on from there.
-        let (Some(_), Some(pace)) = (&self.feed, SamplingPace::new(self.audience)) else {
+        if self.is_busy {
+            return;
+        }
+        let Some(pace) = SamplingPace::new(self.audience) else {
+            // Its figures would be old when somebody needs them again.
+            (self.feed, self.nap) = (None, Task::ready(()));
             return;
         };
+        if self.feed.is_none() {
+            return self.start(cx);
+        }
         let due = self.schedule.due(pace.interval());
         let pause = due.saturating_duration_since(cx.background_executor().now());
         self.nap = cx.spawn(async move |this, cx: &mut AsyncApp| {
@@ -172,23 +223,30 @@ impl Sampling {
         };
         let now = cx.background_executor().now();
         self.schedule.ticked(now, pace.interval());
-        let request = match pace {
-            SamplingPace::Live => self.model.read(cx).request(),
-            SamplingPace::Background(_) => Default::default(),
+        self.is_busy = true;
+        let request = if self.sees(Viewer::Main) {
+            self.model.read(cx).request()
+        } else {
+            Default::default()
         };
+        let rules = self.model.read(cx).settings().alert_rules.clone();
         self.work = cx.spawn(async move |this, cx: &mut AsyncApp| {
             let sample = async move {
+                feed.set_rules(rules);
                 let tick = feed.tick(request);
                 (feed, tick)
             };
             let (feed, tick) = cx.background_spawn(sample).await;
             let _ = this.update(cx, |this, cx| {
-                this.feed = Some(feed);
+                (this.feed, this.is_busy) = (Some(feed), false);
                 match tick {
                     Ok(tick) => {
-                        let is_seen = this.audience.visible;
+                        let (lists, is_seen) = (this.sees(Viewer::Main), this.audience.visible);
+                        for alert in tick.alerts.iter().filter(|a| a.notify) {
+                            notices::post(&alert.event, cx);
+                        }
                         this.model.update(cx, |model, cx| {
-                            model.apply(tick, is_seen);
+                            model.apply(tick, lists);
                             // Redrawing what is hidden costs as much as on screen.
                             if is_seen {
                                 cx.notify();

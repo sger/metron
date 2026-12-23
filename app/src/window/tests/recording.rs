@@ -10,7 +10,7 @@ use metron_model::EventKind;
 
 use super::{click, main_window, open};
 use crate::model::Model;
-use crate::sampling::{Sampling, Shelf};
+use crate::sampling::{Sampling, Shelf, Viewer};
 use crate::testing::Folder;
 
 /// The window, with samples coming in.
@@ -112,7 +112,7 @@ fn a_hidden_window_records_every_second(cx: &mut TestAppContext) {
     };
     pass(1, cx);
     assert_eq!(samples(cx, 6), 6);
-    sampling.update(cx, |s, cx| s.seen(false, cx));
+    sampling.update(cx, |s, cx| s.seen(Viewer::Main, false, cx));
     pass(3, cx);
     assert_eq!(samples(cx, 6), 2, "every three seconds");
     sampling.update(cx, |s, cx| s.toggle_recording(cx));

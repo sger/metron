@@ -7,8 +7,8 @@
 mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::{
-    Processes, app_icon, ask, clock, dialog, reveal, show_about, signature, signature_problem,
-    watch_front_app,
+    Processes, allow_notices, app_icon, ask, clock, dialog, reveal, show_about, signature,
+    signature_problem, watch_front_app,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -26,6 +26,8 @@ mod other {
     }
 
     pub fn show_about() {}
+
+    pub fn allow_notices() {}
 
     pub struct FrontApp {
         pub pid: i32,
@@ -98,6 +100,6 @@ mod other {
 }
 #[cfg(not(target_os = "macos"))]
 pub use other::{
-    Processes, app_icon, ask, clock, dialog, reveal, show_about, signature, signature_problem,
-    watch_front_app,
+    Processes, allow_notices, app_icon, ask, clock, dialog, reveal, show_about, signature,
+    signature_problem, watch_front_app,
 };

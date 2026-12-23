@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use metron_model::AlertRule;
 use metron_view::{Column, Layout, Preset, Scope, TileKind};
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +34,29 @@ pub struct Settings {
     /// What the user chose; see [`metron_view::ColumnWidths`].
     pub widths: BTreeMap<Column, f64>,
     pub window: Option<Frame>,
+    pub alert_rules: Vec<AlertRule>,
+    /// Which part of the settings window was shown last.
+    pub settings_tab: SettingsTab,
+    pub theme: ThemeChoice,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThemeChoice {
+    /// As the system is, also when that changes.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Alerts,
+    Recording,
 }
 
 /// Where the window was, from the upper left corner of its screen.
@@ -66,6 +90,9 @@ impl Default for Settings {
             hidden_columns: BTreeSet::new(),
             widths: BTreeMap::new(),
             window: None,
+            alert_rules: vec![],
+            settings_tab: SettingsTab::default(),
+            theme: ThemeChoice::default(),
         };
         settings.show_columns(Preset::Essential);
         settings

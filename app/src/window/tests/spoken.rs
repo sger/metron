@@ -11,12 +11,12 @@ use crate::model::Model;
 
 /// Something that is read out.
 #[derive(Debug)]
-struct Node {
-    role: String,
-    label: String,
-    value: String,
-    toggled: Option<String>,
-    can_click: bool,
+pub struct Node {
+    pub role: String,
+    pub label: String,
+    pub value: String,
+    pub toggled: Option<String>,
+    pub can_click: bool,
 }
 
 impl Node {
@@ -27,7 +27,7 @@ impl Node {
     }
 }
 
-fn nodes(cx: &mut VisualTestContext) -> Vec<Node> {
+pub fn nodes(cx: &mut VisualTestContext) -> Vec<Node> {
     let json = cx.update(|window, _| window.debug_a11y_tree_json());
     let tree: Value = serde_json::from_str(&json.expect("a tree")).expect("JSON");
     if let Ok(file) = std::env::var("METRON_SPOKEN") {
@@ -58,7 +58,7 @@ fn heard(cx: &mut TestAppContext) -> (Entity<Model>, &mut VisualTestContext) {
     (model, cx)
 }
 
-fn redraw(cx: &mut VisualTestContext) {
+pub fn redraw(cx: &mut VisualTestContext) {
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
 }

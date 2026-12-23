@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Result;
-use metron_model::{Event, Monitor};
+use metron_model::{AlertFiring, AlertRule, Event, Monitor};
 use metron_sampler::record::{Session, Summary};
 use metron_sampler::{Extras, Sampler, Snapshot, ThermalState, thermal_state};
 
@@ -23,6 +23,7 @@ pub struct Request {
 pub struct Tick {
     pub snapshot: Snapshot,
     pub events: Vec<Event>,
+    pub alerts: Vec<AlertFiring>,
     pub thermal: Option<ThermalState>,
     pub recording: Option<Recording>,
 }
@@ -79,7 +80,7 @@ impl Recorder {
 enum Source {
     Live(Box<Sampler>, Box<Monitor>),
     /// Made-up data, by the second.
-    Demo(i64),
+    Demo(i64, Box<Monitor>),
 }
 
 pub struct Feed {
@@ -91,7 +92,7 @@ impl Feed {
     /// Takes about 120 ms.
     pub fn new(demo: bool) -> Result<Self> {
         let source = if demo {
-            Source::Demo(0)
+            Source::Demo(0, Box::default())
         } else {
             Source::Live(Box::new(Sampler::new()?), Box::default())
         };
@@ -103,9 +104,11 @@ impl Feed {
         // A recording has everything, whatever the window shows.
         let records = self.recorder.as_ref().is_some_and(|r| r.session.is_some());
         let mut tick = match &mut self.source {
-            Source::Demo(second) => {
+            Source::Demo(second, monitor) => {
                 *second += 1;
-                demo::tick(*second)
+                let mut tick = demo::tick(*second);
+                tick.alerts = monitor.ingest(&tick.snapshot).alerts;
+                tick
             }
             Source::Live(sampler, monitor) => {
                 let every_tick = |on: bool| (on || records).then_some(Duration::ZERO);
@@ -114,8 +117,10 @@ impl Feed {
                     process_network: every_tick(request.network),
                 });
                 let snapshot = sampler.tick()?;
+                let found = monitor.ingest(&snapshot);
                 Tick {
-                    events: monitor.ingest(&snapshot).events,
+                    events: found.events,
+                    alerts: found.alerts,
                     snapshot,
                     thermal: thermal_state(),
                     recording: None,
@@ -127,6 +132,12 @@ impl Feed {
             tick.recording = Some(recorder.state.clone());
         }
         Ok(tick)
+    }
+
+    /// What to watch for from the next sample on.
+    pub fn set_rules(&mut self, rules: Vec<AlertRule>) {
+        let (Source::Live(_, monitor) | Source::Demo(_, monitor)) = &mut self.source;
+        monitor.set_rules(rules);
     }
 
     /// Writes two files into `folder` from now on. `stamp` is part of their

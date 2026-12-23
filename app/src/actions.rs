@@ -155,6 +155,15 @@ pub enum Answer {
     /// Force Quit or cancel. Return cancels: it must not end something for
     /// good.
     ForceQuit,
+    /// Delete the recorder's history or cancel. Return cancels.
+    DeleteHistory,
+}
+
+impl Answer {
+    /// It can't be undone.
+    pub fn is_final(self) -> bool {
+        matches!(self, Self::ForceQuit | Self::DeleteHistory)
+    }
 }
 
 /// A dialog as the system would show it.

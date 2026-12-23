@@ -25,13 +25,14 @@ fn alert(question: &Question, main: MainThreadMarker) -> Retained<NSAlert> {
         Answer::Fine => return alert,
         Answer::Quit => "Quit",
         Answer::ForceQuit => "Force Quit",
+        Answer::DeleteHistory => "Delete History",
     };
-    let quit = alert.addButtonWithTitle(&text(title));
+    let agree = alert.addButtonWithTitle(&text(title));
     let cancel = alert.addButtonWithTitle(&text("Cancel"));
-    if question.answer == Answer::ForceQuit {
-        quit.setHasDestructiveAction(true);
+    if question.answer.is_final() {
+        agree.setHasDestructiveAction(true);
         // Return must not end something for good.
-        quit.setKeyEquivalent(&text(""));
+        agree.setKeyEquivalent(&text(""));
         cancel.setKeyEquivalent(&text("\r"));
     }
     alert

@@ -555,6 +555,12 @@ impl Model {
 
     // Events and recordings
 
+    /// The background recorder is installed but needs the user's help.
+    pub fn note_stopped_recorder(&mut self, now_ms: u64) {
+        let detail = "see Settings › Recording".to_owned();
+        self.note_recording(now_ms, "Background recording needs attention", detail);
+    }
+
     /// Something happened that no sample shows.
     pub fn note(&mut self, event: Event) {
         self.events.append([event]);
@@ -640,6 +646,7 @@ impl Model {
         self.history.append(&snapshot, &self.pinned());
         self.process_history.append(&snapshot);
         self.events.append(tick.events);
+        self.events.append(tick.alerts.into_iter().map(|a| a.event));
         self.follow_thermal(tick.thermal, snapshot.taken_at_ms);
         self.follow_recording(tick.recording, snapshot.taken_at_ms);
         self.error = None;

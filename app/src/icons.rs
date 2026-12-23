@@ -61,6 +61,11 @@ icons!(
     "quit",
     "action",
     "paused",
+    "gear",
+    "bell",
+    "plus",
+    "minus",
+    "check",
 );
 
 /// The own icons, then GPUI Kit's.

@@ -104,6 +104,11 @@ impl Clock {
         format!("{}{comma} {}", self.day_and_month(date), date.year())
     }
 
+    /// "14 Jan 2026 at 10:05".
+    pub fn date_and_time(&self, time_ms: u64) -> String {
+        format!("{} at {}", self.date(time_ms), self.time(time_ms))
+    }
+
     /// "Wed".
     pub fn weekday(&self, time_ms: u64) -> &'static str {
         weekday(self.at(time_ms).date())

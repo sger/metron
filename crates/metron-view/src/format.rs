@@ -203,6 +203,19 @@ pub fn bytes(b: u64) -> String {
     format!("{v:.1} {unit}")
 }
 
+/// How large a file is, as Finder writes it: `820 kB`, `48.3 MB`, `1.25 GB`.
+pub fn file_size(b: u64) -> String {
+    let b = b as f64;
+    let (size, digits, unit) = match b {
+        _ if b < 999_500. => return format!("{:.0} kB", (b / 1e3).ceil()),
+        _ if b < 999.95e6 => (b / 1e6, 1, "MB"),
+        _ => (b / 1e9, 2, "GB"),
+    };
+    let text = format!("{size:.digits$}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{text} {unit}")
+}
+
 pub fn bytes_per_s(v: f64) -> String {
     if v < 0.5 {
         "0".to_owned()

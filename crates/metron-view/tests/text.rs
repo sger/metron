@@ -155,6 +155,21 @@ mod cells {
     }
 
     #[test]
+    fn files_are_as_large_as_in_finder() {
+        let sizes = [
+            (1, "1 kB"),
+            (820_000, "820 kB"),
+            (999_600, "1 MB"),
+            (48_300_000, "48.3 MB"),
+            (999_960_000, "1 GB"),
+            (1_250_000_000, "1.25 GB"),
+        ];
+        for (bytes, text) in sizes {
+            assert_eq!(format::file_size(bytes), text);
+        }
+    }
+
+    #[test]
     fn bytes_use_binary_units() {
         assert_eq!(format::bytes(512), "512 B");
         assert_eq!(format::bytes(1536), "1.5 KB");

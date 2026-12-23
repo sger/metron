@@ -11,6 +11,7 @@ mod menu;
 mod moment;
 mod place;
 mod rows;
+mod settings;
 mod spoken;
 mod status;
 #[cfg(test)]
@@ -27,11 +28,12 @@ use gpui_kit::component::table::{TableDelegate, TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::*;
 
-use crate::actions::{Background, Question, State};
+use crate::actions::{Actions, Background, Question, State};
 use crate::look;
 use crate::menus::{self, Checks};
 use crate::model::{Line, Model};
-use crate::sampling::{Sampling, now_ms};
+use crate::sampling::{Sampling, Viewer, now_ms};
+use crate::settings::ThemeChoice;
 use crate::sys;
 use events::Events;
 use graph::Graph;
@@ -48,6 +50,7 @@ use status::Status;
 use tiles::Tiles;
 
 pub use place::{options, place};
+pub use settings::Settings;
 
 /// How high graph and tiles can be.
 const GRAPH: std::ops::RangeInclusive<f32> = 150.0..=320.0;
@@ -96,6 +99,49 @@ pub struct Main {
     /// What the menu bar says.
     checks: Option<Checks>,
     watch: Vec<Subscription>,
+}
+
+/// Shows a dialog; `agreed` runs if the user does.
+fn ask<T: 'static>(
+    actions: Actions,
+    question: Question,
+    agreed: impl FnOnce(&mut T, &mut Context<T>) + 'static,
+    cx: &mut Context<T>,
+) {
+    // Not from in here: macOS draws the window while the dialog opens, and
+    // the app would still be busy with this click.
+    cx.spawn(async move |this, cx: &mut AsyncApp| {
+        let app = cx.clone();
+        actions.show(question, move |agrees| {
+            if agrees {
+                app.spawn(async move |cx| this.update(cx, agreed)).detach();
+            }
+        });
+    })
+    .detach();
+}
+
+/// Light and dark as the system has it, unless the user chose one.
+fn follow_appearance<T: 'static>(
+    model: &Entity<Model>,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> Subscription {
+    let model = model.clone();
+    cx.observe_window_appearance(window, move |_, window, cx| {
+        if model.read(cx).settings().theme == ThemeChoice::System {
+            Theme::sync_system_appearance(Some(window), cx);
+            look::apply(cx);
+        }
+    })
+}
+
+/// What the menus do to any window.
+fn window_actions(root: Div) -> Div {
+    root.on_action(|_: &menus::CloseWindow, window, _| window.remove_window())
+        .on_action(|_: &menus::Minimize, window, _| window.minimize_window())
+        .on_action(|_: &menus::Zoom, window, _| window.zoom_window())
+        .on_action(|_: &menus::FullScreen, window, _| window.toggle_fullscreen())
 }
 
 impl Main {
@@ -165,12 +211,11 @@ impl Main {
     ) {
         self.sampling = Some(sampling.clone());
         let seen = cx.observe_window_visibility(window, move |_, visibility, _, cx| {
-            sampling.update(cx, |s, cx| s.seen(visibility.is_visible(), cx));
+            sampling.update(cx, |s, cx| {
+                s.seen(Viewer::Main, visibility.is_visible(), cx)
+            });
         });
-        let appearance = cx.observe_window_appearance(window, |_, window, cx| {
-            Theme::sync_system_appearance(Some(window), cx);
-            look::apply(cx);
-        });
+        let appearance = follow_appearance(&self.model, window, cx);
         // Whoever changed how times are written comes back from the settings.
         let active = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -592,17 +637,7 @@ impl Main {
         cx: &mut Context<Self>,
     ) {
         let actions = self.model.read(cx).actions.clone();
-        // Not from in here: macOS draws the window while the dialog opens,
-        // and the app would still be busy with this click.
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let app = cx.clone();
-            actions.show(question, move |agrees| {
-                if agrees {
-                    app.spawn(async move |cx| this.update(cx, agreed)).detach();
-                }
-            });
-        })
-        .detach();
+        ask(actions, question, agreed, cx);
     }
 
     fn actions(&self, root: Div, cx: &mut Context<Self>) -> Div {
@@ -699,10 +734,6 @@ impl Main {
         .on_action(cx.listener(|this, _: &menus::ScrollDown, _, cx| {
             this.scroll(|seen, _| seen.end.saturating_sub(1), cx);
         }))
-        .on_action(|_: &menus::CloseWindow, window, _| window.remove_window())
-        .on_action(|_: &menus::Minimize, window, _| window.minimize_window())
-        .on_action(|_: &menus::Zoom, window, _| window.zoom_window())
-        .on_action(|_: &menus::FullScreen, window, _| window.toggle_fullscreen())
     }
 }
 
@@ -738,7 +769,7 @@ impl Render for Main {
             .child(cached(&self.rows, rows, window))
             .children(events)
             .child(cached(&self.status, status, window));
-        self.actions(div().track_focus(&self.focus), cx)
+        self.actions(window_actions(div().track_focus(&self.focus)), cx)
             .size_full()
             .flex()
             .flex_col()

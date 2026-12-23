@@ -36,5 +36,7 @@ cat >"$APP/Contents/Info.plist" <<PLIST
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+# `metron`, which records in the background.
+"$ROOT/scripts/build-cli.sh" "$APP/Contents" >/dev/null
 codesign --force --options runtime --sign - "$APP" 2>/dev/null
 echo "$APP"

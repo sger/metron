@@ -3,8 +3,24 @@
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::*;
 
+use crate::settings::ThemeChoice;
+
 fn pick(cx: &App, light: u32, dark: u32) -> Hsla {
     rgb(if cx.theme().is_dark() { dark } else { light }).into()
+}
+
+/// Light or dark, for every window with its title bar, and for the menus and
+/// dialogs of the system.
+pub fn choose(theme: ThemeChoice, cx: &mut App) {
+    let chosen = match theme {
+        ThemeChoice::System => None,
+        ThemeChoice::Light => Some(WindowAppearance::Light),
+        ThemeChoice::Dark => Some(WindowAppearance::Dark),
+    };
+    cx.set_window_appearance(chosen);
+    let appearance = chosen.unwrap_or_else(|| cx.window_appearance());
+    Theme::change(appearance, None, cx);
+    apply(cx);
 }
 
 /// Puts them into the theme. Again after every switch of light and dark.
@@ -76,6 +92,44 @@ pub fn share(cx: &App) -> [Hsla; 3] {
         pick(cx, 0xf0f0f0, 0x303030),
         pick(cx, 0xe4e4e4, 0x343434),
     ]
+}
+
+/// A group of settings: its ground and the lines in it.
+pub fn form(cx: &App) -> [Hsla; 2] {
+    [pick(cx, 0xf7f7f7, 0x252525), pick(cx, 0xebebeb, 0x2f2f2f)]
+}
+
+/// A button in one: usually, while it is pressed, and greyed out.
+pub fn form_button(cx: &App) -> [Hsla; 3] {
+    [
+        pick(cx, 0xe4e4e4, 0x363636),
+        pick(cx, 0xd4d4d4, 0x464646),
+        pick(cx, 0xededed, 0x2c2c2c),
+    ]
+}
+
+/// A switch in a window without the keys: on, off, and off for good.
+pub fn switch(cx: &App) -> [Hsla; 3] {
+    [
+        pick(cx, 0xd5d5d5, 0x434343),
+        pick(cx, 0xdfdfdf, 0x3a3a3a),
+        pick(cx, 0xeaeaea, 0x2e2e2e),
+    ]
+}
+
+/// Several choices in one row: the ground, and the one that counts.
+pub fn choices(cx: &App) -> [Hsla; 2] {
+    [pick(cx, 0xe4e4e4, 0x303030), pick(cx, 0xffffff, 0x545454)]
+}
+
+/// Every other row of a short list.
+pub fn stripe(cx: &App) -> Hsla {
+    pick(cx, 0xf4f5f5, 0x292929)
+}
+
+/// The selected row while a field in it has the keys.
+pub fn chosen_quietly(cx: &App) -> Hsla {
+    pick(cx, 0xdcdcdc, 0x464646)
 }
 
 /// Text that can be clicked.

@@ -4281,7 +4281,7 @@ dependencies = [
 
 [[package]]
 name = "metron-app"
-version = "0.4.0-dev"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",

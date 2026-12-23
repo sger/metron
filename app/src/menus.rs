@@ -17,6 +17,8 @@ actions!(
     [
         About,
         Updates,
+        ShowSettings,
+        ShowMain,
         Help,
         Quit,
         Hide,
@@ -67,6 +69,7 @@ pub fn init(cx: &mut App) {
     }
     bind!(
         "cmd-q" => Quit,
+        "cmd-," => ShowSettings,
         "cmd-h" => Hide,
         "alt-cmd-h" => HideOthers,
         "cmd-w" => CloseWindow,
@@ -177,6 +180,8 @@ pub fn show(checks: &Checks, cx: &App) {
                 MenuItem::action(format!("About {NAME}"), About),
                 MenuItem::action("Check for Updates…", Updates),
                 MenuItem::separator(),
+                MenuItem::action("Settings…", ShowSettings),
+                MenuItem::separator(),
                 MenuItem::os_submenu("Services", SystemMenuType::Services),
                 MenuItem::separator(),
                 MenuItem::action(format!("Hide {NAME}"), Hide),
@@ -224,6 +229,8 @@ pub fn show(checks: &Checks, cx: &App) {
             vec![
                 MenuItem::action("Minimize", Minimize),
                 MenuItem::action("Zoom", Zoom),
+                MenuItem::separator(),
+                MenuItem::action(NAME, ShowMain),
             ],
         ),
         menu("Help", vec![MenuItem::action(format!("{NAME} Help"), Help)]),

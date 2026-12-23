@@ -110,6 +110,14 @@ fn when_it_started() {
     let ended = started(&row, None, &Clock::default()).unwrap();
     assert_eq!(ended, "Started 14 Jan 2026 at 9:55:01");
     assert_eq!(Clock::default().file_stamp(start), "2026-01-14-095501");
+    let american = Clock {
+        is_12_hour: true,
+        month_first: true,
+        ..Clock::default()
+    };
+    let text = "Jan 14, 2026 at 9:55\u{202f}AM";
+    assert_eq!(american.date_and_time(start), text);
+    assert_eq!(Clock::default().date_and_time(start), "14 Jan 2026 at 9:55");
 }
 
 #[test]

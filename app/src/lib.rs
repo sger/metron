@@ -14,7 +14,9 @@ pub mod icons;
 pub mod look;
 mod menus;
 pub mod model;
+mod notices;
 pub mod reads;
+pub mod recorder;
 mod sampling;
 pub mod settings;
 pub mod signature;
@@ -22,18 +24,19 @@ mod sys;
 #[cfg(test)]
 mod testing;
 pub mod window;
+mod windows;
 
-use gpui_kit::component::Theme;
-use gpui_kit::{App, AppContext, Bounds, Entity, TaskExt, WindowBounds, point, px, size};
+use gpui_kit::{App, AppContext, Entity};
 use metron_model::{Event, EventKind};
 use std::path::PathBuf;
 
 use actions::Actions;
 use model::Model;
 use reads::Reads;
+use recorder::Recorder;
 use sampling::{Sampling, Shelf, now_ms};
 use settings::SettingsFile;
-use window::Main;
+use windows::{Place, Windows};
 
 /// Until it replaces the Swift app, it can run beside it.
 pub const NAME: &str = "Metron Next";
@@ -42,13 +45,15 @@ const HOME: &str = "https://github.com/sger/metron";
 /// `-demo` shows made-up data and keeps no settings, and `-settings <file>`
 /// uses other ones. For `scripts/app-cost.sh`: `-aside` puts the window into
 /// the lower right corner without taking the focus, `-inspect` selects the app
-/// itself, and `-record <folder>` starts a recording there.
+/// itself, `-record <folder>` starts a recording there, and `-open settings`
+/// opens that window too.
 struct Options {
     demo: bool,
     aside: bool,
     inspects: bool,
     records: Option<PathBuf>,
     settings: Option<PathBuf>,
+    opens: Option<Place>,
 }
 
 impl Options {
@@ -67,6 +72,7 @@ impl Options {
             inspects: has("-inspect"),
             records: place("-record"),
             settings: place("-settings").or_else(usual),
+            opens: place("-open").and_then(|name| Place::named(name.to_str()?)),
         }
     }
 }
@@ -111,76 +117,62 @@ fn tidy_up_on_quit(model: &Entity<Model>, cx: &mut App) {
 
 pub fn run() {
     let options = Options::read(std::env::args());
-    gpui_kit::application()
-        .with_assets(icons::Assets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            menus::init(cx);
-            Theme::sync_system_appearance(None, cx);
-            look::apply(cx);
+    let app = gpui_kit::application().with_assets(icons::Assets);
+    // A click on the icon in the Dock.
+    app.on_reopen(|cx| windows::show(Place::Main, cx));
+    app.run(move |cx| {
+        gpui_kit::init(cx);
+        menus::init(cx);
 
-            let (file, settings) = SettingsFile::open(options.settings);
-            let (display, mut bounds) = window::place(settings.window.as_ref(), cx);
-            if options.aside
-                && let Some(screen) = cx.primary_display()
-            {
-                let corner = screen.bounds().bottom_right();
-                let room = bounds.size;
-                bounds = Bounds::new(point(corner.x - room.width, corner.y - room.height), room);
-            }
-            let mut shown = Model::new(file, settings);
-            shown.reads = if options.demo {
-                demo::READS
+        let (file, settings) = SettingsFile::open(options.settings);
+        look::choose(settings.theme, cx);
+        let mut shown = Model::new(file, settings);
+        shown.reads = if options.demo {
+            demo::READS
+        } else {
+            Reads::REAL
+        };
+        shown.actions = if options.demo {
+            Actions::new(demo::Pretend::asking())
+        } else {
+            Actions::real()
+        };
+        if options.inspects {
+            shown.select(i32::try_from(std::process::id()).ok());
+        }
+        let model = cx.new(|_| shown);
+        let mut shelf = Shelf::usual(options.demo);
+        let records = options.records.is_some();
+        shelf.folder = options.records.unwrap_or(shelf.folder);
+        let sampling = cx.new(|cx| Sampling::new(model.clone(), options.demo, shelf, cx));
+        if records {
+            sampling.update(cx, |s, cx| s.toggle_recording(cx));
+        }
+        if !options.demo {
+            follow_front_app(&model, cx);
+        }
+
+        tidy_up_on_quit(&model, cx);
+        let recorder = cx.new(|cx| {
+            let mut recorder = if options.demo {
+                demo::recorder(demo::recorder_status())
             } else {
-                Reads::REAL
+                Recorder::real()
             };
-            shown.actions = if options.demo {
-                Actions::new(demo::Pretend::asking())
-            } else {
-                Actions::real()
-            };
-            if options.inspects {
-                shown.select(i32::try_from(std::process::id()).ok());
-            }
-            let model = cx.new(|_| shown);
-            let mut shelf = Shelf::usual(options.demo);
-            let records = options.records.is_some();
-            shelf.folder = options.records.unwrap_or(shelf.folder);
-            let sampling = cx.new(|cx| Sampling::new(model.clone(), options.demo, shelf, cx));
-            if records {
-                sampling.update(cx, |s, cx| s.toggle_recording(cx));
-            }
-            if !options.demo {
-                follow_front_app(&model, cx);
-            }
-
-            tidy_up_on_quit(&model, cx);
-            // Without a menu-bar icon nothing would be left to click.
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-
-            let window = gpui_kit::WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                display_id: display,
-                window_min_size: Some(size(px(900.), px(640.))),
-                focus: !options.aside,
-                ..window::options()
-            };
-            let opened = gpui_kit::open_window(window, cx, move |window, cx| {
-                cx.new(|cx| {
-                    let mut main = Main::new(model, window, cx);
-                    main.sample(sampling, window, cx);
-                    main
-                })
-            });
-            cx.spawn(async move |_| opened.await.map(|_| ()))
-                .detach_and_log_err(cx);
-            if !options.aside {
-                cx.activate(true);
-            }
+            recorder.begin(model.clone(), cx);
+            recorder
         });
+        notices::listen(cx);
+        let mut shared = Windows::new(model.clone(), sampling, recorder);
+        shared.is_aside = options.aside;
+        windows::begin(shared, cx);
+        notices::ask_for(&model.read(cx).settings().alert_rules, cx);
+        windows::show(Place::Main, cx);
+        if let Some(place) = options.opens {
+            windows::show(place, cx);
+        }
+        if !options.aside {
+            cx.activate(true);
+        }
+    });
 }

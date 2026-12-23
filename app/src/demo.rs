@@ -6,17 +6,20 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
-use metron_model::{Event, EventKind};
+use metron_model::{AlertRule, Event, EventKind};
 use metron_sampler::record::Summary;
 use metron_sampler::*;
 use metron_view::Column;
+use metron_view::agent::{AgentState, AgentStatus, AppLocation};
 use metron_view::events::RecordingSpan;
 
 use crate::actions::{Actions, Background, Identity, Question, Refusal, Signal, State, System};
 use crate::feed::{Recording, Tick};
 use crate::model::Model;
 use crate::reads::Reads;
+use crate::recorder::Recorder;
 use crate::signature::{Signature, Signer};
 use crate::sys;
 
@@ -285,6 +288,7 @@ pub fn tick(second: i64) -> Tick {
     Tick {
         snapshot,
         events: (second == SPIKE).then_some(spike).into_iter().collect(),
+        alerts: vec![],
         thermal: Some(ThermalState::Nominal),
         recording: None,
     }
@@ -513,6 +517,89 @@ impl System for Rc<Pretend> {
             None => sys::ask(question, done),
         }
     }
+}
+
+/// What the settings show, as in the Swift app's pictures.
+pub fn alert_rules() -> Vec<AlertRule> {
+    let rules = [
+        ("comp*", 300., 10., true),
+        ("Orbit Helper*", 150., 60., true),
+        ("syncd", 50., 120., false),
+    ];
+    let rule = |(name, threshold_pct, hold_seconds, enabled): (&str, _, _, _)| AlertRule {
+        id: name.to_owned(),
+        enabled,
+        name_match: name.to_owned(),
+        threshold_pct,
+        hold_seconds,
+        notify: false,
+    };
+    rules.map(rule).into()
+}
+
+/// A recorder that has run for a day.
+pub fn recorder_status() -> AgentStatus {
+    AgentStatus {
+        state: AgentState::Recording,
+        installed: true,
+        program: Some("/metron".into()),
+        program_exists: true,
+        version: Some(env!("CARGO_PKG_VERSION").into()),
+        error: None,
+        history: "/history".into(),
+        history_bytes: 48_300_000,
+        first_record_ms: Some(NOW_MS as u64 - 86_400_000),
+        last_record_ms: Some(NOW_MS as u64),
+    }
+}
+
+/// What a pretended `metron agent` was asked to do.
+pub type Asked = Arc<Mutex<Vec<String>>>;
+
+/// Turns nothing on or off but itself.
+pub fn recorder(status: AgentStatus) -> Recorder {
+    recorder_noting(status, Asked::default())
+}
+
+pub fn recorder_noting(status: AgentStatus, asked: Asked) -> Recorder {
+    let state = Mutex::new(status);
+    let run = move |arguments: &[&str]| {
+        let mut state = state.lock().expect("no test holds it");
+        let command = arguments[1..].join(" ");
+        match arguments[1] {
+            "status" => return Ok(agent_json(&state)),
+            "install" => (state.installed, state.state) = (true, AgentState::Recording),
+            _ => (state.installed, state.state) = (false, AgentState::Off),
+        }
+        if command.contains("--delete-history") {
+            (state.history_bytes, state.first_record_ms) = (0, None);
+        }
+        asked.lock().expect("no test holds it").push(command);
+        Ok(String::new())
+    };
+    Recorder::new(Arc::new(run), AppLocation::Permanent, true)
+}
+
+fn agent_json(status: &AgentStatus) -> String {
+    let state = match status.state {
+        AgentState::Off => "off",
+        AgentState::Recording => "recording",
+        AgentState::Waiting => "waiting",
+        AgentState::Stopped => "stopped",
+    };
+    serde_json::json!({
+        "state": state,
+        "installed": status.installed,
+        "program": status.program,
+        "program_exists": status.program_exists,
+        "version": status.version,
+        "error": status.error,
+        "history": status.history,
+        "history_bytes": status.history_bytes,
+        "first_record_ms": status.first_record_ms,
+        "last_record_ms": status.last_record_ms,
+    })
+    .to_string()
 }
 
 /// What the inspector asks for, as in the Swift app's pictures.

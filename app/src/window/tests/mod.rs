@@ -4,7 +4,9 @@ mod actions;
 mod events;
 mod inspector;
 mod recording;
+mod settings;
 mod spoken;
+mod windows;
 
 use gpui_kit::{
     AppContext, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size,
