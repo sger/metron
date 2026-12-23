@@ -15,6 +15,7 @@ use crate::draw::Ink;
 use crate::icons::icon;
 use crate::look;
 use crate::window::menu::{CopyText, Reveal};
+use crate::window::spoken::{Press, Spoken};
 use crate::window::tip::Tip;
 
 const ROW: f32 = 32.;
@@ -36,7 +37,11 @@ fn row(ix: usize, file: &OpenFile, cx: &App) -> Stateful<Div> {
     } else {
         grey
     };
-    let note = note(file).map(|note| div().flex_none().text_color(ink).child(note));
+    let note = note(file);
+    let spoken = [Some(name(file)), note, Some(folder(file))];
+    let spoken: Vec<&str> = spoken.into_iter().flatten().collect();
+    let spoken = spoken.join(", ");
+    let note = note.map(|note| div().flex_none().text_color(ink).child(note));
     let title = div()
         .min_w_0()
         .overflow_hidden()
@@ -73,7 +78,8 @@ fn row(ix: usize, file: &OpenFile, cx: &App) -> Stateful<Div> {
                 .flex_1()
                 .min_w_0()
                 .child(div().flex().gap(px(5.)).child(title).children(note))
-                .child(place),
+                .child(place)
+                .says("path", spoken),
         )
         .children(is_there.then(|| parts::reveal(("reveal", ix), file.path.clone(), 11., cx)))
         .tip(move |_| Some(path.clone()))
@@ -103,7 +109,7 @@ impl Inspector {
             let show = button("Show open files")
                 .child("Show")
                 .tip(|_| Some("Metron reads them only now and doesn't keep them".to_owned()))
-                .on_click(cx.listener(|this, _, _, cx| this.show_files(cx)));
+                .on_press(cx.listener(|this, _, _, cx| this.show_files(cx)));
             let is_refused = matches!(self.files, Asked::Refused);
             return section
                 .child(head.child(show))
@@ -112,19 +118,19 @@ impl Inspector {
         let refresh = button("Refresh")
             .child(icon("refresh", 12., cx.theme().foreground))
             .tip(|_| Some("Read them again".to_owned()))
-            .on_click(cx.listener(|this, _, _, cx| this.show_files(cx)));
+            .on_press(cx.listener(|this, _, _, cx| this.show_files(cx)));
         let copied = Rc::clone(open);
         let copy = button("Copy open files")
             .child("Copy")
             .tip(|_| Some("Copy the paths listed below".to_owned()))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_press(cx.listener(move |this, _, _, cx| {
                 let paths = this.found(&copied, cx).into_iter().map(|f| f.path);
                 let text = paths.collect::<Vec<_>>().join("\n");
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }));
         let hide = button("Hide open files")
             .child("Hide")
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_press(cx.listener(|this, _, window, cx| {
                 this.hide_files(window, cx);
                 cx.notify();
             }));
@@ -142,6 +148,7 @@ impl Inspector {
                 .child(
                     Input::new(&self.search)
                         .appearance(false)
+                        .aria_label("Search paths")
                         .text_size(px(11.))
                         .px(px(6.)),
                 )
@@ -157,7 +164,7 @@ impl Inspector {
             .child(head.child(buttons))
             .child(
                 parts::caption(summary(open), cx)
-                    .id("files")
+                    .aria_description(help)
                     .tip(move |_| Some(help.to_owned())),
             )
             .children(search)

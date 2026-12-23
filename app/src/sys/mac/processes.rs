@@ -4,6 +4,7 @@
 use std::ffi::c_int;
 use std::io;
 use std::mem::{MaybeUninit, size_of};
+use std::time::Duration;
 
 use libc::{pid_t, proc_bsdinfo};
 use objc2_app_kit::NSRunningApplication;
@@ -20,6 +21,14 @@ const PUT_IN_BACKGROUND: u32 = 0x1_0000;
 
 /// The processes of this Mac.
 pub struct Processes;
+
+fn signal(pid: i32, signal: c_int) -> Result<(), Refusal> {
+    // SAFETY: plain numbers.
+    match unsafe { libc::kill(pid, signal) } {
+        0 => Ok(()),
+        _ => Err(failure()),
+    }
+}
 
 /// Why the last call failed.
 fn failure() -> Refusal {
@@ -38,6 +47,21 @@ fn failure() -> Refusal {
 
 fn app(pid: i32) -> Option<objc2::rc::Retained<NSRunningApplication>> {
     NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+}
+
+impl Processes {
+    /// A process normally stands still at once. But macOS loses the signal
+    /// if it comes while the process turns into another program (`exec`).
+    fn stop(&self, pid: i32) -> Result<(), Refusal> {
+        for _ in 0..20 {
+            signal(pid, libc::SIGSTOP)?;
+            if self.identity(pid)?.state.is_paused {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
 }
 
 impl System for Processes {
@@ -94,22 +118,17 @@ impl System for Processes {
         app(pid).is_some_and(|app| app.terminate())
     }
 
-    fn send(&self, signal: Signal, pid: i32) -> Result<(), Refusal> {
-        let signal = match signal {
-            Signal::Terminate => libc::SIGTERM,
-            Signal::Kill => libc::SIGKILL,
-            Signal::Stop => libc::SIGSTOP,
-            Signal::Continue => libc::SIGCONT,
-        };
+    fn send(&self, kind: Signal, pid: i32) -> Result<(), Refusal> {
         // `actions.rs` never asks for these, but they would mean whole
         // groups of processes, and 1 is launchd.
         if pid <= 1 {
             return Err(Refusal::NotYours);
         }
-        // SAFETY: plain numbers.
-        match unsafe { libc::kill(pid, signal) } {
-            0 => Ok(()),
-            _ => Err(failure()),
+        match kind {
+            Signal::Terminate => signal(pid, libc::SIGTERM),
+            Signal::Kill => signal(pid, libc::SIGKILL),
+            Signal::Stop => self.stop(pid),
+            Signal::Continue => signal(pid, libc::SIGCONT),
         }
     }
 

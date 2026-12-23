@@ -21,7 +21,7 @@ This roadmap takes Metron from a Mac app to macOS, Windows and Linux, with one i
 | M8 | macOS | What happened while you weren't looking *(done, 0.2.0)* |
 | M9 | Both | Developer integrations *(JSON and Prometheus done on the Mac, 0.2.0)* |
 | M10 | macOS | A task manager for the Mac *(done, 0.3.0)* |
-| U1 | macOS | One interface: the Mac app in GPUI *(next, 0.4.0)* |
+| U1 | macOS | One interface: the Mac app in GPUI *(main window done, 0.3.0)* |
 | W1 | Windows | Cross-platform sampler and CLI |
 | W2 | Windows | The app on Windows |
 | L1 | Linux | Sampler, CLI and the app on Linux |
@@ -100,10 +100,11 @@ It ships as a zip and through winget.
 
 The Mac app is rewritten in Rust with GPUI Kit, so that macOS, Windows and Linux share one interface. The sampler, the CLI, the recorder and every file format stay as they are.
 
-- **Why:** a prototype of the main window used about half the CPU of the SwiftUI app and a fifth of its CPU power, measured side by side on an M5 Pro. The prototype does less than the app, so the cost is measured again at every step.
+- **Why:** the finished main window uses about 2.4 % of one core on an M5 Pro, half as much as the SwiftUI one, and about 145 MB of memory. That stayed the same over 22 minutes.
 - **Shared logic first** *(done)*: search, sorting, the process tree, totals and the Timeline's ranges are now also in a Rust crate, `metron-view`, with their tests. A test compares its results with the Swift code's.
-- **Then the app:** the main window, the Timeline, Insights, settings, alerts, the menu-bar item and the background recorder.
-- **Nothing is lost:** the SwiftUI app stays the released one until every feature of 0.3.0 works in the new one.
+- **The main window** *(done)*: everything the SwiftUI one does, with the same look, and with names for VoiceOver on everything that can be clicked.
+- **Then the rest:** the Timeline, Insights, settings, alerts, the menu-bar item and the background recorder.
+- **Nothing is lost:** 0.3.0 comes out with the new app once everything the SwiftUI one can do works in it. The SwiftUI app is then removed.
 
 ## L1: Linux
 

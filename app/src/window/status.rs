@@ -12,6 +12,7 @@ use metron_view::sources::power_unavailable_reason;
 
 use super::SelectProcess;
 use super::inspector::parts::button;
+use super::spoken::{Press, Spoken};
 use super::tip::Tip;
 use crate::actions::Target;
 use crate::draw::{Ink, even_digits};
@@ -54,6 +55,7 @@ impl Item {
     }
 
     fn draw(self, cx: &App) -> AnyElement {
+        let spoken = format!("{}, {}", self.name, self.value);
         let name = SharedString::from(self.name);
         let text = div()
             .flex()
@@ -68,12 +70,13 @@ impl Item {
                 div()
                     .when(self.warns, |d| d.text_color(Ink::Red.of(cx)))
                     .child(self.value),
-            );
+            )
+            .says(name, spoken);
         match self.help {
-            Some(help) => {
-                let text = text.id(name).tip(move |_| Some(help.clone()));
-                text.into_any_element()
-            }
+            Some(help) => text
+                .aria_description(help.clone())
+                .tip(move |_| Some(help.clone()))
+                .into_any_element(),
             None => text.into_any_element(),
         }
     }
@@ -98,7 +101,8 @@ fn power(s: &Snapshot, cx: &App) -> AnyElement {
             let why = power_unavailable_reason(s).map(str::to_owned);
             label("no-power", cx.theme().foreground, "Power unavailable")
                 .flex_none()
-                .id("no-power")
+                .says("no-power", "Power unavailable")
+                .when_some(why.clone(), |d, why| d.aria_description(why))
                 .tip(move |_| why.clone())
                 .into_any_element()
         }
@@ -184,6 +188,7 @@ fn busiest(busy: &BusyName, cx: &App) -> impl IntoElement + use<> {
     };
     let name = div().flex_none().text_color(cx.theme().muted_foreground);
     let text = format!("{}, {}", busy.name, busy.load());
+    let spoken = text.clone();
     div()
         .id("busy")
         .debug_selector(|| "busy".into())
@@ -201,8 +206,11 @@ fn busiest(busy: &BusyName, cx: &App) -> impl IntoElement + use<> {
                 .child(text),
         )
         .role(Role::Button)
+        .aria_label("Busy")
+        .aria_value(spoken)
+        .aria_description(help.clone())
         .tip(move |_| Some(help.clone()))
-        .on_click(move |_, window, cx| {
+        .on_press(move |_, window, cx| {
             window.dispatch_action(Box::new(SelectProcess(pid)), cx);
         })
 }
@@ -210,23 +218,24 @@ fn busiest(busy: &BusyName, cx: &App) -> impl IntoElement + use<> {
 fn recording(now: &Recording, cx: &App) -> impl IntoElement + use<> {
     let red = Ink::Red.of(cx);
     let files = now.files.join("\n");
-    let label = match &now.error {
+    let (label, spoken) = match &now.error {
         Some(error) => {
             let text = format!("Recording stopped: {error}");
-            label("warning", red, div().text_color(red).child(text))
+            let line = div().text_color(red).child(text.clone());
+            (label("warning", red, line), text)
         }
         None => {
             let time = duration((now.summary.seconds * 1000.) as u64);
-            label(
-                "recording",
-                red,
-                format!("REC {time} · {} rows", now.summary.rows),
+            let rows = now.summary.rows;
+            (
+                label("recording", red, format!("REC {time} · {rows} rows")),
+                format!("Recording, {time}, {rows} rows"),
             )
         }
     };
     label
         .flex_none()
-        .id("recording")
+        .says("recording", spoken)
         .tip(move |_| Some(files.clone()))
 }
 
@@ -250,7 +259,8 @@ fn paused(targets: &[Target], cx: &App) -> Option<impl IntoElement + use<>> {
         .child(text)
         .min_w_0()
         .text_color(orange)
-        .id("paused")
+        .says("paused", format!("{what} paused"))
+        .aria_description(help.clone())
         .debug_selector(|| "paused".into())
         .tip(move |_| Some(help.clone()));
     let resume = button("resume paused", true, cx)
@@ -260,7 +270,7 @@ fn paused(targets: &[Target], cx: &App) -> Option<impl IntoElement + use<>> {
         .text_size(px(9.))
         .aria_label(verb)
         .child(verb)
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(ResumeAll), cx));
+        .on_press(|_, window, cx| window.dispatch_action(Box::new(ResumeAll), cx));
     let both = div().max_w(px(260.)).flex_none().flex().items_center();
     Some(both.gap(px(6.)).child(label).child(resume))
 }
@@ -283,9 +293,10 @@ impl Render for Status {
             Some(item("Metron", format!("{cpu}%{memory}")).help(help))
         });
         let red = Ink::Red.of(cx);
-        let trouble = |name: &str, text: &String| {
-            let text = div().min_w_0().truncate().child(text.clone());
-            label(name, red, text).min_w_0().text_color(red)
+        let trouble = |name: &str, said: &String| {
+            let text = div().min_w_0().truncate().child(said.clone());
+            let line = label(name, red, text).min_w_0().text_color(red);
+            line.says_itself(said.clone())
         };
         let recorded = model.recording.as_ref().map(|now| recording(now, cx));
         let not_recorded = model.recording_error.as_ref();
@@ -300,6 +311,9 @@ impl Render for Status {
             .overflow_x_scroll()
             .children(figures.into_iter().flatten());
         div()
+            .id("status bar")
+            .role(Role::Group)
+            .aria_label("Status bar")
             .w_full()
             .h(px(26.))
             .px_4()

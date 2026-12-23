@@ -9,6 +9,7 @@ use crate::draw::{MEDIUM, even_digits, text_width};
 use crate::icons::icon;
 use crate::look;
 use crate::window::Reveal;
+use crate::window::spoken::{Press, Spoken};
 use crate::window::tip::Tip;
 
 pub fn section() -> Div {
@@ -21,7 +22,8 @@ pub fn heading(name: &'static str) -> Div {
         .text_size(px(13.))
         .line_height(px(16.))
         .font_weight(FontWeight::BOLD)
-        .child(name);
+        .child(name)
+        .heads(name);
     div().flex().items_center().justify_between().child(name)
 }
 
@@ -35,16 +37,18 @@ pub fn text(id: impl Into<ElementId>, text: impl Into<SharedString>, cx: &App) -
 }
 
 /// A smaller sentence below figures.
-pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
+pub fn caption(text: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    let text = text.into();
     div()
         .text_size(px(10.))
         .line_height(px(13.))
         .text_color(cx.theme().muted_foreground)
-        .child(text.into())
+        .child(text.clone())
+        .says_itself(text)
 }
 
 /// The smallest text there is, which macOS makes a little bolder.
-pub fn footnote(text: impl Into<SharedString>, cx: &App) -> Div {
+pub fn footnote(text: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
     caption(text, cx).font_weight(MEDIUM)
 }
 
@@ -56,11 +60,14 @@ pub fn widest<'a>(names: impl Iterator<Item = &'a str>, window: &Window, cx: &Ap
 
 /// A name and its value.
 pub fn row(name: impl Into<SharedString>, width: Pixels, cx: &App) -> Div {
+    let name = name.into();
+    let id = SharedString::from(format!("{name}:"));
     let name = div()
         .w(width)
         .flex_none()
         .text_color(cx.theme().muted_foreground)
-        .child(name.into());
+        .child(name.clone())
+        .says(id, name);
     div()
         .flex()
         .gap_3()
@@ -105,7 +112,7 @@ pub fn reveal(id: impl Into<ElementId>, path: String, side: f32, cx: &App) -> St
         .role(Role::Button)
         .aria_label("Reveal in Finder")
         .tip(|_| Some("Reveal in Finder".to_owned()))
-        .on_click(move |_, window, cx| {
+        .on_press(move |_, window, cx| {
             window.dispatch_action(Box::new(Reveal(path.clone())), cx);
         })
 }

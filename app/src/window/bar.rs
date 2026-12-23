@@ -9,6 +9,7 @@ use gpui_kit::*;
 use metron_view::{Layout, Scope};
 
 use super::Main;
+use super::spoken::{Press, Spoken};
 use crate::draw::{Ink, MEDIUM};
 use crate::icons::icon;
 use crate::look;
@@ -17,18 +18,24 @@ pub const HEIGHT: f32 = 52.;
 /// The least the search field gets; the buttons left of it keep their width.
 const SEARCH: std::ops::RangeInclusive<f32> = 120.0..=324.;
 const LATER: &str = "Comes with a later version";
+const SCOPE: &str = "All processes, or only those that used at least 0.1% of a core in the \
+                     last 60 s";
 
 /// A button by the middle of its icon within its group.
 struct Item {
+    /// Its icon.
     name: &'static str,
+    /// What screen readers call it.
+    label: &'static str,
     middle: f32,
-    is_on: bool,
+    /// `None` if it does something once.
+    is_on: Option<bool>,
     help: &'static str,
     action: Option<fn(&mut Main, &mut Context<Main>)>,
 }
 
 impl Main {
-    pub(super) fn bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn bar(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let model = self.model.read(cx);
         let chip = model.snapshot.as_ref().map(|s| s.chip.clone());
         let settings = model.settings();
@@ -37,11 +44,11 @@ impl Main {
         let (shows_events, shows_inspector) = (settings.shows_events, model.shows_inspector());
         let record = if model.recording.is_some() {
             let help = "Stop recording and show the CSV files in Finder";
-            ("stop", help)
+            ("stop", "Stop Recording", help)
         } else {
             let help = "Record every tick to CSV in Documents/Metron (same format as “metron \
                         record”)";
-            ("record", help)
+            ("record", "Record", help)
         };
         let room = f32::from(window.viewport_size().width);
         let search = (room - 956.).clamp(*SEARCH.start(), *SEARCH.end());
@@ -52,8 +59,9 @@ impl Main {
         };
         let grey = cx.theme().muted_foreground;
         let [bar, group, edge, _] = look::bar(cx);
-        let item = |name, middle, is_on, help, action| Item {
+        let item = |name, label, middle, is_on, help, action| Item {
             name,
+            label,
             middle,
             is_on,
             help,
@@ -70,42 +78,43 @@ impl Main {
                 .font_weight(MEDIUM)
                 .text_color(ink)
                 .child(name)
-                .tooltip(|window, cx| {
-                    let help = "All processes, or only those that used at least 0.1% of a core \
-                                in the last 60 s";
-                    Tooltip::new(help).build(window, cx)
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .role(Role::RadioButton)
+                .aria_label(name)
+                .aria_toggled((now == scope).into())
+                .aria_description(SCOPE)
+                .tooltip(|window, cx| Tooltip::new(SCOPE).build(window, cx))
+                .on_press(cx.listener(move |this, _, _, cx| {
                     this.tell(cx, |m| m.change(|s| s.scope = scope))
                 }))
         });
         let shape = "Show processes as a parent/child tree, one row per app, or a flat list";
         let layout = [
-            item("tree", 22.2, layout == Layout::Tree, shape, {
+            item("tree", "Tree", 22.2, Some(layout == Layout::Tree), shape, {
                 Some(|this, cx| this.tell(cx, |m| m.change(|s| s.layout = Layout::Tree)))
             }),
-            item("apps", 62.3, layout == Layout::Apps, shape, {
+            item("apps", "Apps", 62.3, Some(layout == Layout::Apps), shape, {
                 Some(|this, cx| this.tell(cx, |m| m.change(|s| s.layout = Layout::Apps)))
             }),
-            item("flat", 103., layout == Layout::Flat, shape, {
+            item("flat", "Flat", 103., Some(layout == Layout::Flat), shape, {
                 Some(|this, cx| this.tell(cx, |m| m.change(|s| s.layout = Layout::Flat)))
             }),
         ];
         let lock = if holds_order { "locked" } else { "unlocked" };
         let hold = "Keep rows where they are while their figures go on (Space)";
         let rest = [
-            item(lock, 20., holds_order, hold, {
+            item(lock, "Hold Order", 20., Some(holds_order), hold, {
                 Some(|this, cx| this.tell(cx, |m| m.hold_order(!m.holds_order())))
             }),
-            item(record.0, 58., false, record.1, {
+            item(record.0, record.1, 58., None, record.2, {
                 Some(|this, cx| this.record(cx))
             }),
-            item("timeline", 93.3, false, LATER, None),
-            item("insights", 129.7, false, LATER, None),
+            item("timeline", "Timeline", 93.3, None, LATER, None),
+            item("insights", "Insights", 129.7, None, LATER, None),
             item(
                 "events",
+                "Events",
                 166.3,
-                shows_events,
+                Some(shows_events),
                 "Show or hide the event log",
                 {
                     Some(|this, cx| {
@@ -115,8 +124,9 @@ impl Main {
             ),
             item(
                 "graph",
+                "Graph",
                 204.7,
-                shows_graph,
+                Some(shows_graph),
                 "Show or hide the graph and core tiles (⌥⌘G)",
                 Some(|this, cx| {
                     this.tell(cx, |m| m.change(|s| s.shows_graph = !s.shows_graph));
@@ -124,8 +134,9 @@ impl Main {
             ),
             item(
                 "inspector",
+                "Inspector",
                 242.,
-                shows_inspector,
+                Some(shows_inspector),
                 "Show or hide the inspector (⌘I)",
                 Some(|this, cx| this.tell(cx, |m| m.show_inspector(!m.shows_inspector()))),
             ),
@@ -144,7 +155,7 @@ impl Main {
                 // Pressing a button doesn't move the window.
                 .occlude()
         };
-        let icons = |items: Vec<Item>| -> Vec<Stateful<Div>> {
+        let icons = |items: Vec<Item>, role: Role| -> Vec<Stateful<Div>> {
             items
                 .into_iter()
                 .map(|i| {
@@ -155,16 +166,23 @@ impl Main {
                     } else {
                         ink.opacity(0.35)
                     };
-                    button(i.name, i.middle, 34., i.is_on, cx)
+                    button(i.name, i.middle, 34., i.is_on == Some(true), cx)
+                        .role(role)
+                        .aria_label(i.label)
+                        .aria_description(i.help)
+                        .when_some(i.is_on, |d, is_on| d.aria_toggled(is_on.into()))
                         .child(icon(i.name, 24., ink))
                         .tooltip(move |window, cx| Tooltip::new(i.help).build(window, cx))
                         .when_some(i.action, |d, action| {
-                            d.on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
+                            d.on_press(cx.listener(move |this, _, _, cx| action(this, cx)))
                         })
                 })
                 .collect()
         };
-        let (layout, rest) = (icons(layout.into()), icons(rest.into()));
+        let (layout, rest) = (
+            icons(layout.into(), Role::RadioButton),
+            icons(rest.into(), Role::Button),
+        );
         let between = div()
             .absolute()
             .left(px(82.3))
@@ -183,6 +201,9 @@ impl Main {
                 .whitespace_nowrap()
         };
         div()
+            .id("title bar")
+            .role(Role::Toolbar)
+            .aria_label("Title bar")
             .relative()
             .flex_none()
             .w_full()
@@ -201,9 +222,13 @@ impl Main {
                 text(11., 13., 16.)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ink)
-                    .child(crate::NAME),
+                    .child(crate::NAME)
+                    .says_itself(crate::NAME),
             )
-            .children(chip.map(|chip| text(27., 11., 14.).text_color(grey).child(chip)))
+            .children(chip.map(|chip| {
+                let line = text(27., 11., 14.).text_color(grey);
+                line.child(chip.clone()).says_itself(chip)
+            }))
             .child(capsule(search + 418., 111.).children(scope))
             .child(capsule(search + 287., 123.).children(layout).child(between))
             .child(capsule(search + 16., 264.).children(rest))
@@ -217,6 +242,7 @@ impl Main {
                     .child(
                         Input::new(&self.search)
                             .appearance(false)
+                            .aria_label("Search")
                             .text_size(px(13.))
                             .flex_1(),
                     ),

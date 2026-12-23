@@ -8,12 +8,15 @@ use metron_model::{Event, EventKind};
 use metron_view::Clock;
 
 use super::SelectProcess;
+use super::spoken::{Press, Spoken};
 use crate::draw::{Ink, even_digits};
 use crate::icons::icon;
 use crate::model::Model;
 
 /// How high they can be.
 pub const HEIGHT: std::ops::RangeInclusive<f32> = 80.0..=400.0;
+const NOTHING: &str = "Nothing yet. Process starts and exits, CPU spikes, alerts and app \
+                       switches appear here.";
 const ROW: Pixels = px(21.);
 
 pub struct Events {
@@ -54,6 +57,31 @@ fn sign(kind: EventKind, cx: &App) -> Svg {
 fn target(event: &Event) -> Option<i32> {
     let has_ended = matches!(event.kind, EventKind::Exited | EventKind::Quit);
     event.pid.filter(|_| !has_ended)
+}
+
+/// What the icon says.
+fn word(kind: EventKind) -> Option<&'static str> {
+    match kind {
+        EventKind::Started => Some("started"),
+        EventKind::Exited => Some("ended"),
+        EventKind::Spike => Some("spike"),
+        EventKind::Alert => Some("alert"),
+        // Their texts say it.
+        EventKind::Thermal
+        | EventKind::Frontmost
+        | EventKind::Recording
+        | EventKind::Quit
+        | EventKind::Action => None,
+    }
+}
+
+/// "10:01:26 AM, compiler, started, alex · parent build".
+fn sentence(event: &Event, clock: &Clock) -> String {
+    let time = clock.time_with_seconds(event.time_ms);
+    let word = word(event.kind).unwrap_or_default();
+    let parts = [&time, &event.name, word, &event.detail];
+    let parts = parts.into_iter().filter(|p| !p.is_empty());
+    parts.collect::<Vec<_>>().join(", ")
 }
 
 fn row(ix: usize, event: &Event, is_last: bool, clock: &Clock, cx: &App) -> Stateful<Div> {
@@ -107,8 +135,12 @@ fn row(ix: usize, event: &Event, is_last: bool, clock: &Clock, cx: &App) -> Stat
                         .child(event.detail.clone()),
                 ),
         )
+        .map(|d| match target(event) {
+            Some(_) => d.role(Role::Button).aria_label(sentence(event, clock)),
+            None => d.role(Role::Label).aria_value(sentence(event, clock)),
+        })
         .when_some(target(event), |d, pid| {
-            d.on_click(move |_, window, cx| {
+            d.on_press(move |_, window, cx| {
                 window.dispatch_action(Box::new(SelectProcess(pid)), cx);
             })
         })
@@ -127,8 +159,18 @@ impl Render for Events {
             .justify_between()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Events"))
-            .child(div().text_color(grey).child(count.to_string()));
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Events")
+                    .heads("Events"),
+            )
+            .child(
+                div()
+                    .text_color(grey)
+                    .child(count.to_string())
+                    .says("count", format!("{count} events")),
+            );
         let body = if count == 0 {
             div()
                 .flex_1()
@@ -138,10 +180,8 @@ impl Render for Events {
                 .text_center()
                 .px_4()
                 .text_color(grey)
-                .child(
-                    "Nothing yet. Process starts and exits, CPU spikes, alerts and app switches \
-                     appear here.",
-                )
+                .child(NOTHING)
+                .says_itself(NOTHING)
                 .into_any_element()
         } else {
             let model = self.model.clone();

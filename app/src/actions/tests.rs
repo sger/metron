@@ -497,6 +497,23 @@ fn the_model_remembers_what_it_paused() {
     assert!(events.iter().all(is_right));
 }
 
+/// macOS loses the signal while a program replaces itself, as these do right
+/// after their start.
+#[test]
+fn a_pause_always_works() {
+    for _ in 0..10 {
+        let process = sleeper();
+        let mut model = model(&process);
+        for round in 0..400 {
+            model.set_paused(process.pid(), true, 1).unwrap();
+            assert_eq!(model.paused().len(), 1, "round {round}");
+            assert!(process.state().is_paused, "round {round}");
+            model.resume_all(2);
+            assert!(!process.state().is_paused, "round {round}");
+        }
+    }
+}
+
 #[test]
 fn only_what_metron_paused_is_resumed() {
     let (process, other) = (sleeper(), sleeper());

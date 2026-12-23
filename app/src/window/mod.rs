@@ -11,6 +11,7 @@ mod menu;
 mod moment;
 mod place;
 mod rows;
+mod spoken;
 mod status;
 #[cfg(test)]
 mod tests;
@@ -42,6 +43,7 @@ use menu::{
 };
 use moment::Moment;
 use rows::Rows;
+use spoken::{Spoken, cached};
 use status::Status;
 use tiles::Tiles;
 
@@ -373,8 +375,8 @@ impl Main {
             .justify_center()
             .gap_1()
             .text_color(grey)
-            .child(title)
-            .children(error)
+            .child(div().child(title).says_itself(title))
+            .children(error.map(|e| div().child(e.clone()).says_itself(e)))
     }
 
     /// Graph and tiles, and the edge below them that makes them higher.
@@ -388,9 +390,9 @@ impl Main {
             .relative()
             .h_full()
             .min_w_0()
-            .child(self.graph.clone().cached(whole()))
+            .child(cached(&self.graph, whole(), window))
             .child(self.moment.clone());
-        let tiles = self.tiles.clone().cached(whole().w(width).flex_none());
+        let tiles = cached(&self.tiles, whole().w(width).flex_none(), window);
         let tiles = div().id("tiles").h_full().child(tiles);
         // Without room for both, the tiles scroll sideways.
         let (graph, tiles) = if fits {
@@ -448,7 +450,7 @@ impl Main {
         })
     }
 
-    fn events(&self, height: f32, cx: &mut Context<Self>) -> Div {
+    fn events(&self, height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let whole = StyleRefinement::default().size_full();
         div()
             .relative()
@@ -457,11 +459,11 @@ impl Main {
             .h(px(height + 1.))
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(self.events.clone().cached(whole))
+            .child(cached(&self.events, whole, window))
             .child(self.edge(Edge::Events, height, cx))
     }
 
-    fn side(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    fn side(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let whole = StyleRefinement::default().size_full();
         div()
             .relative()
@@ -470,7 +472,7 @@ impl Main {
             .w(px(width))
             .border_l_1()
             .border_color(cx.theme().border)
-            .child(self.inspector.clone().cached(whole))
+            .child(cached(&self.inspector, whole, window))
             .child(self.edge(Edge::Inspector, width - 1., cx))
     }
 
@@ -720,8 +722,8 @@ impl Render for Main {
             }
         });
         let rows = StyleRefinement::default().w_full().flex_1().min_h_0();
-        let events = shows_events.then(|| self.events(events, cx));
-        let side = self.beside(cx).map(|width| self.side(width, cx));
+        let events = shows_events.then(|| self.events(events, window, cx));
+        let side = self.beside(cx).map(|width| self.side(width, window, cx));
         let status = StyleRefinement::default()
             .w_full()
             .h(px(STATUS))
@@ -733,9 +735,9 @@ impl Render for Main {
             .flex()
             .flex_col()
             .children(band)
-            .child(self.rows.clone().cached(rows))
+            .child(cached(&self.rows, rows, window))
             .children(events)
-            .child(self.status.clone().cached(status));
+            .child(cached(&self.status, status, window));
         self.actions(div().track_focus(&self.focus), cx)
             .size_full()
             .flex()

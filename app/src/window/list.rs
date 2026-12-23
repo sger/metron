@@ -13,6 +13,7 @@ use crate::draw::{self, Ink, Line, even_digits, points};
 use crate::icons::{AppIcons, icon};
 use crate::model::{Line as Row, Model};
 use crate::window::menu;
+use crate::window::spoken::Press;
 use crate::window::tip::{self, Tip};
 
 /// Room for the totals above the columns' names.
@@ -181,10 +182,16 @@ impl List {
         let detail_ink = if title.is_paused { paused } else { grey };
 
         let arrow = line.has_children.then(|| {
-            let side = if line.is_open { "down" } else { "right" };
+            let (side, verb) = if line.is_open {
+                ("down", "Close")
+            } else {
+                ("right", "Open")
+            };
             div()
                 .id(("arrow", line.pid as u32 as u64))
                 .debug_selector(|| format!("arrow {}", line.pid))
+                .role(Role::Button)
+                .aria_label(format!("{verb} {}", title.name))
                 .absolute()
                 .left(px(1. + 14. * f32::from(line.depth)))
                 .top_0()
@@ -194,7 +201,7 @@ impl List {
                 .items_center()
                 .justify_center()
                 .child(icon(side, 11., grey))
-                .on_click(cx.listener(move |table, event: &ClickEvent, _, cx| {
+                .on_press(cx.listener(move |table, event: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     let model = table.delegate().model.clone();
                     let is_all = event.modifiers().alt;
@@ -367,6 +374,12 @@ impl TableDelegate for List {
         let total = model.totals.get(&column).map(|t| t.text.clone());
         let help = column.help(model.top_tier());
         let is_sorted = model.settings().sort == column;
+        let spoken = is_sorted.then_some(if model.settings().ascending {
+            "sorted, lowest first"
+        } else {
+            "sorted, highest first"
+        });
+        let spoken: Vec<&str> = total.as_deref().into_iter().chain(spoken).collect();
         let ink = cx.theme().foreground;
         let grey = cx.theme().muted_foreground;
         let side = if model.settings().ascending {
@@ -397,9 +410,13 @@ impl TableDelegate for List {
         div()
             .id(("head", ix))
             .debug_selector(|| format!("{column:?}"))
+            // Around it is the table's own, which has the name alone.
+            .role(Role::Button)
+            .aria_label(name.clone())
+            .aria_value(spoken.join(", "))
             .size_full()
             .relative()
-            .on_click(cx.listener(move |table, _, _, cx| {
+            .on_press(cx.listener(move |table, _, _, cx| {
                 cx.stop_propagation();
                 table.delegate().model.clone().update(cx, |model, cx| {
                     model.sort(column);
@@ -414,7 +431,10 @@ impl TableDelegate for List {
                     menu.show(event.position, window, cx);
                 }),
             )
-            .when_some(help, |d, help| d.tip(move |_| Some(help.clone())))
+            .when_some(help, |d, help| {
+                d.aria_description(help.clone())
+                    .tip(move |_| Some(help.clone()))
+            })
             .child(
                 line(6.)
                     .text_size(px(13.))
@@ -447,6 +467,13 @@ impl TableDelegate for List {
             return row;
         };
         let pid = line.pid;
+        let row = row
+            .on_a11y_action(AccessibleAction::Click, {
+                let table = cx.entity();
+                move |_, _, cx| table.update(cx, |table, cx| table.set_selected_row(ix, cx))
+            })
+            .aria_level(usize::from(line.depth) + 1)
+            .when(line.has_children, |d| d.aria_expanded(line.is_open));
         let row = row.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |table, event: &MouseDownEvent, window, cx| {
@@ -546,12 +573,36 @@ impl TableDelegate for List {
 
     fn cell_label(&self, row_ix: usize, ix: usize, cx: &App) -> Option<SharedString> {
         let (line, row) = self.row(row_ix, cx)?;
-        let rows = &self.model.read(cx).arrangement;
-        match self.columns[ix] {
-            Column::Name => Some(rows.title(line.pid).spoken.into()),
-            Column::History => None,
-            column => Some(text(column, row, rows.is_exited(line.pid)).into()),
-        }
+        let model = self.model.read(cx);
+        let rows = &model.arrangement;
+        let column = self.columns[ix];
+        let text = match column {
+            Column::Name => {
+                let mut name = rows.title(line.pid).spoken;
+                if rows.is_exited(line.pid) {
+                    name += ", ended";
+                }
+                if rows.pinned().contains(&line.pid) {
+                    name += ", pinned";
+                }
+                // macOS isn't told what the row says about this.
+                if line.has_children {
+                    name += if line.is_open { ", open" } else { ", closed" };
+                }
+                if line.depth > 0 {
+                    name += &format!(", level {}", line.depth + 1);
+                }
+                return Some(name.into());
+            }
+            Column::History => tip::text(model, column, line.pid)?,
+            _ => text(column, row, rows.is_exited(line.pid)),
+        };
+        let text = if text == format::MISSING {
+            "unknown"
+        } else {
+            &text
+        };
+        (!text.is_empty()).then(|| format!("{} {text}", self.title(column, cx)).into())
     }
 
     fn row_key(&self, ix: usize, cx: &App) -> Option<SelectionKey> {

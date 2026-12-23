@@ -12,6 +12,7 @@ use metron_view::tiles::{
 use metron_view::{Tile, TileSummary};
 
 use super::details::Details;
+use super::spoken::Press;
 use super::tip::Tip;
 use super::trend::{traces, trend};
 use crate::draw::{Ink, even_digits, lighter};
@@ -424,8 +425,9 @@ impl Tiles {
             .aria_label(title)
             .aria_value(TileSummary::new(tile, s).spoken())
             .aria_expanded(is_open)
+            .aria_description("Shows the last five minutes and the busiest processes")
             .tip(help)
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_press(cx.listener(move |this, _, window, cx| {
                 this.details
                     .update(cx, |details, cx| details.toggle(tile, window, cx));
             }))

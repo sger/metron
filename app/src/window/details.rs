@@ -12,6 +12,7 @@ use metron_view::busiest::top_processes;
 use metron_view::{Tile, TileSummary};
 
 use super::SelectProcess;
+use super::spoken::{Press, Spoken};
 use super::tip::Tip;
 use super::trend::{peak, traces, trend};
 use crate::draw::{Ink, even_digits};
@@ -186,7 +187,7 @@ impl Details {
                     .text_color(cx.theme().muted_foreground)
                     .children(names)
                     .child(div().flex_1())
-                    .children(peak),
+                    .children(peak.map(|p| div().child(p.clone()).says("peak", p))),
             )
     }
 
@@ -233,8 +234,9 @@ impl Details {
                     )
                     .role(Role::Button)
                     .aria_label(row.name.clone())
+                    .aria_value(tile.share_text(share))
                     .tip(|_| Some("Select it in the list".to_owned()))
-                    .on_click(move |_, window, cx| {
+                    .on_press(move |_, window, cx| {
                         window.dispatch_action(Box::new(SelectProcess(pid)), cx);
                     })
             })
@@ -248,9 +250,13 @@ impl Details {
                     .text_size(px(11.))
                     .line_height(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(summary.list_title.clone()),
+                    .child(summary.list_title.clone())
+                    .heads(summary.list_title.clone()),
             )
-            .children(instead.map(|text| div().text_color(grey).child(text)))
+            .children(instead.map(|text| {
+                let line = div().text_color(grey).child(text.clone());
+                line.says("instead", text)
+            }))
             .children(rows)
     }
 }
@@ -270,18 +276,25 @@ impl Render for Details {
             .text_size(px(13.))
             .line_height(px(16.))
             .font_weight(FontWeight::BOLD)
-            .child(tile.title(&s))
-            .child(summary.value.clone());
+            .child(div().child(tile.title(&s)).heads(tile.title(&s)))
+            .child({
+                let value = div().child(summary.value.clone());
+                value.says("value", summary.value.clone())
+            });
         let red = Ink::Red.of(cx);
         let sentences = summary.sentences.iter().map(|sentence| {
             div()
                 .when(sentence.is_warning, |d| d.text_color(red))
                 .child(sentence.text.clone())
+                .says_itself(sentence.text.clone())
         });
         let column = || div().flex().flex_col().gap(px(3.)).whitespace_nowrap();
         let figures = (!summary.figures.is_empty()).then(|| {
             let names = summary.figures.iter().map(|(name, _)| name.clone());
-            let values = summary.figures.iter().map(|(_, value)| value.clone());
+            let values = summary.figures.iter().map(|(name, value)| {
+                let text = div().child(value.clone());
+                text.says(name.clone(), format!("{name}, {value}"))
+            });
             div()
                 .flex()
                 .gap_3()
@@ -294,13 +307,16 @@ impl Render for Details {
                 .text_size(px(10.))
                 .line_height(px(13.))
                 .text_color(grey)
-                .child(text)
+                .child(text.clone())
+                .says("note", text)
         });
         let (tile_at, room) = (self.tile_at.clone(), window.viewport_size().height);
         let graph = self.graph(tile, &s, cx);
         let processes = self.processes(tile, &summary, &s, cx);
         let content = div()
             .id("details")
+            .role(Role::Group)
+            .aria_label(format!("{}, details", tile.title(&s)))
             .flex()
             .flex_col()
             .gap_2()

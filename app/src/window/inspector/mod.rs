@@ -21,6 +21,7 @@ use metron_view::list::Arrangement;
 use metron_view::{Column, format, inspector as words};
 
 use super::menu::{SelectProcess, ShowActions, TogglePin};
+use super::spoken::{Press, Spoken};
 use super::tip::Tip;
 use crate::actions::{PAUSE_HELP, background_help};
 use crate::draw::{Ink, wrapped_width};
@@ -216,12 +217,12 @@ impl Inspector {
                         div()
                             .flex()
                             .gap_2()
-                            .child(button("Copy command line").child("Copy").on_click(
+                            .child(button("Copy command line").child("Copy").on_press(
                                 move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                                 },
                             ))
-                            .child(button("Hide command line").child("Hide").on_click(
+                            .child(button("Hide command line").child("Hide").on_press(
                                 cx.listener(|this, _, _, cx| {
                                     this.hide_arguments();
                                     cx.notify();
@@ -237,7 +238,7 @@ impl Inspector {
                                    and doesn't keep them";
                             Some(why.to_owned())
                         })
-                        .on_click(cx.listener(|this, _, _, cx| this.show_arguments(cx))),
+                        .on_press(cx.listener(|this, _, _, cx| this.show_arguments(cx))),
                 ),
             };
         let body = match &self.arguments {
@@ -285,7 +286,7 @@ fn actions(model: &Model, inspected: &Inspected, cx: &App) -> Stateful<Div> {
         .aria_label("Actions")
         .tip(move |_| Some(help.clone()))
         .when(is_enabled, |d| {
-            d.on_click(move |_, window, cx| {
+            d.on_press(move |_, window, cx| {
                 let at = place.get().bottom_left() + point(px(0.), px(4.));
                 window.dispatch_action(Box::new(ShowActions(pid, at)), cx);
             })
@@ -320,7 +321,7 @@ fn header(
         .child(icon(sign, 16., cx.theme().foreground))
         .aria_label(verb)
         .tip(move |_| Some(pin_help.clone()))
-        .on_click(move |_, window, cx| {
+        .on_press(move |_, window, cx| {
             window.dispatch_action(Box::new(TogglePin(name.clone())), cx);
         });
     let actions = actions(model, inspected, cx);
@@ -341,14 +342,19 @@ fn header(
         _ if row.pid > 0 => format!("PID {}", row.pid),
         app => format!("{} processes", app.map_or(0, |a| a.count)),
     };
-    let user = row.user.as_ref().map(|user| format!("· {user}"));
+    let who = div().child(who.clone()).says("who", who);
+    let user = row.user.as_ref().map(|user| {
+        let text = div().child(format!("· {user}"));
+        text.says("user", user.clone())
+    });
     let status = row.status.filter(|_| !is_exited).map(|status| {
         let is_notable = format::notable_status(Some(status)).is_some();
         let help = format::tooltip(Column::Status, row);
+        let text = format::status(Some(status));
         div()
-            .id("status")
             .when(is_notable, |d| d.text_color(Ink::Orange.of(cx)))
-            .child(format!("· {}", format::status(Some(status))))
+            .child(format!("· {text}"))
+            .says("status", text)
             .when_some(help, |d, help| d.tip(move |_| Some(help.clone())))
     });
     let red = Ink::Red.of(cx);
@@ -363,6 +369,7 @@ fn header(
             .line_height(px(13.))
             .font_weight(FontWeight::SEMIBOLD)
             .child("Exited")
+            .says_itself("Exited")
     });
     let line = div()
         .flex()
@@ -470,7 +477,11 @@ fn qos(row: &ProcessRow, window: &Window, cx: &App) -> Option<Div> {
             .h(px(20.))
             .items_center()
             .child(bar)
-            .child(div().w(percent).flex_none().child(share.percent))
+            .child({
+                let spoken = format!("{}, {}", share.percent, share.time);
+                let text = div().w(percent).flex_none().child(share.percent);
+                text.says(share.name, spoken)
+            })
             .child(div().text_color(grey).child(share.time))
     });
     let heading = parts::heading("QoS").id("qos").tip(|_| {
@@ -496,7 +507,7 @@ fn link(row: &ProcessRow, cx: &App) -> Stateful<Div> {
         .cursor_pointer()
         .role(Role::Link)
         .aria_label(row.name.clone())
-        .on_click(move |_, window, cx| {
+        .on_press(move |_, window, cx| {
             window.dispatch_action(Box::new(SelectProcess(pid)), cx);
         })
 }
@@ -535,7 +546,8 @@ fn busiest(row: &ProcessRow, rows: &Arrangement, window: &Window, cx: &App) -> D
     let names = parts::widest(all.iter().map(|r| r.name.as_str()), window, cx);
     let width = parts::widest(figures.iter().map(String::as_str), window, cx);
     let rows = all.iter().zip(figures).map(|(row, figure)| {
-        let name = link(row, cx).w(names).min_w_0().truncate();
+        let name = link(row, cx).aria_value(figure.clone());
+        let name = name.w(names).min_w_0().truncate();
         div()
             .flex()
             .gap_3()
@@ -549,6 +561,8 @@ fn busiest(row: &ProcessRow, rows: &Arrangement, window: &Window, cx: &App) -> D
         .child(parts::heading("Busiest processes, last 60 s"))
         .child(div().flex().flex_col().gap(px(3.)).children(rows))
 }
+
+const HOW: &str = "Select a process in the list to inspect it.";
 
 /// Nothing is selected.
 fn nothing(cx: &App) -> Div {
@@ -568,14 +582,16 @@ fn nothing(cx: &App) -> Div {
                 .text_size(px(17.))
                 .line_height(px(22.))
                 .font_weight(FontWeight::BOLD)
-                .child("No Process Selected"),
+                .child("No Process Selected")
+                .heads("No Process Selected"),
         )
         .child(
             div()
                 .text_size(px(11.))
                 .line_height(px(14.))
                 .text_color(grey)
-                .child("Select a process in the list to inspect it."),
+                .child(HOW)
+                .says_itself(HOW),
         )
 }
 
@@ -614,6 +630,8 @@ impl Render for Inspector {
         div()
             .id("inspector")
             .debug_selector(|| "inspector panel".into())
+            .role(Role::Group)
+            .aria_label("Inspector")
             .size_full()
             .overflow_y_scrollbar()
             .child(content)

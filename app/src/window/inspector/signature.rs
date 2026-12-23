@@ -9,6 +9,7 @@ use super::{Inspector, parts};
 use crate::draw::Ink;
 use crate::icons::icon;
 use crate::signature::Signer;
+use crate::window::spoken::{Press, Spoken};
 use crate::window::tip::Tip;
 
 /// Every file against the signature, when the user asks.
@@ -28,7 +29,7 @@ fn result(check: &Check, cx: &App) -> Div {
             .line_height(px(13.))
             .text_color(ink)
             .child(div().flex_none().pt(px(1.)).child(sign))
-            .child(div().min_w_0().child(text))
+            .child(div().min_w_0().child(text.clone()).says("result", text))
     };
     let sign = |name, ink| icon(name, 11., ink).ml(px(1.)).into_any_element();
     match check {
@@ -63,7 +64,7 @@ impl Inspector {
                     Some(help.to_owned())
                 })
                 .when(!is_running, |d| {
-                    d.on_click(cx.listener(|this, _, _, cx| {
+                    d.on_press(cx.listener(|this, _, _, cx| {
                         this.check(cx);
                         cx.notify();
                     }))

@@ -2,8 +2,8 @@
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
-use metron_view::ProcessHistory;
 use metron_view::history::{ProcessKey, ProcessPoint};
+use metron_view::{ProcessHistory, format};
 
 use super::parts;
 use crate::draw::{Ink, Line, even_digits, paint_line, points};
@@ -41,6 +41,11 @@ pub fn chart(model: &Model, inspected: &Inspected, cx: &App) -> Div {
     let own = model.process_history.points(&[ProcessKey::from(row)]);
     let now = model.now();
     let peak = own.iter().map(|p| p.cpu_pct).fold(100., f64::max);
+    let spoken = own.last().map_or("no figures".to_owned(), |now| {
+        let own_peak = own.iter().map(|p| p.cpu_pct).fold(0., f64::max);
+        let [now, peak] = [now.cpu_pct, own_peak].map(format::percent);
+        format!("now {now}%, peak {peak}%")
+    });
     let marks = marks(peak);
     // The line ends at the top of the process's own full cores, even where
     // the marks are further apart.
@@ -147,6 +152,10 @@ pub fn chart(model: &Model, inspected: &Inspected, cx: &App) -> Div {
         }))
         .child(
             div()
+                .id("chart")
+                .role(Role::Image)
+                .aria_label(format!("{name}'s CPU over the last minute"))
+                .aria_value(spoken)
                 .h(px(150.))
                 .text_size(px(11.))
                 .line_height(px(12.))
