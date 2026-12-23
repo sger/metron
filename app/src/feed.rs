@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::Result;
 use metron_model::{AlertFiring, AlertRule, Event, Monitor};
 use metron_sampler::record::{Session, Summary};
-use metron_sampler::{Extras, Sampler, Snapshot, ThermalState, thermal_state};
+use metron_sampler::{Extras, Sampler, Snapshot, SourceStatus, ThermalState, thermal_state};
 
 use crate::demo;
 
@@ -17,6 +17,8 @@ use crate::demo;
 pub struct Request {
     pub gpu: bool,
     pub network: bool,
+    /// Power, temperatures and frequencies, for whoever sees any figure.
+    pub power: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -107,6 +109,10 @@ impl Feed {
             Source::Demo(second, monitor) => {
                 *second += 1;
                 let mut tick = demo::tick(*second);
+                if !(request.power || records) {
+                    demo::without_sensors(&mut tick.snapshot);
+                    tick.snapshot.power_status = SourceStatus::NotRead;
+                }
                 tick.alerts = monitor.ingest(&tick.snapshot).alerts;
                 tick
             }
@@ -116,6 +122,7 @@ impl Feed {
                     process_gpu: every_tick(request.gpu),
                     process_network: every_tick(request.network),
                 });
+                sampler.set_power(request.power || records);
                 let snapshot = sampler.tick()?;
                 let found = monitor.ingest(&snapshot);
                 Tick {

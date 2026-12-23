@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use gpui_kit::{AppContext, AsyncApp, Context, Entity, Task};
+use gpui_kit::{AppContext, AsyncApp, Context, Entity, EventEmitter, Task};
+use metron_sampler::SourceStatus;
 use metron_view::pace::Audience;
 use metron_view::{SamplingPace, TickSchedule};
 
@@ -44,6 +45,11 @@ pub fn now_ms() -> u64 {
 pub enum Viewer {
     Main,
 }
+
+/// There is a new sample.
+pub struct Sampled;
+
+impl EventEmitter<Sampled> for Sampling {}
 
 pub struct Sampling {
     model: Entity<Model>,
@@ -127,6 +133,21 @@ impl Sampling {
         if self.viewers.remove(&viewer).is_some() {
             self.count_viewers(cx);
         }
+    }
+
+    /// The icon in the menu bar is there, or gone.
+    pub fn menu_bar(&mut self, is_on: bool, cx: &mut Context<Self>) {
+        self.audience.menu_bar = is_on;
+        self.wait(cx);
+    }
+
+    /// Its panel opened or closed.
+    pub fn panel(&mut self, is_open: bool, cx: &mut Context<Self>) {
+        self.audience.panel = is_open;
+        if is_open {
+            self.schedule.hurry();
+        }
+        self.wait(cx);
     }
 
     fn count_viewers(&mut self, cx: &mut Context<Self>) {
@@ -224,11 +245,13 @@ impl Sampling {
         let now = cx.background_executor().now();
         self.schedule.ticked(now, pace.interval());
         self.is_busy = true;
-        let request = if self.sees(Viewer::Main) {
+        let mut request = if self.sees(Viewer::Main) {
             self.model.read(cx).request()
         } else {
             Default::default()
         };
+        // The icon alone has no use for it.
+        request.power = !self.viewers.is_empty() || self.audience.panel;
         let rules = self.model.read(cx).settings().alert_rules.clone();
         self.work = cx.spawn(async move |this, cx: &mut AsyncApp| {
             let sample = async move {
@@ -241,6 +264,11 @@ impl Sampling {
                 (this.feed, this.is_busy) = (Some(feed), false);
                 match tick {
                     Ok(tick) => {
+                        // It wasn't read before somebody opened a window.
+                        let lacks_power = tick.snapshot.power_status == SourceStatus::NotRead;
+                        if lacks_power && (this.audience.visible || this.audience.panel) {
+                            this.schedule.hurry();
+                        }
                         let (lists, is_seen) = (this.sees(Viewer::Main), this.audience.visible);
                         for alert in tick.alerts.iter().filter(|a| a.notify) {
                             notices::post(&alert.event, cx);
@@ -252,6 +280,7 @@ impl Sampling {
                                 cx.notify();
                             }
                         });
+                        cx.emit(Sampled);
                     }
                     Err(e) => this.fail(&e, cx),
                 }

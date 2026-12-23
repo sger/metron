@@ -66,6 +66,9 @@ icons!(
     "plus",
     "minus",
     "check",
+    "cpu",
+    "power",
+    "not-recording",
 );
 
 /// The own icons, then GPUI Kit's.

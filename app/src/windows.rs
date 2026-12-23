@@ -4,20 +4,23 @@
 use std::collections::BTreeMap;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Entity, Global, TaskExt, WindowBounds, WindowOptions,
-    point, px, size,
+    ActivationPolicy, AnyWindowHandle, App, AppContext, Bounds, Entity, Global, TaskExt,
+    WindowBounds, WindowKind, WindowOptions, point, px, size,
 };
 
-use crate::menus;
+use crate::menu_bar::MenuBar;
 use crate::model::Model;
 use crate::recorder::Recorder;
 use crate::sampling::{Sampling, Viewer};
-use crate::window::{self, Main, Settings};
+use crate::window::{self, Main, Settings, Welcome};
+use crate::{look, menus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Place {
     Main,
     Settings,
+    /// A sheet of the main window.
+    Welcome,
 }
 
 impl Place {
@@ -26,6 +29,7 @@ impl Place {
         match name {
             "main" => Some(Self::Main),
             "settings" => Some(Self::Settings),
+            "welcome" => Some(Self::Welcome),
             _ => None,
         }
     }
@@ -37,6 +41,10 @@ pub struct Windows {
     pub recorder: Entity<Recorder>,
     /// In the lower right corner, without taking the focus.
     pub is_aside: bool,
+    /// Whether the first launch still has to be told what Metron is.
+    pub welcomes: bool,
+    /// From `begin` on.
+    pub menu_bar: Option<Entity<MenuBar>>,
     /// `None` while a window is on its way.
     open: BTreeMap<Place, Option<AnyWindowHandle>>,
 }
@@ -54,17 +62,27 @@ impl Windows {
             sampling,
             recorder,
             is_aside: false,
+            welcomes: false,
+            menu_bar: None,
             open: BTreeMap::new(),
         }
     }
 }
 
-/// From now on `show` works, and the app ends with its last window.
-pub fn begin(windows: Windows, cx: &mut App) {
+/// From now on `show` works, and the app ends with its last window, unless
+/// it stays in the menu bar.
+pub fn begin(mut windows: Windows, cx: &mut App) {
+    let (model, sampling) = (windows.model.clone(), windows.sampling.clone());
+    let recorder = windows.recorder.clone();
+    let menu_bar = cx.new(|cx| MenuBar::new(model, sampling, recorder, cx));
+    windows.menu_bar = Some(menu_bar.clone());
+    let recorder = windows.recorder.clone();
     cx.set_global(windows);
+    cx.observe(&recorder, |_, cx| welcome(cx)).detach();
     cx.on_action(|_: &menus::ShowMain, cx| show(Place::Main, cx));
     cx.on_action(|_: &menus::ShowSettings, cx| show(Place::Settings, cx));
-    cx.on_window_closed(|cx, id| {
+    cx.on_window_closed(move |cx, id| {
+        menu_bar.update(cx, |m, cx| m.window_closed(id, cx));
         let windows = cx.global_mut::<Windows>();
         let is_it = |w: &Option<AnyWindowHandle>| w.is_some_and(|w| w.window_id() == id);
         let place = windows.open.iter().find(|(_, w)| is_it(w)).map(|(p, _)| *p);
@@ -75,12 +93,29 @@ pub fn begin(windows: Windows, cx: &mut App) {
             let sampling = windows.sampling.clone();
             sampling.update(cx, |s, cx| s.closed(Viewer::Main, cx));
         }
-        // Without a menu-bar icon nothing would be left to click.
-        if cx.global::<Windows>().open.is_empty() {
+        if place.is_none() || !cx.global::<Windows>().open.is_empty() {
+            return;
+        }
+        if menu_bar.read(cx).is_on() {
+            hide_from_dock(cx);
+        } else {
+            // Nothing would be left to click.
             cx.quit();
         }
     })
     .detach();
+}
+
+/// As a click on the icon does.
+pub fn show_panel(cx: &mut App) {
+    if let Some(menu_bar) = cx.global::<Windows>().menu_bar.clone() {
+        menu_bar.update(cx, MenuBar::clicked);
+    }
+}
+
+/// Only in the menu bar from now on, until a window opens.
+pub fn hide_from_dock(cx: &mut App) {
+    cx.set_activation_policy(ActivationPolicy::Accessory);
 }
 
 /// Opens it, or brings it to the front if it is open.
@@ -97,11 +132,45 @@ pub fn show(place: Place, cx: &mut App) {
         }
         None => {}
     }
+    // The system may have become light or dark while there was no window.
+    let theme = windows.model.read(cx).settings().theme;
+    look::choose(theme, cx);
+    cx.set_activation_policy(ActivationPolicy::Regular);
     cx.global_mut::<Windows>().open.insert(place, None);
     match place {
         Place::Main => open_main(cx),
         Place::Settings => open_settings(cx),
+        Place::Welcome => open_welcome(cx),
     }
+}
+
+/// Welcomes the user once, as soon as it is known whether the recorder is on
+/// and the main window is in front: the sheet belongs to it.
+pub fn welcome(cx: &mut App) {
+    let windows = cx.global::<Windows>();
+    let main = windows.open.get(&Place::Main).copied().flatten();
+    let (true, Some(main)) = (windows.welcomes, main) else {
+        return;
+    };
+    let recorder = windows.recorder.read(cx);
+    if recorder.status.is_none() && recorder.failure().is_none() {
+        return;
+    }
+    let (is_on, model) = (recorder.is_on(), windows.model.clone());
+    if is_on {
+        // Whoever turned it on has made the choice already.
+        cx.global_mut::<Windows>().welcomes = false;
+        model.update(cx, |m, _| m.change(|s| s.welcomed = true));
+        return;
+    }
+    // The window may be the one that asks, and then it is busy.
+    cx.defer(move |cx| {
+        let is_active = main.update(cx, |_, window, _| window.is_window_active());
+        if is_active.unwrap_or(false) && cx.global::<Windows>().welcomes {
+            cx.global_mut::<Windows>().welcomes = false;
+            show(Place::Welcome, cx);
+        }
+    });
 }
 
 fn is_open(place: Place, window: AnyWindowHandle, cx: &mut App) {
@@ -132,6 +201,8 @@ fn open_main(cx: &mut App) {
         cx.new(|cx| {
             let mut main = Main::new(model, window, cx);
             main.sample(sampling, window, cx);
+            cx.observe_window_activation(window, |_, _, cx| welcome(cx))
+                .detach();
             main
         })
     });
@@ -156,6 +227,29 @@ fn open_settings(cx: &mut App) {
             settings.follow(window, cx);
             settings
         })
+    });
+    cx.spawn(async move |_| opened.await.map(|_| ()))
+        .detach_and_log_err(cx);
+}
+
+fn open_welcome(cx: &mut App) {
+    let windows = cx.global::<Windows>();
+    let (model, recorder) = (windows.model.clone(), windows.recorder.clone());
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            Welcome::SIZE,
+            cx,
+        ))),
+        kind: WindowKind::Dialog,
+        titlebar: None,
+        is_resizable: false,
+        is_minimizable: false,
+        ..Default::default()
+    };
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        is_open(Place::Welcome, window.window_handle(), cx);
+        cx.new(|cx| Welcome::new(model, recorder, window, cx))
     });
     cx.spawn(async move |_| opened.await.map(|_| ()))
         .detach_and_log_err(cx);

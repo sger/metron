@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """What the GPUI app and the Swift app cost, side by side.
 
-Usage: scripts/app-cost.sh [-s visible|hidden] [-t seconds] [-w seconds] [-e yes] [-i yes] [-r yes] <app> [<other app> ...]
+Usage: scripts/app-cost.sh [-s visible|hidden|icon] [-t seconds] [-w seconds] [-e yes] [-i yes] [-r yes] <app> [<other app> ...]
 
 Starts all of them together, once in the given order and once reversed, and
 prints for each: CPU (% of one core), instructions, CPU energy, GPU time and
 memory. All show the same: 1280 x 772 points, the same columns, active processes
 as a tree, sorted by CPU. `-w 310` lets the graphs fill first and then measures
 in one order only. `-e yes` opens the events in all of them; only in the GPUI
-app, `-i yes` opens the inspector and `-r yes` records. Hidden, GPU must be 0.00. GPU 0.00 in a visible window means that it was covered:
-leave the windows alone meanwhile. GPU time leaves out what macOS's own window
+app, `-i yes` opens the inspector and `-r yes` records. `-s icon` measures
+the GPUI app with only its icon in the menu bar, no window. Hidden, GPU must be
+0.00. GPU 0.00 in a visible window means that it was covered: leave the windows
+alone meanwhile. GPU time leaves out what macOS's own window
 server does for the app.
 
 Ends only what it started. The Swift app's settings are put back; the GPUI
@@ -24,7 +26,7 @@ METRON = ["-welcomed", "YES", "-showMenuBarItem", "NO", "-showInspector", "NO", 
           "-processScope", "active", "-processLayout", "tree", "-processSort", "cpu", "-processAscending", "NO",
           "-ApplePersistenceIgnoreState", "YES", "-pinnedNames", "()", "-hiddenTiles", "()"]
 NEXT = {"scope": "active", "layout": "tree", "sort": "cpu", "ascending": False, "showsGraph": True, "graphHeight": 190,
-        "window": {"screen": None, "x": 0, "y": 0, "width": 1280, "height": 772}}
+        "welcomed": True, "window": {"screen": None, "x": 0, "y": 0, "width": 1280, "height": 772}}
 COLUMNS = ["NSTableView Columns v3 ProcessGrid.v3", "ProcessGrid.widths", "ProcessGrid.knownColumns"]
 
 
@@ -75,7 +77,7 @@ while args and args[0].startswith("-"):
     elif args[0] in ("-e", "-i", "-r") and args[1] == "yes": opens.add(args[0])
     else: raise SystemExit(__doc__)
     args = args[2:]
-if not args or state not in ("visible", "hidden"): raise SystemExit(__doc__)
+if not args or state not in ("visible", "hidden", "icon"): raise SystemExit(__doc__)
 apps = [os.path.abspath(a) for a in args]
 if subprocess.run(["pgrep", "-xq", "Metron"]).returncode == 0: raise SystemExit("Quit Metron first.")
 if any(running(executable(a)) for a in apps): raise SystemExit("One of them runs already.")
@@ -87,6 +89,7 @@ total, memory, wall, awake = {a: [0.0] * 4 for a in apps}, {a: 0.0 for a in apps
 if "-e" in opens:
     METRON[METRON.index("-showEvents") + 1] = "YES"
     NEXT["showsEvents"] = True
+if state == "icon": NEXT["showsMenuBar"] = True
 orders = [apps, apps[::-1]] if len(apps) > 1 and wait < 60 else [apps]
 try:
     awake = subprocess.Popen(["caffeinate", "-d"])
@@ -104,6 +107,7 @@ try:
                 if not app.endswith("/Metron.app"):
                     with open(settings, "w") as file: json.dump(NEXT, file)
                     extra = ["-aside", "-settings", settings]
+                    if state == "icon": extra += ["-closed"]
                     if "-i" in opens: extra += ["-inspect"]
                     if "-r" in opens: extra += ["-record", folder]
                 subprocess.check_call(["open", "-n", "-g", app, "--args"] + extra)
@@ -138,4 +142,4 @@ for app in apps:
     cpu, instructions, energy, gpu_time = total[app]
     print(f"{cpu * 100 / wall:14.2f} {instructions / 1e6 / wall:11.0f} {energy * 1000 / wall:8.1f} "
           f"{gpu_time * 100 / wall:7.2f} {memory[app]:11.0f}   {os.path.basename(app)}")
-    if state == "hidden" and gpu_time * 100 / wall >= 0.01: raise SystemExit("It wasn't hidden: these figures don't count.")
+    if state != "visible" and gpu_time * 100 / wall >= 0.01: raise SystemExit("It wasn't hidden: these figures don't count.")

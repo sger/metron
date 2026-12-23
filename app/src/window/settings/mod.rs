@@ -1,7 +1,7 @@
 //! The settings: general ones, alerts, and the background recorder.
 
 mod alerts;
-mod form;
+pub(super) mod form;
 mod recording;
 
 use gpui_kit::component::ActiveTheme;
@@ -9,7 +9,6 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::spoken::{Press, Spoken};
-use super::tip::Tip;
 use super::{follow_appearance, window_actions};
 use crate::draw::Ink;
 use crate::icons::icon;
@@ -205,14 +204,19 @@ impl Settings {
     fn general(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let theme = self.theme(cx);
         let name = "Show Metron in the menu bar";
+        let is_on = self.model.read(cx).settings().shows_menu_bar;
+        let flip = cx.listener(|this, _, _, cx| {
+            this.model.update(cx, |m, cx| {
+                m.change(|s| s.shows_menu_bar = !s.shows_menu_bar);
+                cx.notify();
+            });
+            cx.notify();
+        });
         let row = div()
             .flex()
             .gap(px(10.))
             .child(form::label(name, MENU_BAR, cx))
-            .child(
-                form::switch(name, false, false, window, cx)
-                    .tip(|_| Some("Comes with a later version".into())),
-            );
+            .child(form::switch(name, is_on, true, window, cx).on_press(flip));
         div().pt(px(20.)).child(form::section(vec![theme, row], cx))
     }
 }

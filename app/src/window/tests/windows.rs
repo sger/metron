@@ -8,11 +8,20 @@ use gpui_kit::{
 use metron_model::{AlertRule, EventKind};
 
 use crate::model::Model;
+use crate::recorder::Recorder;
 use crate::sampling::{Sampling, Shelf};
 use crate::windows::{self, Place, Windows};
 use crate::{demo, look, menus, notices};
 
-fn start(rules: Vec<AlertRule>, cx: &mut TestAppContext) -> Entity<Model> {
+pub fn start(rules: Vec<AlertRule>, cx: &mut TestAppContext) -> Entity<Model> {
+    start_with(rules, demo::recorder(demo::recorder_status()), cx)
+}
+
+pub fn start_with(
+    rules: Vec<AlertRule>,
+    recorder: Recorder,
+    cx: &mut TestAppContext,
+) -> Entity<Model> {
     cx.update(|cx| {
         gpui_kit::init(cx);
         menus::init(cx);
@@ -24,7 +33,7 @@ fn start(rules: Vec<AlertRule>, cx: &mut TestAppContext) -> Entity<Model> {
         });
         let of = model.clone();
         let sampling = cx.new(|cx| Sampling::new(of, true, Shelf::usual(true), cx));
-        let recorder = cx.new(|_| demo::recorder(demo::recorder_status()));
+        let recorder = cx.new(|_| recorder);
         notices::listen(cx);
         windows::begin(Windows::new(model.clone(), sampling, recorder), cx);
         windows::show(Place::Main, cx);
@@ -32,14 +41,14 @@ fn start(rules: Vec<AlertRule>, cx: &mut TestAppContext) -> Entity<Model> {
     })
 }
 
-fn pass(seconds: u64, cx: &mut TestAppContext) {
+pub fn pass(seconds: u64, cx: &mut TestAppContext) {
     for _ in 0..seconds {
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
     }
 }
 
-fn taken(model: &Entity<Model>, cx: &TestAppContext) -> u64 {
+pub fn taken(model: &Entity<Model>, cx: &TestAppContext) -> u64 {
     model.read_with(cx, |m, _| m.now())
 }
 

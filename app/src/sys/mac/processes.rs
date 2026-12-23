@@ -11,6 +11,7 @@ use objc2_app_kit::NSRunningApplication;
 
 use super::alert;
 use crate::actions::{Background, Identity, Question, Refusal, Signal, State, System};
+use crate::sampling::now_ms;
 
 /// From Apple's `sys/proc_info.h`; libc hasn't got it.
 const PROC_PPID_ONLY: u32 = 6;
@@ -49,13 +50,28 @@ fn app(pid: i32) -> Option<objc2::rc::Retained<NSRunningApplication>> {
     NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
 }
 
+/// So long after its start a process may still become another program.
+const YOUNG_MS: u64 = 1000;
+/// In milliseconds; the longest seen was 12.
+const SETTLED: u32 = 25;
+
 impl Processes {
-    /// A process normally stands still at once. But macOS loses the signal
-    /// if it comes while the process turns into another program (`exec`).
+    /// A process normally stands still at once. But while it turns into
+    /// another program (`exec`), as most do right after their start, macOS
+    /// loses the signal, or says that it stands still and lets it go on
+    /// some milliseconds later. So a young one has to stand still for a while.
     fn stop(&self, pid: i32) -> Result<(), Refusal> {
-        for _ in 0..20 {
-            signal(pid, libc::SIGSTOP)?;
+        let is_young = now_ms().saturating_sub(self.identity(pid)?.start_time_ms) < YOUNG_MS;
+        let enough = if is_young { SETTLED } else { 1 };
+        let mut still = 0;
+        for _ in 0..SETTLED * 8 {
             if self.identity(pid)?.state.is_paused {
+                still += 1;
+            } else {
+                signal(pid, libc::SIGSTOP)?;
+                still = u32::from(self.identity(pid)?.state.is_paused);
+            }
+            if still >= enough {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));

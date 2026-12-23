@@ -38,6 +38,10 @@ pub struct Settings {
     /// Which part of the settings window was shown last.
     pub settings_tab: SettingsTab,
     pub theme: ThemeChoice,
+    /// An icon there with the CPU load, also without a window.
+    pub shows_menu_bar: bool,
+    /// The first launch is over.
+    pub welcomed: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +97,8 @@ impl Default for Settings {
             alert_rules: vec![],
             settings_tab: SettingsTab::default(),
             theme: ThemeChoice::default(),
+            shows_menu_bar: false,
+            welcomed: false,
         };
         settings.show_columns(Preset::Essential);
         settings

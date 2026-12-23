@@ -49,8 +49,12 @@ actions!(
         ScrollToEnd,
         ScrollUp,
         ScrollDown,
-        // The details of a tile.
+        // The details of a tile, and the panel in the menu bar.
         CloseDetails,
+        ClosePanel,
+        // The welcome at the first launch.
+        Accept,
+        Decline,
     ]
 );
 
@@ -93,6 +97,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("pagedown", ScrollDown, list),
         KeyBinding::new("escape", NoAction {}, list),
         KeyBinding::new("escape", CloseDetails, Some("Details")),
+        KeyBinding::new("escape", ClosePanel, Some("Panel")),
+        KeyBinding::new("escape", Decline, Some("Welcome")),
+        KeyBinding::new("enter", Accept, Some("Welcome")),
     ]);
     cx.on_action(|_: &About, _| sys::show_about());
     cx.on_action(|_: &Updates, cx| cx.open_url(&format!("{HOME}/releases")));

@@ -26,8 +26,9 @@ use metron_app::feed::Recording;
 use metron_app::model::Model;
 use metron_app::recorder::Recorder;
 use metron_app::settings::SettingsTab;
-use metron_app::window::{Main, Settings};
+use metron_app::window::{Main, Panel, Settings, Welcome};
 use metron_app::{demo, icons, look, recorder};
+use metron_model::{Event, EventKind};
 use metron_sampler::{BatteryInfo, CpuPowerSource, ThermalState};
 use metron_view::agent::{AgentState, AgentStatus, AppLocation};
 use metron_view::{Column, Layout, Preset, Scope, Tile, TileKind};
@@ -105,6 +106,60 @@ impl Pictures {
                     });
                     let recorder = cx.new(|_| recorder());
                     cx.new(|cx| Settings::new(model, recorder, window, cx))
+                },
+                |_, _| (),
+            )
+        });
+    }
+
+    /// The panel in the menu bar.
+    fn panel(&mut self, name: &str, modes: &[ThemeMode], change: impl Fn(&mut Model)) {
+        let filled = || {
+            let mut model = demo::filled();
+            change(&mut model);
+            model
+        };
+        let room = (Panel::WIDTH.into(), Panel::height(&filled()).into());
+        let on = || demo::recorder_status();
+        self.each(name, modes, |this, mode| {
+            this.draw(
+                mode,
+                room,
+                |window, cx| {
+                    let model = cx.new(|_| filled());
+                    let recorder = cx.new(|cx| {
+                        let mut recorder = demo::recorder(on());
+                        recorder.refresh(cx);
+                        recorder
+                    });
+                    cx.new(|cx| Panel::new(model, recorder, window, cx))
+                },
+                |_, _| (),
+            )
+        });
+    }
+
+    fn welcome(
+        &mut self,
+        name: &str,
+        modes: &[ThemeMode],
+        note: f32,
+        recorder: impl Fn() -> Recorder,
+    ) {
+        let height = f32::from(Welcome::SIZE.height) + note;
+        let room = (Welcome::SIZE.width.into(), height);
+        self.each(name, modes, |this, mode| {
+            this.draw(
+                mode,
+                room,
+                |window, cx| {
+                    let model = cx.new(|_| demo::filled());
+                    let recorder = cx.new(|cx| {
+                        let mut recorder = recorder();
+                        recorder.refresh(cx);
+                        recorder
+                    });
+                    cx.new(|cx| Welcome::new(model, recorder, window, cx))
                 },
                 |_, _| (),
             )
@@ -239,6 +294,8 @@ fn draw_all(p: &mut Pictures) {
     draw_inspector(p);
     draw_events(p);
     draw_settings(p);
+    draw_menu_bar(p);
+    draw_welcome(p);
     p.window("list-flat", &[LIGHT, DARK], list, |m| {
         without_graph(m);
         m.change(|s| s.layout = Layout::Flat);
@@ -557,6 +614,52 @@ fn draw_settings(p: &mut Pictures) {
             })
         });
     }
+}
+
+fn draw_menu_bar(p: &mut Pictures) {
+    p.panel("menu-bar-panel", &[LIGHT, DARK], |m| {
+        let event = |minutes: u64, kind, name: &str, detail: &str| Event {
+            time_ms: m.now() - minutes * 60_000,
+            kind,
+            pid: None,
+            name: name.into(),
+            detail: detail.into(),
+        };
+        let long = "Orbit Helper (Renderer) with a long name";
+        let events = [
+            event(47, EventKind::Spike, long, "95% CPU"),
+            event(12, EventKind::Alert, "compiler", "≥ 400% CPU for 30 s"),
+            event(1, EventKind::Spike, "syncd", "140% CPU"),
+        ];
+        m.activity = Default::default();
+        m.activity.note(&events);
+    });
+    p.panel("menu-bar-panel-quiet", &[LIGHT], |m| {
+        demo::refilled(m, |s, _| demo::without_sensors(s));
+        m.activity = Default::default();
+    });
+}
+
+fn draw_welcome(p: &mut Pictures) {
+    let off = || {
+        demo::recorder(AgentStatus {
+            state: AgentState::Off,
+            installed: false,
+            ..demo::recorder_status()
+        })
+    };
+    // A line below a switch, and the rule after it.
+    let note = 38.;
+    p.welcome("welcome", &[LIGHT, DARK], 0., off);
+    p.welcome("welcome-disk-image", &[LIGHT], note, || {
+        let mut recorder = off();
+        recorder.location = AppLocation::Temporary;
+        recorder
+    });
+    p.welcome("welcome-failed", &[LIGHT], note, || {
+        let run = |_: &[&str]| Err("launchctl couldn't load the login item".to_owned());
+        Recorder::new(Arc::new(run), AppLocation::Permanent, true)
+    });
 }
 
 fn draw_status(p: &mut Pictures) {

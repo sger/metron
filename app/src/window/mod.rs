@@ -9,6 +9,7 @@ mod inspector;
 mod list;
 mod menu;
 mod moment;
+mod panel;
 mod place;
 mod rows;
 mod settings;
@@ -19,6 +20,7 @@ mod tests;
 mod tiles;
 mod tip;
 mod trend;
+mod welcome;
 
 use std::ops::Range;
 use std::path::Path;
@@ -49,8 +51,10 @@ use spoken::{Spoken, cached};
 use status::Status;
 use tiles::Tiles;
 
+pub use panel::Panel;
 pub use place::{options, place};
 pub use settings::Settings;
+pub use welcome::Welcome;
 
 /// How high graph and tiles can be.
 const GRAPH: std::ops::RangeInclusive<f32> = 150.0..=320.0;
@@ -136,6 +140,26 @@ fn follow_appearance<T: 'static>(
     })
 }
 
+/// Makes the window as high as this content, now and whenever it changes.
+fn fit(content: impl IntoElement) -> Div {
+    let measure = |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+        let now = window.viewport_size();
+        let height = bounds.size.height.ceil();
+        if now.height != height {
+            window.resize(size(now.width, height));
+        }
+    };
+    let paint = |_: Bounds<Pixels>, (), _: &mut Window, _: &mut App| ();
+    let measure = canvas(measure, paint).absolute().inset_0();
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .child(content)
+        .child(measure)
+}
+
 /// What the menus do to any window.
 fn window_actions(root: Div) -> Div {
     root.on_action(|_: &menus::CloseWindow, window, _| window.remove_window())
@@ -156,7 +180,12 @@ impl Main {
                 .sortable(false)
                 .loop_selection(false)
         });
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Name, app or cpu:>50"));
+        let searched = model.read(cx).searched().to_owned();
+        let search = cx.new(|cx| {
+            let field = InputState::new(window, cx).placeholder("Name, app or cpu:>50");
+            // From before the window was closed.
+            field.default_value(searched)
+        });
         let watch = vec![
             cx.observe(&model, |this, _, cx| this.update_list(cx)),
             cx.subscribe(&table, Self::table_changed),

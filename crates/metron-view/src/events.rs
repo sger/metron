@@ -69,7 +69,8 @@ pub enum MarkerKind {
 }
 
 impl MarkerKind {
-    fn of(kind: EventKind) -> Option<Self> {
+    /// Only spikes and alerts have a mark.
+    pub fn of(kind: EventKind) -> Option<Self> {
         match kind {
             EventKind::Spike => Some(Self::Spike),
             EventKind::Alert => Some(Self::Alert),

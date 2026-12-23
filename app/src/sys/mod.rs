@@ -7,8 +7,9 @@
 mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::{
-    Processes, allow_notices, app_icon, ask, clock, dialog, reveal, show_about, signature,
-    signature_problem, watch_front_app,
+    ClickWatch, Processes, StatusItem, allow_notices, app_icon, ask, clock, dialog, reveal,
+    show_about, signature, signature_problem, started_at_login, watch_clicks_elsewhere,
+    watch_front_app,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -16,6 +17,7 @@ mod other {
     use std::path::Path;
 
     use crate::actions::{Dialog, Identity, Question, Refusal, Signal, System};
+    use crate::menu_bar::{Label, Spot};
 
     pub fn app_icon(_: &Path, _: i16) -> Option<Vec<u8>> {
         None
@@ -39,6 +41,33 @@ mod other {
 
     pub fn watch_front_app(_: impl Fn(FrontApp) + 'static) -> FrontWatch {
         FrontWatch
+    }
+
+    /// Comes with Windows' own (W2).
+    pub struct StatusItem;
+
+    impl StatusItem {
+        pub fn new(_: impl Fn() + 'static) -> Option<Self> {
+            None
+        }
+
+        pub fn show(&self, _: &Label) {}
+
+        pub fn press(&self, _: bool) {}
+
+        pub fn spot(&self) -> Option<Spot> {
+            None
+        }
+    }
+
+    pub struct ClickWatch;
+
+    pub fn watch_clicks_elsewhere(_: impl Fn() + 'static) -> Option<ClickWatch> {
+        None
+    }
+
+    pub fn started_at_login() -> bool {
+        false
     }
 
     pub fn reveal(_: &[String]) {}
@@ -100,6 +129,7 @@ mod other {
 }
 #[cfg(not(target_os = "macos"))]
 pub use other::{
-    Processes, allow_notices, app_icon, ask, clock, dialog, reveal, show_about, signature,
-    signature_problem, watch_front_app,
+    ClickWatch, Processes, StatusItem, allow_notices, app_icon, ask, clock, dialog, reveal,
+    show_about, signature, signature_problem, started_at_login, watch_clicks_elsewhere,
+    watch_front_app,
 };

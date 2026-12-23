@@ -8,11 +8,12 @@ use std::sync::Arc;
 
 use metron_model::{Event, EventKind};
 use metron_sampler::{ProcessRow, ThermalState};
-use metron_view::events::{RecordingSpan, recorded};
+use metron_view::busiest::BusyApp;
+use metron_view::events::{MenuBarActivity, RecordingSpan, recorded};
 use metron_view::list::ColumnTotal;
 use metron_view::{
-    Arrangement, Clock, Column, EventLog, Filter, GraphMarkers, ProcessHistory, ProcessKey, Query,
-    RowLinger, SystemHistory, Tile, arrange, list,
+    Arrangement, Clock, Column, EventLog, Filter, GraphMarkers, Layout, ProcessHistory, ProcessKey,
+    Query, RowLinger, SystemHistory, Tile, arrange, list,
 };
 
 use crate::actions::{self, Actions, Offer, Question, Refusal, Target};
@@ -67,6 +68,8 @@ pub struct Model {
     pub history: SystemHistory,
     pub process_history: ProcessHistory,
     pub events: EventLog,
+    /// What the menu bar tells of.
+    pub activity: MenuBarActivity,
     pub thermal: Option<ThermalState>,
     pub error: Option<String>,
     /// How the user reads times.
@@ -150,6 +153,10 @@ impl Model {
             self.filter = text;
             self.rearrange(false);
         }
+    }
+
+    pub fn searched(&self) -> &str {
+        &self.filter
     }
 
     pub fn holds_order(&self) -> bool {
@@ -299,6 +306,18 @@ impl Model {
         }
     }
 
+    /// Selects an app of the menu bar's panel, or its busiest process where
+    /// the list has no apps.
+    pub fn find(&mut self, app: &BusyApp) {
+        // Without a window the list hasn't kept up.
+        self.look_again();
+        let has_apps = self.settings.layout == Layout::Apps && app.count > 1;
+        let pid = if has_apps { app.row_id } else { app.pid };
+        if self.reveal(pid).is_some() {
+            self.select(Some(pid));
+        }
+    }
+
     pub fn shows_inspector(&self) -> bool {
         self.inspector.is_open
     }
@@ -399,6 +418,8 @@ impl Model {
                 || is_used(Column::Network)
                 || filter.needs_network()
                 || tile.is_some_and(Tile::needs_network),
+            // The menu bar has a say in it too: see `Sampling`.
+            power: false,
         }
     }
 
@@ -645,8 +666,10 @@ impl Model {
         let snapshot = Arc::new(tick.snapshot);
         self.history.append(&snapshot, &self.pinned());
         self.process_history.append(&snapshot);
-        self.events.append(tick.events);
-        self.events.append(tick.alerts.into_iter().map(|a| a.event));
+        let alerts = tick.alerts.into_iter().map(|a| a.event);
+        let events: Vec<Event> = tick.events.into_iter().chain(alerts).collect();
+        self.activity.note(&events);
+        self.events.append(events);
         self.follow_thermal(tick.thermal, snapshot.taken_at_ms);
         self.follow_recording(tick.recording, snapshot.taken_at_ms);
         self.error = None;
@@ -881,6 +904,7 @@ mod tests {
         let both = Request {
             gpu: true,
             network: true,
+            power: false,
         };
         assert_eq!(model.request(), both);
         model.change(|s| s.show_columns(Preset::Cpu));

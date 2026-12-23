@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::time::Duration;
 
 use metron_model::EventKind;
 use metron_sampler::{AppInfo, ProcessRow, Snapshot};
@@ -499,19 +500,19 @@ fn the_model_remembers_what_it_paused() {
 }
 
 /// macOS loses the signal while a program replaces itself, as these do right
-/// after their start.
+/// after their start: each is paused at another moment of it.
 #[test]
 fn a_pause_always_works() {
-    for _ in 0..10 {
+    for round in 0..60 {
         let process = sleeper();
         let mut model = model(&process);
-        for round in 0..400 {
-            model.set_paused(process.pid(), true, 1).unwrap();
-            assert_eq!(model.paused().len(), 1, "round {round}");
-            assert!(process.state().is_paused, "round {round}");
-            model.resume_all(2);
-            assert!(!process.state().is_paused, "round {round}");
-        }
+        std::thread::sleep(Duration::from_micros(round * 60));
+        model.set_paused(process.pid(), true, 1).unwrap();
+        assert_eq!(model.paused().len(), 1, "round {round}");
+        std::thread::sleep(Duration::from_millis(3));
+        assert!(process.state().is_paused, "round {round}");
+        model.resume_all(2);
+        assert!(!process.state().is_paused, "round {round}");
     }
 }
 

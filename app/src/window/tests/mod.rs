@@ -3,9 +3,11 @@
 mod actions;
 mod events;
 mod inspector;
+mod menu_bar;
 mod recording;
 mod settings;
 mod spoken;
+mod welcome;
 mod windows;
 
 use gpui_kit::{

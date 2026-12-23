@@ -12,6 +12,7 @@ mod draw;
 pub mod feed;
 pub mod icons;
 pub mod look;
+mod menu_bar;
 mod menus;
 pub mod model;
 mod notices;
@@ -29,12 +30,13 @@ mod windows;
 use gpui_kit::{App, AppContext, Entity};
 use metron_model::{Event, EventKind};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use actions::Actions;
 use model::Model;
 use reads::Reads;
 use recorder::Recorder;
-use sampling::{Sampling, Shelf, now_ms};
+use sampling::{Sampling, Shelf, Viewer, now_ms};
 use settings::SettingsFile;
 use windows::{Place, Windows};
 
@@ -45,8 +47,9 @@ const HOME: &str = "https://github.com/sger/metron";
 /// `-demo` shows made-up data and keeps no settings, and `-settings <file>`
 /// uses other ones. For `scripts/app-cost.sh`: `-aside` puts the window into
 /// the lower right corner without taking the focus, `-inspect` selects the app
-/// itself, `-record <folder>` starts a recording there, and `-open settings`
-/// opens that window too.
+/// itself, `-record <folder>` starts a recording there, `-open settings` opens
+/// that window too, and `-closed` opens none if Metron is in the menu bar.
+/// `-panel` opens the panel there.
 struct Options {
     demo: bool,
     aside: bool,
@@ -54,6 +57,8 @@ struct Options {
     records: Option<PathBuf>,
     settings: Option<PathBuf>,
     opens: Option<Place>,
+    closed: bool,
+    panel: bool,
 }
 
 impl Options {
@@ -72,6 +77,8 @@ impl Options {
             inspects: has("-inspect"),
             records: place("-record"),
             settings: place("-settings").or_else(usual),
+            closed: has("-closed"),
+            panel: has("-panel"),
             opens: place("-open").and_then(|name| Place::named(name.to_str()?)),
         }
     }
@@ -163,10 +170,25 @@ pub fn run() {
             recorder
         });
         notices::listen(cx);
-        let mut shared = Windows::new(model.clone(), sampling, recorder);
+        let mut shared = Windows::new(model.clone(), sampling.clone(), recorder);
         shared.is_aside = options.aside;
+        shared.welcomes = !options.demo && !model.read(cx).settings().welcomed;
         windows::begin(shared, cx);
         notices::ask_for(&model.read(cx).settings().alert_rules, cx);
+        if options.panel {
+            // The icon needs a moment to get its place.
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                cx.update(windows::show_panel);
+            })
+            .detach();
+        }
+        let has_icon = model.read(cx).settings().shows_menu_bar;
+        if has_icon && (options.closed || sys::started_at_login()) {
+            sampling.update(cx, |s, cx| s.closed(Viewer::Main, cx));
+            windows::hide_from_dock(cx);
+            return;
+        }
         windows::show(Place::Main, cx);
         if let Some(place) = options.opens {
             windows::show(place, cx);
