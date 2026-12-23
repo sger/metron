@@ -58,17 +58,31 @@ Select a process to open the inspector. It shows the process's CPU use next to t
 
 ## Timeline
 
-Press ⇧⌘T to see what happened while you weren't looking. The Timeline shows the last hour, 24 hours or 7 days of [background recording](recording.md). It can also open the CSV files Metron writes.
+Press ⇧⌘T to see what happened while you weren't looking. The Timeline shows the last hour, 24 hours, 7 days or 30 days of [background recording](recording.md). It can also open the CSV files Metron writes.
 
 - **Click a moment** to see which processes were running.
 - **Drag across a stretch** to see the totals for each program.
 - **Click up to five names** in the table to draw their CPU, GPU or network use as lines.
 - **Zoom** with ⌘-scroll or a pinch.
-- **Use the strip below the graphs** to move around. It shows the CPU load of the last 7 days, with a window over the part you see. Drag the window, drag its edges, or click somewhere else to jump there.
+- **Use the strip below the graphs** to move around. It shows the CPU load of up to 30 days, with a window over the part you see. Drag the window, drag its edges, or click somewhere else to jump there.
 
 "Show in Timeline" in the process list, the inspector, Insights and the event log takes you there too. So does a click on a spike, an alert or a notification.
 
-**What a gap in a line means.** Views of up to 3 hours use records that list the ten busiest processes. If a process wasn't among them and may have used more than 1% of a core, its line has a gap instead of a 0. Longer views use the summary of each minute, which lists every process that used at least 0.01 seconds of CPU time.
+**What a gap in a line means.** Views of up to 3 hours use records that list the ten busiest processes. If a process wasn't among them and may have used more than 1% of a core, its line has a gap instead of a 0. Longer views use the summary of each minute, which lists every process that used at least 0.01 seconds of CPU time. Views of more than 8 days use a summary of each hour. They mark alerts and heat, but not every CPU spike.
+
+### What happened
+
+Choose **What happened** below the graphs for a list of the long stretches in the time you see, newest first. Each one has its length and the program behind it. Click one to select it in the graph, draw its program and see the totals. Press Escape to go back to the list.
+
+| Kind | Listed when |
+|---|---|
+| High CPU | the whole Mac is at 60% or more for 5 minutes |
+| Busy program | one program uses 90% of a core or more for 30 minutes |
+| High GPU | the GPU is at 70% or more for 5 minutes |
+| Heat | macOS reports heat for 1 minute, or the CPU is at 90 °C or more for 5 minutes |
+| Low memory | memory pressure is at 80% or more for 5 minutes |
+
+Pauses of up to 2 minutes don't split a stretch. "Mostly processes Metron can't read" means that the programs Metron can read explain less than half of the load, so it doesn't blame one of them.
 
 ## Events, Insights and alerts
 

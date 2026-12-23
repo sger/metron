@@ -6,16 +6,18 @@ pub enum Span {
     Hour,
     Day,
     Week,
+    Month,
 }
 
 impl Span {
-    pub const ALL: [Self; 3] = [Self::Hour, Self::Day, Self::Week];
+    pub const ALL: [Self; 4] = [Self::Hour, Self::Day, Self::Week, Self::Month];
 
     pub fn ms(self) -> u64 {
         match self {
             Self::Hour => 3_600_000,
             Self::Day => 86_400_000,
             Self::Week => 604_800_000,
+            Self::Month => 2_592_000_000,
         }
     }
 
@@ -24,6 +26,7 @@ impl Span {
             Self::Hour => "1 hour",
             Self::Day => "24 hours",
             Self::Week => "7 days",
+            Self::Month => "30 days",
         }
     }
 }
@@ -124,7 +127,7 @@ impl TimelineRange {
         let length = self.length_ms();
         let longest = match earliest_ms {
             Some(earliest) => limit_ms.saturating_sub(earliest),
-            None => Span::Week.ms().max(length),
+            None => Span::Month.ms().max(length),
         };
         let new = ((length as f64 * factor).round() as u64)
             .clamp(Self::SHORTEST_MS, longest.max(Self::SHORTEST_MS));
@@ -181,8 +184,10 @@ impl TimelineRange {
     pub fn refresh_ms(&self) -> u64 {
         if self.length_ms() <= 3 * Span::Hour.ms() {
             5_000
-        } else {
+        } else if !is_by_the_hour(self.length_ms()) {
             60_000
+        } else {
+            300_000
         }
     }
 
@@ -195,6 +200,11 @@ impl TimelineRange {
         let end = high.div_ceil(MINUTE_MS) * MINUTE_MS;
         (start, end.max(start + MINUTE_MS))
     }
+}
+
+/// Whether so much time is read from the summaries of whole hours.
+pub fn is_by_the_hour(length_ms: u64) -> bool {
+    length_ms > 8 * Span::Day.ms()
 }
 
 /// How many times as much time a pinch shows. Spread fingers (above 0) show
@@ -236,7 +246,7 @@ pub struct StripPlace {
 }
 
 impl StripPlace {
-    /// An hour of a week would be too thin to see and to hold.
+    /// An hour of a month would be too thin to see and to hold.
     pub const NARROWEST: f64 = 10.0;
     /// How far beside an edge the pointer still holds it.
     const REACH: f64 = 7.0;

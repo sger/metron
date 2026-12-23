@@ -20,7 +20,7 @@ const RECORD: &str = "Record in the background";
 const WHAT: &str = "Keeps a history while Metron is closed: every 2 seconds the core, power and \
                     temperature figures and the busiest processes, plus spikes and alerts. It only \
                     reads, and everything stays on this Mac.";
-const KEEPS: &str = "Keeps the last 7 days, up to 500 MB.";
+const KEEPS: &str = "Keeps the last 30 days, up to 500 MB.";
 const MOVE: &str = "Move Metron to Applications first. This copy is running from a temporary place \
                     that won't be there at the next login.";
 

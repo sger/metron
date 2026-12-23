@@ -55,7 +55,7 @@ The app icon is in `app/Metron.iconset`, in every size macOS needs.
 
 The tests can't cover these:
 
-- **Timeline:** click a moment, step with ← and →, drag across a stretch and zoom into it. Click two names in the table, switch to Network, then zoom with ⌘-scroll and with a pinch. Drag the strip's window and both of its edges, click beside it, and move it with ← and →.
+- **Timeline:** click a moment, step with ← and →, drag across a stretch and zoom into it. Click two names in the table, switch to Network, then zoom with ⌘-scroll and with a pinch. Drag the strip's window and both of its edges, click beside it, and move it with ← and →. Choose 30 days and What happened, click a row, and press Escape. The list should be back.
 - **Alerts:** with the recorder on, set an alert that fires soon (`*` above 50% for 5 seconds, with a notification). Click the notification. The Timeline should open at that moment. Do it again with every window closed and only the menu bar item left.
 - **Menu bar:** turn on the item in Settings › General and close every window. The Dock icon should disappear and the item should stay. Click the item and choose Open Metron. The window and the Dock icon should come back. Close the window again, wait two minutes, quit from the panel and start Metron. The window should open.
 - **Closing the window:** turn the menu bar item off and close the window. Metron should quit.

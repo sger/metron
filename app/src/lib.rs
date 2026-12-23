@@ -36,6 +36,7 @@ use std::time::Duration;
 
 use actions::Actions;
 use history::{Source, Subject};
+use metron_view::timeline::Span;
 use model::Model;
 use reads::Reads;
 use recorder::Recorder;
@@ -54,7 +55,8 @@ const HOME: &str = "https://github.com/sger/metron";
 /// itself, `-record <folder>` starts a recording there, `-open settings` opens
 /// that window too, and `-closed` opens none if Metron is in the menu bar.
 /// `-panel` opens the panel there. `-history <folder>` shows another history
-/// in the Timeline, and `-draw <name,name>` opens that with these lines.
+/// in the Timeline, `-draw <name,name>` opens that with these lines, and
+/// `-span 7` with so many days.
 /// `-scroll` keeps the list moving.
 struct Options {
     demo: bool,
@@ -68,6 +70,7 @@ struct Options {
     closed: bool,
     panel: bool,
     draws: Vec<String>,
+    span: Option<Span>,
 }
 
 impl Options {
@@ -97,6 +100,12 @@ impl Options {
             closed: has("-closed"),
             panel: has("-panel"),
             draws: words("-draw"),
+            span: words("-span").first().and_then(|days| match days.as_str() {
+                "1" => Some(Span::Day),
+                "7" => Some(Span::Week),
+                "30" => Some(Span::Month),
+                _ => None,
+            }),
             opens: words("-open")
                 .iter()
                 .filter_map(|w| Place::named(w))
@@ -208,6 +217,7 @@ pub fn run() {
             None => Source::real(),
         };
         let mut shared = Windows::new(model.clone(), sampling.clone(), recorder, history);
+        shared.span = options.span;
         shared.is_aside = options.aside;
         shared.scrolls = options.scrolls;
         shared.welcomes = !options.demo && !model.read(cx).settings().welcomed;

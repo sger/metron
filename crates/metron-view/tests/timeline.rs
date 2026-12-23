@@ -132,9 +132,9 @@ mod range {
     fn zooming_has_limits() {
         assert_eq!(hour().zoomed(0.001, 0.5, NOW, None).length_ms(), 60_000);
         let widest = hour().zoomed(1000.0, 0.5, NOW, None);
-        assert_eq!(widest.span(), Some(Span::Week));
-        let week = TimelineRange::ending_at(Span::Week, NOW);
-        assert_eq!(week.zoomed(2.0, 0.5, NOW, None), week);
+        assert_eq!(widest.span(), Some(Span::Month));
+        let month = TimelineRange::ending_at(Span::Month, NOW);
+        assert_eq!(month.zoomed(2.0, 0.5, NOW, None), month);
         // A recording of ten minutes.
         let start = NOW - 600 * SECOND;
         let part = TimelineRange::new(start + 60 * SECOND, start + 180 * SECOND);

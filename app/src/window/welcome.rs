@@ -23,8 +23,8 @@ const BOTH: &str = "Two things can go on while its window is closed. Both are of
                     them on.";
 const RECORD: &str = "Record in the background";
 const RECORD_HELP: &str = "Look up later what your Mac was doing. Every 2 seconds it notes the \
-                           load, power and busiest processes. It keeps the last 7 days, up to 500 \
-                           MB, and everything stays on this Mac.";
+                           load, power and busiest processes. It keeps the last 30 days, up to \
+                           500 MB, and everything stays on this Mac.";
 const MENU_BAR: &str = "Show Metron in the menu bar";
 const MENU_BAR_HELP: &str = "The CPU load at a glance, and alerts while no window is open.";
 const LATER: &str = "You can change both in Settings.";

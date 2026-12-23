@@ -22,6 +22,9 @@ const HOT_C: f64 = 90.0;
 const PRESSURE_PCT: f64 = 80.0;
 /// A pause up to this long doesn't end a stretch.
 const PAUSE_MS: u64 = 2 * MINUTE_MS;
+/// No Mac with Apple silicon has fewer. Records from before 0.4.0 and
+/// recordings don't say how many cores there were.
+const LEAST_CORES: f64 = 6.0;
 /// So many programs are kept for each.
 const PROGRAMS: usize = 5;
 
@@ -98,7 +101,12 @@ impl Stretch {
     /// The program behind it. `None` when the ones Metron can read explain
     /// less than half of it, so that no small one gets the blame.
     pub fn cause(&self) -> Option<&Behind> {
-        let is_unknown = self.total_s.is_some_and(|total| self.known_s * 2.0 < total);
+        let at_least = || {
+            let load = self.value.filter(|_| self.kind == StretchKind::Cpu)?.avg / 100.0;
+            Some(load * LEAST_CORES * self.covered_ms as f64 / 1000.0)
+        };
+        let total = self.total_s.or_else(at_least);
+        let is_unknown = total.is_some_and(|total| self.known_s * 2.0 < total);
         self.programs.first().filter(|_| !is_unknown)
     }
 

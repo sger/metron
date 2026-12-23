@@ -4,6 +4,8 @@
 
 ### New
 
+- The Timeline shows up to 30 days.
+- "What happened" in the Timeline lists long stretches of high CPU, high GPU, heat and low memory, and programs that kept a core busy, each with the program behind it. Click one to see it in the graph.
 - The recorder keeps 30 days of minute summaries (before: 7), in much less space: finished files are compressed to about a seventh. The 2-second records stay 7 days, and the limit is still 500 MB. An existing history is compressed bit by bit, one file a minute.
 - Every minute also records the memory and the number of processes of each program, fans, the GPU's temperature and swap.
 - Finished days get a summary by the hour ([docs/json.md](docs/json.md)).

@@ -11,10 +11,11 @@ use std::sync::Arc;
 
 use gpui_kit::{AppContext, AsyncApp, Context, EventEmitter, Task};
 use metron_model::InsightRow;
-use metron_model::history::{Figure, Moment, ProcessLine, Timeline, View};
+use metron_model::history::{Figure, Moment, ProcessLine, Stretch, Timeline, View};
 use metron_view::TimelineRange;
 use metron_view::drawn::DrawnNames;
 use metron_view::events::GraphMarker;
+use metron_view::happened;
 use metron_view::moment::covered;
 use metron_view::timeline::{Bounds, Grip, Span, strip_top};
 
@@ -69,6 +70,14 @@ pub enum Selection {
     Range(u64, u64),
 }
 
+/// What stands below the graphs while nothing is selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Below {
+    Totals,
+    /// The long stretches of high load.
+    Happened,
+}
+
 /// What the graphs show.
 pub struct Shown {
     pub range: TimelineRange,
@@ -90,9 +99,11 @@ pub enum Details {
         /// Over more than a day.
         is_long: bool,
     },
+    /// The newest first.
+    Happened(Vec<Stretch>),
 }
 
-/// Everything that was recorded, up to a week, for the strip.
+/// Everything that was recorded, up to 30 days, for the strip.
 pub struct Overview {
     pub from_ms: u64,
     pub to_ms: u64,
@@ -118,6 +129,9 @@ pub enum Read {
     Details,
 }
 
+/// What is selected, and what is wanted when nothing is.
+type Part = (Selection, Below);
+
 enum Question {
     Open(PathBuf),
     /// Whom these names and patterns meant at a time.
@@ -128,7 +142,7 @@ enum Question {
     Step(u64, bool),
     Graphs(TimelineRange, Figure, DrawnNames),
     /// Of what is selected, or else of all that is visible.
-    Details(Selection, TimelineRange),
+    Details(Part, TimelineRange),
     /// Up to now, or a recording's own times.
     Strip(Option<Recording>, u64),
 }
@@ -142,7 +156,7 @@ enum Answer {
         shown: Shown,
         is_empty: bool,
     },
-    Details(Selection, Details),
+    Details(Part, Details),
     /// Nothing without a history.
     Strip(Option<Overview>),
 }
@@ -194,11 +208,16 @@ impl Question {
                 };
                 Ok(Answer::Graphs { shown, is_empty })
             }
-            Self::Details(selection, visible) => {
-                let (from, to) = match selection {
+            Self::Details(part, visible) => {
+                let (from, to) = match part.0 {
                     Selection::Moment(time) => {
                         let details = Details::Moment(timeline.moment(time)?.map(Box::new));
-                        return Ok(Answer::Details(selection, details));
+                        return Ok(Answer::Details(part, details));
+                    }
+                    Selection::Nothing if part.1 == Below::Happened => {
+                        let mut found = timeline.stretches(visible.from_ms(), visible.to_ms())?;
+                        found.reverse();
+                        return Ok(Answer::Details(part, Details::Happened(found)));
                     }
                     Selection::Range(from, to) => (from, to),
                     Selection::Nothing => visible.selection(visible.from_ms(), visible.to_ms()),
@@ -209,22 +228,22 @@ impl Question {
                     is_long: to - from > Span::Day.ms(),
                     rows: totals.rows.into(),
                 };
-                Ok(Answer::Details(selection, details))
+                Ok(Answer::Details(part, details))
             }
             Self::Strip(Some(file), _) => {
                 let overview = Overview::read(timeline, file.from_ms, file.to_ms)?;
                 Ok(Answer::Strip(Some(overview)))
             }
             Self::Strip(None, now) => {
-                // A week of minutes takes 126 MB, which `timeline` would
-                // keep. The strip needs them for a moment every few minutes.
+                // `timeline` would keep all the minutes it reads for this. The
+                // strip needs them for a moment every few minutes.
                 let timeline = Timeline::open(folder);
                 let Some((first, _)) = timeline.extent()? else {
                     return Ok(Answer::Strip(None));
                 };
-                // At least an hour, at most a week, always up to now.
+                // At least an hour, at most 30 days, always up to now.
                 let from = first
-                    .max(now.saturating_sub(Span::Week.ms()))
+                    .max(now.saturating_sub(Span::Month.ms()))
                     .min(now.saturating_sub(Span::Hour.ms()));
                 Ok(Answer::Strip(Some(Overview::read(&timeline, from, now)?)))
             }
@@ -271,9 +290,10 @@ pub struct History {
     figure: Figure,
     drawn: DrawnNames,
     selection: Selection,
+    below: Below,
     /// These trail what was asked for while something is read.
     shown: Option<Rc<Shown>>,
-    details: Option<(Selection, Rc<Details>)>,
+    details: Option<(Part, Rc<Details>)>,
     overview: Option<Rc<Overview>>,
     /// Nothing has ever been recorded.
     is_empty: bool,
@@ -308,6 +328,7 @@ impl History {
             figure: Figure::Cpu,
             drawn: DrawnNames::default(),
             selection: Selection::Nothing,
+            below: Below::Totals,
             shown: None,
             details: None,
             overview: None,
@@ -354,6 +375,19 @@ impl History {
         self.selection
     }
 
+    pub fn below(&self) -> Below {
+        self.below
+    }
+
+    /// What belongs below the graphs now. Without a selection that depends on
+    /// what was chosen there.
+    fn part(&self) -> Part {
+        match self.selection {
+            Selection::Nothing => (Selection::Nothing, self.below),
+            some => (some, Below::Totals),
+        }
+    }
+
     /// Until the ones of the selection are read, those from before.
     pub fn details(&self) -> Option<&Rc<Details>> {
         self.details.as_ref().map(|(_, details)| details)
@@ -362,9 +396,9 @@ impl History {
     /// The selected moment's record.
     pub fn moment(&self) -> Option<&Moment> {
         match &self.details {
-            Some((of, details)) if *of == self.selection => match &**details {
+            Some((of, details)) if *of == self.part() => match &**details {
                 Details::Moment(moment) => moment.as_deref(),
-                Details::Totals { .. } => None,
+                Details::Totals { .. } | Details::Happened(_) => None,
             },
             _ => None,
         }
@@ -541,6 +575,26 @@ impl History {
     pub fn select_mark(&mut self, mark: &GraphMarker, cx: &mut Context<Self>) {
         self.pass(mark.names.clone(), mark.time_ms);
         self.select(mark.time_ms, cx);
+    }
+
+    /// Totals, or what happened, for whenever nothing is selected.
+    pub fn show_below(&mut self, below: Below, cx: &mut Context<Self>) {
+        if self.below != below {
+            self.below = below;
+            self.wanted.details |= self.selection == Selection::Nothing;
+            self.read(cx);
+            cx.notify();
+        }
+    }
+
+    /// One of the long stretches: its totals, and the line of the program
+    /// behind it.
+    pub fn select_stretch(&mut self, stretch: &Stretch, cx: &mut Context<Self>) {
+        let cause = stretch.cause().map(|cause| &cause.name);
+        self.drawn.pass(cause.as_slice());
+        self.figure = happened::figure(stretch.kind);
+        self.lines_changed(cx);
+        self.choose_part(Selection::Range(stretch.from_ms, stretch.to_ms), cx);
     }
 
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
@@ -757,7 +811,7 @@ impl History {
             return Some(Question::Graphs(self.range, self.figure, drawn));
         }
         if std::mem::take(&mut wanted.details) {
-            return Some(Question::Details(self.selection, self.range));
+            return Some(Question::Details(self.part(), self.range));
         }
         let strip = std::mem::take(&mut wanted.strip);
         strip.then(|| Question::Strip(self.recording.clone(), self.now()))
@@ -811,7 +865,7 @@ impl History {
             }
             Ok(Answer::Details(of, details)) => {
                 // Something else may be selected by now; that comes next.
-                if of == self.selection {
+                if of == self.part() {
                     self.details = Some((of, Rc::new(details)));
                     cx.emit(Read::Details);
                 }

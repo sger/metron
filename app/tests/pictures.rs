@@ -810,8 +810,38 @@ fn draw_timeline(p: &mut Pictures) {
         point_at(cx, w, (207., 20.), true);
     });
     p.timeline("timeline-day-small", &[LIGHT], small, usual, |cx, w| {
-        point_at(cx, w, (129., 20.), true);
+        point_at(cx, w, (105., 20.), true);
     });
+    // The second half of the switch, in a month of which a week is recorded.
+    p.timeline("timeline-happened", &[LIGHT, DARK], room, usual, |cx, w| {
+        point_at(cx, w, (253., 20.), true);
+        point_at(cx, w, (156., 357.), true);
+    });
+    p.timeline(
+        "timeline-happened-small",
+        &[LIGHT],
+        small,
+        usual,
+        |cx, w| {
+            point_at(cx, w, (167., 20.), true);
+            point_at(cx, w, (156., 333.), true);
+        },
+    );
+    // The first of them, on its day.
+    p.timeline("timeline-happened-one", &[LIGHT], room, usual, |cx, w| {
+        point_at(cx, w, (115., 20.), true);
+        point_at(cx, w, (156., 357.), true);
+        point_at(cx, w, (300., 417.), true);
+    });
+    p.timeline(
+        "timeline-happened-nothing",
+        &[LIGHT],
+        room,
+        usual,
+        |cx, w| {
+            point_at(cx, w, (156., 357.), true);
+        },
+    );
     // The pointer near the spike's mark.
     p.timeline("timeline-spike", &[LIGHT, DARK], room, usual, |cx, w| {
         point_at(cx, w, (476., 120.), false);

@@ -7,14 +7,16 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use metron_model::Event;
-use metron_model::history::{Figure, Moment};
+use metron_model::history::{Figure, Moment, Stretch};
 use metron_view::TotalsColumn;
 use metron_view::drawn::DrawnNames;
+use metron_view::happened::{self, Happened};
 use metron_view::moment::{self, MomentColumn, MomentProcess};
 
-use super::{OnClick, SIDE, arrow};
+use super::graphs::PICKER;
+use super::{OnClick, SIDE, Segment, arrow, segments};
 use crate::draw::{Ink, MEDIUM, even_digits, text_width};
-use crate::history::{self, History, Selection};
+use crate::history::{self, Below, History, Selection};
 use crate::icons::icon;
 use crate::look;
 use crate::model::Model;
@@ -34,17 +36,23 @@ const TRAILING: f32 = 11.;
 const EVENT: f32 = 19.;
 const EVENTS: f32 = 88.;
 
-const WHOLE: &str = "Totals for the whole graph";
 const MINUTE: &str = "average of this minute; the 2-second records are already deleted";
 const PARTLY: &str = "A minute the recorder didn't finish, and every CSV recording, only list the \
                       busiest processes of each record.";
 const GAP: &str = "Nothing was recorded then";
+const UNRECORDED: &str = "Nothing was recorded in this time";
+/// In what happened: when, how long, what, how much. The program has the rest.
+const WHEN: [f32; 4] = [262., 96., 118., 142.];
+/// The same where the window is as small as that.
+const NARROW: [f32; 4] = [204., 82., 112., 128.];
+const SMALL: f32 = 860.;
 const IDLE: &str = "No process used at least 0.5% CPU, or none were recorded";
 
 /// What it depends on; the history tells of much else too.
 #[derive(PartialEq)]
 struct Seen {
     selection: Selection,
+    below: Below,
     details: Option<*const history::Details>,
     drawn: DrawnNames,
     figure: Figure,
@@ -56,6 +64,9 @@ pub struct Details {
     pub(in crate::window) totals: Entity<Totals>,
     seen: Seen,
     figures: ScrollHandle,
+    /// Where the list of what happened is scrolled to. It stays while one of
+    /// them is looked at.
+    list: UniformListScrollHandle,
     /// How often it was drawn.
     #[cfg(test)]
     pub drawn: usize,
@@ -86,6 +97,7 @@ impl Details {
         .detach();
         let seen = Seen {
             selection: Selection::Nothing,
+            below: Below::Totals,
             details: None,
             drawn: DrawnNames::default(),
             figure: Figure::Cpu,
@@ -96,6 +108,7 @@ impl Details {
             totals,
             seen,
             figures: ScrollHandle::new(),
+            list: UniformListScrollHandle::new(),
             #[cfg(test)]
             drawn: 0,
         };
@@ -117,6 +130,7 @@ impl Details {
         let details = history.details().cloned();
         let seen = Seen {
             selection: history.selection(),
+            below: history.below(),
             details: details.as_ref().map(Rc::as_ptr),
             drawn: history.drawn().clone(),
             figure: history.figure(),
@@ -184,6 +198,9 @@ impl Details {
         };
         let note = match history.details().map(|d| &**d) {
             Some(history::Details::Totals { note, .. }) => note.clone(),
+            Some(history::Details::Happened(all)) if !all.is_empty() => {
+                Some(happened::count(all.len()))
+            }
             _ => None,
         };
         let note = note.map(|text| {
@@ -195,7 +212,10 @@ impl Details {
             button.when_some(help, |d, help| d.tip(move |_| Some(help.into())))
         };
         let clear = |cx: &Context<Self>| {
-            let help = "Back to the totals for the whole graph (Esc)";
+            let help = match self.seen.below {
+                Below::Totals => "Back to the totals for the whole graph (Esc)",
+                Below::Happened => "Back to what happened (Esc)",
+            };
             let press: OnClick = Box::new(Self::on(cx, |h, cx| h.clear_selection(cx)));
             button("Clear", Some(help), press)
         };
@@ -209,7 +229,7 @@ impl Details {
             .whitespace_nowrap();
         let space = div().flex_1();
         match history.selection() {
-            Selection::Nothing => line.child(title(WHOLE.into())).children(note),
+            Selection::Nothing => line.py(px(5.)).child(self.switch(cx)).children(note),
             Selection::Range(from, to) => {
                 let zoom: OnClick = Box::new(Self::on(cx, |h, cx| h.zoom_to_selection(cx)));
                 line.child(title(clock.range(from, to, now)))
@@ -239,6 +259,100 @@ impl Details {
                     .child(clear(cx))
             }
         }
+    }
+
+    /// Totals, or what happened.
+    fn switch(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let now = self.history.read(cx).below();
+        let choice = |name, below| Segment {
+            name,
+            is_chosen: now == below,
+            press: Box::new(Self::on(cx, move |h, cx| h.show_below(below, cx))),
+        };
+        let all = vec![
+            choice("Totals", Below::Totals),
+            choice("What happened", Below::Happened),
+        ];
+        segments("Below the graphs", (PICKER, 20.), all, cx)
+            .text_size(px(11.))
+            .tip(|_| Some(happened::RULES.into()))
+    }
+
+    // MARK: What happened
+
+    fn happened(&self, all: &[Stretch], window: &Window, cx: &mut Context<Self>) -> Div {
+        let widths = if width(window) < SMALL { NARROW } else { WHEN };
+        let titles = ["When", "How long", "What", "How much", "Program"];
+        let titles = titles.into_iter().enumerate().map(|(i, name)| {
+            let title = title(i, name.into(), cx);
+            match widths.get(i) {
+                Some(width) => title.flex_none().w(px(*width)),
+                None => title.flex_1().min_w_0(),
+            }
+        });
+        let titles: Vec<_> = titles.collect();
+        let history = self.history.clone();
+        let model = self.model.clone();
+        let list = uniform_list("what happened", all.len(), move |range, _, cx| {
+            let details = history.read(cx).details().cloned();
+            let Some(history::Details::Happened(all)) = details.as_deref() else {
+                return vec![];
+            };
+            let (clock, now) = (&model.read(cx).clock, history.read(cx).now());
+            let rows = range.filter_map(|ix| {
+                let stretch = all.get(ix)?;
+                let text = Happened::new(stretch, clock, now);
+                let (history, stretch) = (history.clone(), stretch.clone());
+                let press = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    history.update(cx, |h, cx| h.select_stretch(&stretch, cx));
+                };
+                Some(happened_row(ix, text, widths, cx).on_press(press))
+            });
+            rows.collect()
+        });
+        let list = list.track_scroll(&self.list).size_full().px(px(BESIDE));
+        let text = if self.is_unrecorded(cx) {
+            UNRECORDED
+        } else {
+            happened::NOTHING
+        };
+        let nothing = all.is_empty().then(|| {
+            let whole = div().absolute().inset_0().flex().flex_col();
+            let whole = whole.items_center().justify_center().px(px(SIDE));
+            whole
+                .text_center()
+                .text_color(cx.theme().muted_foreground)
+                .child(div().child(text).says_itself(text))
+                .when(text == happened::NOTHING, |d| {
+                    let rules = div().mt(px(6.)).max_w(px(520.)).text_size(px(11.));
+                    let rules = rules.line_height(px(15.)).child(happened::RULES);
+                    d.child(rules.says_itself(happened::RULES))
+                })
+        });
+        let has_any = !all.is_empty();
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(has_any, |d| {
+                d.child(head(titles, cx)).child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(stripes(all.len(), window, cx))
+                        .child(list),
+                )
+            })
+            .children(nothing)
+    }
+
+    /// There can't be anything in the list then.
+    fn is_unrecorded(&self, cx: &App) -> bool {
+        let shown = self.history.read(cx).shown();
+        shown.is_some_and(|s| s.view.points.is_empty())
     }
 
     // MARK: A moment
@@ -343,23 +457,11 @@ impl Details {
         let whole: Pixels = columns.iter().map(|c| wide(*c)).sum();
         let whole = whole + px(TRAILING);
 
-        let title = |(i, column): (usize, MomentColumn)| {
-            let name = column.title(tiers);
-            let edge = div().absolute().right_0().top(px(6.)).w(px(1.)).h(px(16.));
-            div()
-                .relative()
-                .flex_none()
-                .w(wide(column))
-                .h_full()
-                .pt(px(7.))
-                .pl(px(if i == 0 { 8. } else { 11. }))
-                .text_size(px(11.))
-                .line_height(px(14.))
-                .child(name.clone())
-                .child(edge.bg(look::chart_rule(cx)))
-                .heads(name)
-        };
-        let titles: Vec<_> = columns.into_iter().enumerate().map(title).collect();
+        let titles = columns.into_iter().enumerate().map(|(i, column)| {
+            let title = title(i, column.title(tiers), cx);
+            title.flex_none().w(wide(column))
+        });
+        let titles: Vec<_> = titles.collect();
         let drawing = Self::drawing(&self.history, cx);
         let row = |(ix, process): (usize, &MomentProcess)| {
             let cell = |column: MomentColumn| {
@@ -397,30 +499,6 @@ impl Details {
         };
         let count = all.len();
         let rows: Vec<_> = all.iter().enumerate().map(row).collect();
-        // Stripes as far as the window can reach.
-        let reach = (f32::from(window.viewport_size().height) / ROW).ceil() as usize;
-        let more = (count..reach.max(count)).map(|ix| {
-            let stripe = div().absolute().left_0().right_0().h(px(ROW));
-            let stripe = stripe.top(px(ix as f32 * ROW)).rounded(px(6.));
-            stripe.when(ix % 2 == 1, |d| d.bg(look::stripe(cx)))
-        });
-        let more: Vec<_> = more.collect();
-        let head = div()
-            .flex_none()
-            .h(px(TITLES))
-            .relative()
-            .px(px(BESIDE))
-            .flex()
-            .children(titles)
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(27.))
-                    .h(px(1.))
-                    .bg(cx.theme().border),
-            );
         let body = div()
             .id("processes then")
             .flex_1()
@@ -439,7 +517,7 @@ impl Details {
             .min_w(whole + px(2. * BESIDE))
             .flex()
             .flex_col()
-            .child(head)
+            .child(head(titles, cx))
             .child(
                 div()
                     .relative()
@@ -448,15 +526,7 @@ impl Details {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(BESIDE))
-                            .right(px(BESIDE))
-                            .children(more),
-                    )
+                    .child(stripes(count, window, cx))
                     .child(body),
             );
         let idle = (count == 0).then(|| {
@@ -524,6 +594,84 @@ impl Details {
     }
 }
 
+/// The title of a column.
+fn title(i: usize, name: String, cx: &App) -> Stateful<Div> {
+    let edge = div().absolute().right_0().top(px(6.)).w(px(1.)).h(px(16.));
+    div()
+        .relative()
+        .h_full()
+        .pt(px(7.))
+        .pl(px(if i == 0 { 8. } else { 11. }))
+        .text_size(px(11.))
+        .line_height(px(14.))
+        .child(name.clone())
+        .child(edge.bg(look::chart_rule(cx)))
+        .heads(name)
+}
+
+fn head(titles: Vec<Stateful<Div>>, cx: &App) -> Div {
+    let rule = div().absolute().left_0().right_0().top(px(27.)).h(px(1.));
+    div()
+        .flex_none()
+        .h(px(TITLES))
+        .relative()
+        .px(px(BESIDE))
+        .flex()
+        .children(titles)
+        .child(rule.bg(cx.theme().border))
+}
+
+/// Below `count` rows, as far as the window can reach.
+fn stripes(count: usize, window: &Window, cx: &App) -> Div {
+    let reach = (f32::from(window.viewport_size().height) / ROW).ceil() as usize;
+    let more = (count..reach.max(count)).map(|ix| {
+        let stripe = div().absolute().left_0().right_0().h(px(ROW));
+        let stripe = stripe.top(px(ix as f32 * ROW)).rounded(px(6.));
+        stripe.when(ix % 2 == 1, |d| d.bg(look::stripe(cx)))
+    });
+    let more: Vec<_> = more.collect();
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(BESIDE))
+        .right(px(BESIDE))
+        .children(more)
+}
+
+/// One long stretch. A click shows it in the graphs.
+fn happened_row(ix: usize, text: Happened, widths: [f32; 4], cx: &App) -> Stateful<Div> {
+    let said = text.sentence();
+    let grey = cx.theme().muted_foreground;
+    let hover = cx.theme().foreground.opacity(0.06);
+    let cell = |i: usize, text: String| {
+        let cell = div().pl(px(if i == 0 { 8. } else { 11. })).pr(px(6.));
+        let cell = match widths.get(i) {
+            Some(width) => cell.flex_none().w(px(*width)),
+            None => cell.flex_1().min_w_0(),
+        };
+        cell.child(div().truncate().child(text))
+    };
+    div()
+        .id(ix)
+        .debug_selector(move || format!("happened {ix}"))
+        .h(px(ROW))
+        .w_full()
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .font_features(even_digits())
+        .when(ix % 2 == 1, |d| d.bg(look::stripe(cx)))
+        .hover(|d| d.bg(hover))
+        .child(cell(0, text.when))
+        .child(cell(1, text.length).text_color(grey))
+        .child(cell(2, text.what.to_owned()).font_weight(MEDIUM))
+        .child(cell(3, text.how_much))
+        .child(cell(4, text.program))
+        .role(Role::Button)
+        .aria_label(said)
+}
+
 /// The moment is in a gap.
 fn nothing(cx: &App) -> Div {
     let grey = cx.theme().muted_foreground;
@@ -561,6 +709,9 @@ impl Render for Details {
                 self.moment(moment, window, cx).into_any_element()
             }
             Some(history::Details::Totals { .. }) => self.totals.clone().into_any_element(),
+            Some(history::Details::Happened(all)) => {
+                self.happened(all, window, cx).into_any_element()
+            }
         };
         let rule = div().flex_none().h(px(1.)).w_full();
         div()

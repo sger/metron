@@ -235,6 +235,11 @@ fn it_keeps_up_only_while_it_is_seen(cx: &mut TestAppContext) {
     let shown = wait(0, cx);
     assert_eq!(wait(30, cx), shown);
     assert_eq!(wait(30, cx), shown + 60_000);
+    // And those of a month whole hours.
+    click("30 days", cx);
+    let shown = wait(0, cx);
+    assert_eq!(wait(60, cx), shown);
+    assert_eq!(wait(240, cx), shown + 300_000);
     // An earlier hour doesn't change any more.
     click("1 hour", cx);
     click("Earlier", cx);
@@ -397,7 +402,7 @@ fn everything_has_a_name(cx: &mut TestAppContext) {
         let found = nodes.iter().find(|n| n.role == role && n.label == label);
         found.unwrap_or_else(|| panic!("no {role} {label}: {nodes:#?}"))
     };
-    for name in ["1 hour", "24 hours", "7 days"] {
+    for name in ["1 hour", "24 hours", "7 days", "30 days", "What happened"] {
         find("RadioButton", name);
     }
     for name in ["Earlier", "Later", "Now"] {

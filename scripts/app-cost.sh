@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What Metron.app costs while it runs.
 
-Usage: scripts/app-cost.sh [-s visible|hidden|icon|scroll] [-t seconds] [-w seconds] [-e yes] [-i yes] [-r yes] [-o insights|sources|timeline] [-l folder] [-d name,name] <app> [<other app> ...]
+Usage: scripts/app-cost.sh [-s visible|hidden|icon|scroll] [-t seconds] [-w seconds] [-e yes] [-i yes] [-r yes] [-o insights|sources|timeline] [-l folder] [-d name,name] [-p days] <app> [<other app> ...]
 
 Prints CPU (% of one core), how much of that the main thread needs, which does
 the drawing, instructions, CPU energy, GPU time and memory.
@@ -13,7 +13,8 @@ fill first and then measures in one order only.
 `-e yes` opens the events, `-i yes` the inspector, `-r yes` records, and
 `-o insights` opens that window too. `-l <folder>` shows another history in the
 Timeline, such as one from the example `fake-history` that goes on past now,
-and `-d <name,name>` opens it with the lines of these processes. `-s icon` has
+`-d <name,name>` opens it with the lines of these processes, and `-p 7` with so
+many days (1, 7 or 30, from 0.4.0 on). `-s icon` has
 only the icon in the menu bar, no window. `-s scroll` lists all processes and
 keeps the list moving, a bit with every frame (from 0.4.0 on). Hidden, GPU must be 0.00. GPU 0.00 in
 a visible window means that it was covered: leave the windows alone meanwhile.
@@ -79,7 +80,7 @@ def running(path):
     return {int(p) for p in out.split()}
 
 
-args, state, seconds, wait, opens, place, history, draws = sys.argv[1:], "visible", 12.0, 8.0, set(), None, None, None
+args, state, seconds, wait, opens, place, history, draws, days = sys.argv[1:], "visible", 12.0, 8.0, set(), None, None, None, None
 while args and args[0].startswith("-"):
     if args[0] == "-s": state = args[1]
     elif args[0] == "-t": seconds = float(args[1])
@@ -87,6 +88,7 @@ while args and args[0].startswith("-"):
     elif args[0] == "-o": place = args[1]
     elif args[0] == "-l": history = os.path.abspath(args[1])
     elif args[0] == "-d": draws = args[1]
+    elif args[0] == "-p": days = args[1]
     elif args[0] in ("-e", "-i", "-r") and args[1] == "yes": opens.add(args[0])
     else: raise SystemExit(__doc__)
     args = args[2:]
@@ -115,6 +117,7 @@ try:
                 if place: extra += ["-open", place]
                 if history: extra += ["-history", history]
                 if draws: extra += ["-draw", draws]
+                if days: extra += ["-span", days]
                 if "-r" in opens: extra += ["-record", folder]
                 subprocess.check_call(["open", "-n", "-g", app, "--args"] + extra)
                 end = time.time() + 10

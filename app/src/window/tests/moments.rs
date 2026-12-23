@@ -61,7 +61,7 @@ fn totals(history: &Entity<History>, cx: &VisualTestContext) -> (Vec<String>, Op
         Details::Totals { rows, note, .. } => {
             (rows.iter().map(|r| r.name.clone()).collect(), note.clone())
         }
-        Details::Moment(_) => panic!("a moment"),
+        Details::Moment(_) | Details::Happened(_) => panic!("no totals"),
     })
 }
 
@@ -241,6 +241,60 @@ fn the_line_below_the_graphs_can_be_dragged(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert!((y(cx) - start - moved).abs() <= 1., "{by}: {}", y(cx));
     }
+}
+
+// MARK: What happened
+
+/// How many there are, or `None` when something else stands there.
+fn happened(history: &Entity<History>, cx: &VisualTestContext) -> Option<usize> {
+    history.read_with(cx, |h, _| match &**h.details().expect("something") {
+        Details::Happened(all) => Some(all.len()),
+        _ => None,
+    })
+}
+
+#[gpui_kit::test]
+fn a_long_stretch_is_shown_and_escape_leads_back(cx: &mut TestAppContext) {
+    let (history, cx) = open(demo::history::source(), cx);
+    click("What happened", cx);
+    assert_eq!(happened(&history, cx), Some(0), "a quiet hour");
+    click("7 days", cx);
+    assert_eq!(happened(&history, cx), Some(5));
+    // The newest is the heat of yesterday's build, from 14:18 to 14:52.
+    let day = |days: u64, minute: u64| NOW - 600 * MINUTE - days * DAY + minute * MINUTE;
+    click("happened 0", cx);
+    let part = Selection::Range(day(1, 858), day(1, 892));
+    assert_eq!(selection(&history, cx), part);
+    assert_eq!(names(&history, cx), ["compiler"]);
+    assert!(totals(&history, cx).0.contains(&"compiler".into()));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(happened(&history, cx), Some(5));
+    // The video that kept the GPU busy, instead of the build's line.
+    click("happened 3", cx);
+    assert_eq!(names(&history, cx), ["Quill Helper (Renderer)"]);
+    assert_eq!(history.read_with(cx, |h, _| h.figure()), Figure::Gpu);
+    let part = Selection::Range(day(3, 1230), day(3, 1266));
+    assert_eq!(selection(&history, cx), part);
+    click("Clear", cx);
+    assert_eq!(happened(&history, cx), Some(5));
+    click("Totals", cx);
+    assert_eq!(totals(&history, cx).0.len(), 5);
+}
+
+/// The totals of a selection stay while the switch isn't there.
+#[gpui_kit::test]
+fn what_happened_follows_the_range(cx: &mut TestAppContext) {
+    let (history, cx) = open(demo::history::source(), cx);
+    click("What happened", cx);
+    for (span, count) in [("24 hours", 2), ("30 days", 5), ("1 hour", 0)] {
+        click(span, cx);
+        assert_eq!(happened(&history, cx), Some(count), "{span}");
+    }
+    click_graph(500., cx);
+    assert!(happened(&history, cx).is_none() && moment(&history, cx).is_some());
+    click("Open Recording…", cx);
+    assert_eq!(happened(&history, cx), Some(0), "ten minutes at 40%");
 }
 
 // MARK: Lines of processes
@@ -593,6 +647,15 @@ fn everything_around_a_moment_has_a_name(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("Zoom to Selection").is_some());
     check("a range", cx);
+    click("Clear", cx);
+    click("7 days", cx);
+    click("What happened", cx);
+    check("what happened", cx);
+    has(
+        "High GPU, Jan 12 8:30\u{202f}PM – 9:06\u{202f}PM, 36 min, 82% on average, \
+         Quill Helper (Renderer), 81%",
+        cx,
+    );
     click("Open Recording…", cx);
     check("a recording", cx);
 }

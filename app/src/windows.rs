@@ -8,6 +8,8 @@ use gpui_kit::{
     TaskExt, TitlebarOptions, WeakEntity, WindowBounds, WindowKind, WindowOptions, point, px, size,
 };
 
+use metron_view::timeline::Span;
+
 use crate::history::{History, Source, Subject};
 use crate::menu_bar::MenuBar;
 use crate::model::Model;
@@ -75,6 +77,8 @@ pub struct Windows {
     pub is_aside: bool,
     /// The list moves up and down by itself, to measure what that costs.
     pub scrolls: bool,
+    /// What the Timeline opens with, if not the last hour.
+    pub span: Option<Span>,
     /// Whether the first launch still has to be told what Metron is.
     pub welcomes: bool,
     /// From `begin` on.
@@ -101,6 +105,7 @@ impl Windows {
             opens_at: None,
             is_aside: false,
             scrolls: false,
+            span: None,
             welcomes: false,
             menu_bar: None,
             open: BTreeMap::new(),
@@ -352,6 +357,9 @@ fn open_timeline(cx: &mut App) {
         // What it has read goes with the window.
         let history = cx.new(|cx| {
             let mut history = History::new(source);
+            if let Some(span) = cx.global::<Windows>().span {
+                history.show(span, cx);
+            }
             if let Some(subject) = cx.global_mut::<Windows>().opens_at.take() {
                 history.open(subject, cx);
             }

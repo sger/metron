@@ -17,7 +17,7 @@ It's free, open source, and doesn't need root.
 ## Features
 
 - **See which cores do the work.** Load, speed and power for each core tier, such as Super and Performance on an M5 Pro.
-- **Look back in time.** The Timeline shows the last hour, 24 hours or 7 days. Select any stretch to see which programs used the CPU, GPU or network.
+- **Look back in time.** The Timeline shows the last hour, 24 hours, 7 days or 30 days. Select any stretch to see which programs used the CPU, GPU or network, or let "What happened" list the long busy ones.
 - **Find the cause quickly.** Click a CPU spike or an alert to jump to that moment.
 - **Inspect a process.** See its CPU, GPU, memory, disk and network use, who signed it, and which files it has open.
 - **Take action.** Quit, pause or slow down your own processes.

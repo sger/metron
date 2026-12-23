@@ -45,8 +45,8 @@ const STRIP: &str = "Visible part of the history";
 const STRIP_HELP: &str = "Drag the window to another time, or its edges to show more or less";
 const OPEN_HELP: &str = "Open a CSV file from the Record button or “metron record”";
 const NOTHING: &str = "Nothing recorded yet";
-const OFFER: &str = "Turn on background recording and Metron keeps the last 7 days, up to 500 MB, \
-                     also while it is closed. Everything stays on this Mac.";
+const OFFER: &str = "Turn on background recording and Metron keeps the last 30 days, up to 500 \
+                     MB, also while it is closed. Everything stays on this Mac.";
 const IS_ON: &str = "Recording is on. The first records appear here in a few seconds.";
 const TURN_ON: &str = "Turn On Background Recording";
 const GAP: &str = "Nothing was recorded in this time";
@@ -381,14 +381,15 @@ impl Timeline {
         clock.range(range.from_ms(), range.to_ms(), history.now())
     }
 
-    fn spans(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn spans(&self, is_small: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let shown = self.history.read(cx).range().span();
         let choice = |span: Span| Segment {
             name: span.name(),
             is_chosen: shown == Some(span),
             press: Box::new(Self::on(cx, move |h, cx| h.show(span, cx))),
         };
-        segments("Range", (234., 24.), Span::ALL.map(choice).into(), cx)
+        let width = if is_small { 248. } else { 276. };
+        segments("Range", (width, 24.), Span::ALL.map(choice).into(), cx)
     }
 
     /// The name of the recording, and the way back to the history.
@@ -487,7 +488,7 @@ impl Timeline {
         let open = form::button(open, true, cx, press)
             .bg(usual)
             .tip(|_| Some(OPEN_HELP.into()));
-        let spans = (!is_recording).then(|| self.spans(cx));
+        let spans = (!is_recording).then(|| self.spans(is_small, cx));
         let label = self.label(cx);
         div()
             .flex_none()
@@ -497,7 +498,7 @@ impl Timeline {
             .border_color(cx.theme().border)
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(if is_small { 6. } else { 10. }))
             .children(spans)
             .children(recording.into_iter().flatten())
             .child(div().flex_1())

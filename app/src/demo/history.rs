@@ -4,7 +4,8 @@
 //!
 //! The computer sleeps from 02:00 to 06:00, builds at 09:35 every day, and
 //! wasn't recorded from 09:12 to 09:18 today. syncd spikes at 09:28:30 and an
-//! alert fires at 09:38.
+//! alert fires at 09:38. On the days before there are a long build that got
+//! hot, a stuck syncd, a video that kept the GPU busy, and too little memory.
 
 use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
@@ -74,7 +75,7 @@ fn write(files: &BTreeMap<String, String>) -> std::io::Result<PathBuf> {
 
 fn files() -> BTreeMap<String, String> {
     let header = json!({
-        "schema": 1, "metron": "0.2.0", "chip": "Apple M5 Pro",
+        "schema": 1, "metron": "0.4.0", "chip": "Apple M5 Pro", "cores": 15,
         "tiers": ["Super", "Performance"],
     });
     let mut files = BTreeMap::new();
@@ -142,6 +143,7 @@ struct Load {
     rest: f64,
     watts: f64,
     pressure: f64,
+    celsius: f64,
 }
 
 fn round(v: f64) -> f64 {
@@ -156,6 +158,19 @@ fn is_recorded(t: &i64) -> bool {
 
 fn is_building(t: i64) -> bool {
     (575..583).contains(&(t % DAY / 60))
+}
+
+/// Something that lasted: how many days ago, and between which minutes of the
+/// day.
+type Long = (i64, std::ops::Range<i64>);
+const LONG_BUILD: Long = (1, 850..892);
+const HOT: Long = (1, 858..892);
+const STUCK: Long = (2, 500..650);
+const VIDEO: Long = (3, 1230..1266);
+const TIGHT: Long = (4, 960..985);
+
+fn is_in((days, minutes): &Long, t: i64) -> bool {
+    NOW / DAY - t / DAY == *days && minutes.contains(&(t % DAY / 60))
 }
 
 fn is_spiking(t: i64) -> bool {
@@ -181,11 +196,31 @@ fn processes(t: i64) -> Vec<Process> {
         sent: 0,
     };
     let helper = "Quill Helper (Renderer)";
-    let syncd = if spikes { (164., 0.7) } else { (1.2, 0.) };
+    let syncd = if spikes {
+        (164., 0.7)
+    } else if is_in(&STUCK, t) {
+        (98.6, 0.)
+    } else {
+        (1.2, 0.)
+    };
+    let video = if is_in(&VIDEO, t) { 78. } else { 0. };
+    // It grows by the minute.
+    let grown = if is_in(&TIGHT, t) {
+        2400 + (t % DAY / 60 - TIGHT.1.start) * 230
+    } else {
+        0
+    };
     let mut all = vec![
         Process {
-            gpu: round(11. * wave * day),
-            ..process(2140, helper, 34. * wave * day, 0.9, 612, "user_interactive")
+            gpu: round(11. * wave * day + video),
+            ..process(
+                2140,
+                helper,
+                34. * wave * day,
+                0.9,
+                612 + grown,
+                "user_interactive",
+            )
         },
         Process {
             gpu: round(2. * day),
@@ -221,6 +256,12 @@ fn processes(t: i64) -> Vec<Process> {
             )
         }));
     }
+    if is_in(&LONG_BUILD, t) {
+        all.extend((0..14).map(|i| {
+            let cpu = 86. + 9. * ((t + i) as f64 / 5.).sin();
+            process(3411 + i as i32, "compiler", cpu, 0.3, 280, "utility")
+        }));
+    }
     all.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
     all
 }
@@ -234,7 +275,18 @@ fn load(t: i64, all: &[Process]) -> Load {
         top: round(top),
         rest: round(rest),
         watts: round(1.1 + cpu * 0.6),
-        pressure: if is_building(t) { 58. } else { 34. },
+        pressure: if is_in(&TIGHT, t) {
+            87.
+        } else if is_building(t) || is_in(&LONG_BUILD, t) {
+            58.
+        } else {
+            34.
+        },
+        celsius: if is_in(&HOT, t) {
+            93.
+        } else {
+            round(44. + cpu * 0.4)
+        },
     }
 }
 
@@ -292,7 +344,7 @@ fn sample(t: i64) -> Value {
         },
         "gpu": round(all.iter().fold(3., |sum, p| sum + p.gpu)),
         "net": {"in": received, "out": sent},
-        "cpu_c": round(44. + l.cpu * 0.4), "rpm": [1200],
+        "cpu_c": l.celsius, "rpm": [1200],
         "mem": {"used": 19_660, "swap": 0, "press": l.pressure as i64},
         "thermal": "nominal",
         "procs": listed.collect::<Vec<_>>(),
@@ -319,6 +371,7 @@ fn minute(t: i64) -> Value {
         gpu: f64,
         received: i64,
         sent: i64,
+        megabytes: i64,
     }
     let times = (t..t + 60).step_by(2).map(|t| {
         let all = processes(t);
@@ -342,6 +395,7 @@ fn minute(t: i64) -> Value {
             total.gpu += p.gpu / 50.;
             total.received += p.received * 2;
             total.sent += p.sent * 2;
+            total.megabytes += p.megabytes;
         }
         for (name, cpu) in now {
             let total = names.entry(name).or_default();
@@ -354,6 +408,7 @@ fn minute(t: i64) -> Value {
         let mut row = json!({
             "name": name, "s": round(total.seconds), "peak": total.peak,
             "gpu_s": round(total.gpu), "in": total.received, "out": total.sent,
+            "mem": mean([(total.megabytes / times.len() as i64) as f64].into_iter()),
         });
         if spikes && *name == "syncd" {
             (row["spikes"], row["last_spike"]) = (1.into(), (SPIKE * 1000).into());
@@ -364,6 +419,7 @@ fn minute(t: i64) -> Value {
         "t": t * 1000, "dt": 60_000, "cpu": of(|l| l.cpu),
         "tiers": [{"load": of(|l| l.top)}, {"load": of(|l| l.rest)}],
         "cpu_w": of(|l| l.watts), "chip_w": of(|l| l.watts + 0.7), "press": of(|l| l.pressure),
+        "cpu_c": of(|l| l.celsius),
         "gpu": sum(|p| p.gpu), "net_in": sum(|p| p.received as f64),
         "net_out": sum(|p| p.sent as f64), "thermal": "nominal",
         "procs": listed.collect::<Vec<_>>(),

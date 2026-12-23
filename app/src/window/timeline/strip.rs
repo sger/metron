@@ -6,7 +6,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use metron_model::history::{Mean, ViewPoint};
 use metron_view::TimelineRange;
-use metron_view::timeline::{Span, StripPlace};
+use metron_view::timeline::{Span, StripPlace, is_by_the_hour};
 
 use super::graphs::LABELS;
 use crate::draw::Ink;
@@ -120,14 +120,20 @@ impl Render for Strip {
                 }
             },
         );
-        // Midnights with room for their name.
+        // Midnights with room for their name. In a month a weekday alone
+        // doesn't say which.
         let clock = &self.model.read(cx).clock;
-        let days = if place.ms(30.) < Span::Day.ms() as i64 {
-            clock.days(overview.from_ms, overview.to_ms)
+        let (from, to) = (overview.from_ms, overview.to_ms);
+        let days: Vec<(u64, String)> = if is_by_the_hour(to - from) {
+            clock.axis(from, to)
+        } else if place.ms(30.) < Span::Day.ms() as i64 {
+            let days = clock.days(from, to).into_iter();
+            days.map(|day| (day, clock.weekday(day).to_owned()))
+                .collect()
         } else {
             vec![]
         };
-        let days = days.into_iter().filter_map(|day| {
+        let days = days.into_iter().filter_map(|(day, name)| {
             let x = place.x(day);
             let name = div()
                 .absolute()
@@ -137,7 +143,7 @@ impl Render for Strip {
                 .line_height(px(12.))
                 .text_color(cx.theme().muted_foreground)
                 .whitespace_nowrap()
-                .child(clock.weekday(day));
+                .child(name);
             let line = div()
                 .absolute()
                 .top_0()
