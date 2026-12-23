@@ -5,7 +5,7 @@ members = ["crates/metron-sampler", "crates/metron-model", "crates/metron-view",
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -13,8 +13,8 @@ repository = "https://github.com/sger/metron"
 authors = ["Spiros Gerokostas"]
 
 [workspace.dependencies]
-metron-sampler = { path = "crates/metron-sampler", version = "0.3.1" }
-metron-model = { path = "crates/metron-model", version = "0.3.1" }
+metron-sampler = { path = "crates/metron-sampler", version = "0.4.0" }
+metron-model = { path = "crates/metron-model", version = "0.4.0" }
 libc = "0.2"
 mach2 = "0.8"
 thiserror = "2"

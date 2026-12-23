@@ -4279,7 +4279,7 @@ dependencies = [
 
 [[package]]
 name = "metron-app"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -4300,7 +4300,7 @@ dependencies = [
 
 [[package]]
 name = "metron-model"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "metron-sampler",
  "miniz_oxide 0.9.1",
@@ -4310,7 +4310,7 @@ dependencies = [
 
 [[package]]
 name = "metron-sampler"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "core-foundation",
  "io-kit-sys",
@@ -4323,7 +4323,7 @@ dependencies = [
 
 [[package]]
 name = "metron-view"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "jiff 1.1.1",
  "metron-model",

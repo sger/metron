@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 — unreleased
+## 0.4.0 — 2026-12-23
 
 Longer history and clearer answers: the Timeline shows 30 days, lists what happened in them, and draws memory, disk, heat and battery too.
 
