@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 — unreleased
+
+### Changed
+
+- A sample needs less CPU and is taken faster. Temperatures and fans are read every 10 seconds and repeated in between, because each of the many sensors has to be waited for. Everything else is as fresh as before.
+- Metron starts a little faster (about 0.3 seconds).
+- Memory is read without IOReport. It stays when power figures are missing, with `--no-power`, and when Metron is only in the menu bar.
+
 ## 0.3.1 — 2026-12-23
 
 Repairs the background recorder. If you use it, please update.

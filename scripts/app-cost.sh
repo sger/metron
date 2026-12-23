@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """What Metron.app costs while it runs.
 
-Usage: scripts/app-cost.sh [-s visible|hidden|icon] [-t seconds] [-w seconds] [-e yes] [-i yes] [-r yes] [-o insights|sources|timeline] [-l folder] [-d name,name] <app> [<other app> ...]
+Usage: scripts/app-cost.sh [-s visible|hidden|icon|scroll] [-t seconds] [-w seconds] [-e yes] [-i yes] [-r yes] [-o insights|sources|timeline] [-l folder] [-d name,name] <app> [<other app> ...]
 
-Prints CPU (% of one core), instructions, CPU energy, GPU time and memory.
+Prints CPU (% of one core), how much of that the main thread needs, which does
+the drawing, instructions, CPU energy, GPU time and memory.
 Several copies, such as an older build, run at the same time, once in the given
 order and once reversed. All show the same: 1280 x 772 points, the same
 columns, active processes as a tree, sorted by CPU. `-w 310` lets the graph
@@ -13,14 +14,15 @@ fill first and then measures in one order only.
 `-o insights` opens that window too. `-l <folder>` shows another history in the
 Timeline, such as one from the example `fake-history` that goes on past now,
 and `-d <name,name>` opens it with the lines of these processes. `-s icon` has
-only the icon in the menu bar, no window. Hidden, GPU must be 0.00. GPU 0.00 in
+only the icon in the menu bar, no window. `-s scroll` lists all processes and
+keeps the list moving, a bit with every frame (from 0.4.0 on). Hidden, GPU must be 0.00. GPU 0.00 in
 a visible window means that it was covered: leave the windows alone meanwhile.
 GPU time leaves out what macOS's own window server does for the app.
 
 Ends only what it started. The copies get settings of their own, so yours stay
 as they are.
 """
-import ctypes, json, os, re, shutil, signal, subprocess, sys, tempfile, time
+import ctypes, json, os, re, shutil, signal, struct, subprocess, sys, tempfile, time
 
 lib = ctypes.CDLL("/usr/lib/libproc.dylib")
 TICK = 125 / 3 / 1e9  # seconds per Mach unit on Apple Silicon
@@ -38,11 +40,21 @@ def gpu(pid):
     return total / 1e9
 
 
+def main_thread(pid):
+    """Seconds of CPU time of the thread that draws: the oldest one."""
+    ids = (ctypes.c_uint64 * 512)()
+    count = lib.proc_pidinfo(pid, 28, ctypes.c_uint64(0), ids, ctypes.sizeof(ids)) // 8  # PROC_PIDLISTTHREADIDS
+    info = ctypes.create_string_buffer(112)
+    if count < 1 or lib.proc_pidinfo(pid, 15, ctypes.c_uint64(min(ids[:count])), info, 112) != 112:  # PROC_PIDTHREADID64INFO
+        raise SystemExit(f"{pid} doesn't tell what its threads use")
+    return sum(struct.unpack_from("<QQ", info.raw)) / 1e9
+
+
 def usage(pid):
     w = (ctypes.c_uint64 * 64)()
     if lib.proc_pid_rusage(pid, 6, w):
         raise SystemExit(f"{pid} ended by itself")
-    return [(w[2] + w[3]) * TICK, w[31], w[42] / 1e9, gpu(pid)], w[9] / 1e6
+    return [(w[2] + w[3]) * TICK, w[31], w[42] / 1e9, gpu(pid), main_thread(pid)], w[9] / 1e6
 
 
 def hide(pid):
@@ -78,15 +90,16 @@ while args and args[0].startswith("-"):
     elif args[0] in ("-e", "-i", "-r") and args[1] == "yes": opens.add(args[0])
     else: raise SystemExit(__doc__)
     args = args[2:]
-if not args or state not in ("visible", "hidden", "icon"): raise SystemExit(__doc__)
+if not args or state not in ("visible", "hidden", "icon", "scroll"): raise SystemExit(__doc__)
 apps = [os.path.abspath(a) for a in args]
 if subprocess.run(["pgrep", "-xq", "Metron"]).returncode == 0: raise SystemExit("Quit Metron first.")
 
 folder = tempfile.mkdtemp()
 settings = os.path.join(folder, "settings.json")
-total, memory, wall, awake = {a: [0.0] * 4 for a in apps}, {a: 0.0 for a in apps}, 0.0, None
+total, memory, wall, awake = {a: [0.0] * 5 for a in apps}, {a: 0.0 for a in apps}, 0.0, None
 if "-e" in opens: SETTINGS["showsEvents"] = True
 if state == "icon": SETTINGS["showsMenuBar"] = True
+if state == "scroll": SETTINGS["scope"] = "all"
 orders = [apps, apps[::-1]] if len(apps) > 1 and wait < 60 else [apps]
 try:
     awake = subprocess.Popen(["caffeinate", "-d"])
@@ -97,6 +110,7 @@ try:
                 with open(settings, "w") as file: json.dump(SETTINGS, file)
                 extra = ["-aside", "-settings", settings]
                 if state == "icon": extra += ["-closed"]
+                if state == "scroll": extra += ["-scroll"]
                 if "-i" in opens: extra += ["-inspect"]
                 if place: extra += ["-open", place]
                 if history: extra += ["-history", history]
@@ -128,9 +142,9 @@ finally:
     if "-r" in opens: print("recorded:", *(f"{f} {sum(1 for _ in open(os.path.join(folder, f)))} lines" for f in os.listdir(folder) if f.endswith(".csv")))
     shutil.rmtree(folder)
 
-print(f"{state}: CPU %   M instr/s   CPU mW   GPU %   memory MB")
+print(f"{state}: CPU %   drawing %   M instr/s   CPU mW   GPU %   memory MB")
 for app in apps:
-    cpu, instructions, energy, gpu_time = total[app]
-    print(f"{cpu * 100 / wall:14.2f} {instructions / 1e6 / wall:11.0f} {energy * 1000 / wall:8.1f} "
+    cpu, instructions, energy, gpu_time, drawing = total[app]
+    print(f"{cpu * 100 / wall:14.2f} {drawing * 100 / wall:11.2f} {instructions / 1e6 / wall:11.0f} {energy * 1000 / wall:8.1f} "
           f"{gpu_time * 100 / wall:7.2f} {memory[app]:11.0f}   {os.path.relpath(app)}")
-    if state != "visible" and gpu_time * 100 / wall >= 0.01: raise SystemExit("It wasn't hidden: these figures don't count.")
+    if state in ("hidden", "icon") and gpu_time * 100 / wall >= 0.01: raise SystemExit("It wasn't hidden: these figures don't count.")

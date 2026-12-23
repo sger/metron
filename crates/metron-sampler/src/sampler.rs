@@ -40,7 +40,7 @@ impl Sampler {
         Self::build(Ok(Box::new(sys::power_source())))
     }
 
-    /// A sampler without frequency, residency, power, temperature or memory
+    /// A sampler without frequency, residency, power, temperature or fan
     /// figures (no IOReport access at all).
     pub fn without_power() -> Result<Self> {
         Self::build(Err("disabled".into()))
@@ -86,10 +86,10 @@ impl Sampler {
         });
     }
 
-    /// Whether to read frequency, residency, power, temperatures, fans and
-    /// memory; on at first. They are half the cost of a tick. The first tick
-    /// after turning them on still has none: its reading would cover all the
-    /// time since they were turned off.
+    /// Whether to read frequency, residency, power, temperatures and
+    /// fans; on at first. The first tick after turning them on still has
+    /// none: its reading would cover all the time since they were turned
+    /// off.
     pub fn set_power(&mut self, on: bool) {
         self.power_is_stale |= on && !self.reads_power;
         self.reads_power = on;

@@ -29,7 +29,7 @@ pub struct Snapshot {
     pub clusters: Vec<ClusterSample>,
     /// Indexed by logical CPU id.
     pub cores: Vec<CoreSample>,
-    /// Whether frequency, residency, power, temperature and memory figures
+    /// Whether frequency, residency, power, temperature and fan figures
     /// (IOReport/SMC via macmon) are available this tick.
     pub power_status: SourceStatus,
     /// Why per-core frequency/residency could not be matched, if so.
@@ -565,13 +565,7 @@ pub fn build_snapshot(
             gpu_c: s.gpu_temp_c,
         }),
         fans: sample.map(|s| s.fans.clone()).unwrap_or_default(),
-        memory: sample.map(|s| MemoryInfo {
-            ram_total: s.ram_total,
-            ram_used: s.ram_used,
-            swap_total: s.swap_total,
-            swap_used: s.swap_used,
-            pressure_pct: s.mem_pressure_pct,
-        }),
+        memory: system::memory(&cur.system),
         network: system::network(&prev.system, &cur.system, dt_ns),
         disk: system::disk(&prev.system, &cur.system, dt_ns),
         battery: system::battery(&cur.system),

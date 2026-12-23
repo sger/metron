@@ -818,6 +818,13 @@
     "cycles": 87,
     "centi_celsius": 3050,
     "max_capacity": 96
+   },
+   "memory": {
+    "free_level": 65,
+    "ram_total": 25769803776,
+    "ram_used": 17838260224,
+    "swap_total": 0,
+    "swap_used": 0
    }
   }
  },
@@ -839,12 +846,7 @@
    "gpu_freq_mhz": 338,
    "gpu_temp_c": 50.03385543823242,
    "gpu_w": 0.05316246300935745,
-   "mem_pressure_pct": 35,
-   "ram_total": 25769803776,
-   "ram_used": 17838260224,
    "ram_w": 0.21691253781318665,
-   "swap_total": 0,
-   "swap_used": 0,
    "system_w": 17.991256713867188,
    "tiers": [
     {

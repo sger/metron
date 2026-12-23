@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::raw::{RawBattery, RawDrive, RawInterface, RawSystem};
+use crate::snapshot::MemoryInfo;
 
 /// Traffic of the whole Mac, bytes per second.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -80,6 +81,17 @@ fn per_s(now: u64, before: u64, interval_ns: u64) -> f64 {
 
 /// `None` when either reading is missing. An interface that has just
 /// appeared adds nothing yet.
+pub(crate) fn memory(cur: &RawSystem) -> Option<MemoryInfo> {
+    cur.memory.as_ref().map(|m| MemoryInfo {
+        ram_total: m.ram_total,
+        ram_used: m.ram_used,
+        swap_total: m.swap_total,
+        swap_used: m.swap_used,
+        // As Activity Monitor draws it.
+        pressure_pct: m.free_level.and_then(|level| 100_u8.checked_sub(level)),
+    })
+}
+
 pub(crate) fn network(prev: &RawSystem, cur: &RawSystem, interval_ns: u64) -> Option<NetworkInfo> {
     let (prev, cur) = (prev.interfaces.as_ref()?, cur.interfaces.as_ref()?);
     let mut info = NetworkInfo::default();

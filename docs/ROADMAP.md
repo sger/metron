@@ -110,7 +110,7 @@ The Mac app is rewritten in Rust with GPUI Kit, so that macOS, Windows and Linux
 
 Version 0.4.0, in eight steps:
 
-1. **Lower CPU use.** Reading the temperature sensors is the most expensive part of every sample, so it happens less often. Memory no longer depends on the power reading.
+1. **Lower CPU use** *(done)*. A sample costs less and is taken faster: temperatures and fans are read every 10 seconds, and nothing is read that Metron doesn't show. Memory no longer depends on the power reading.
 2. **30 days of history and "What happened".** Finished files are compressed. The Timeline lists long stretches of high CPU, GPU, heat or memory, with the program behind each.
 3. **More graphs in the Timeline:** temperature, memory, disk, fans or battery, each in a graph of its own. Gaps say why they are there: the Mac was asleep, off, or Metron wasn't recording.
 4. **"Unusual for this program".** Each program is compared with its own last days ("usually 4%, now 60%"), and two time ranges can be compared side by side.

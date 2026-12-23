@@ -34,7 +34,7 @@ pub struct RecordArgs {
     /// Stop after this many seconds.
     #[arg(long)]
     duration: Option<f64>,
-    /// Don't read frequency, residency, power, temperature or memory (IOReport).
+    /// Don't read frequency, residency, power, temperatures or fans (IOReport).
     #[arg(long)]
     no_power: bool,
     /// Command to run; recording stops when it exits and its exit code is returned.

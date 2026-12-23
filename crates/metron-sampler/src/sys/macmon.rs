@@ -10,7 +10,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
+use macmon::Parts;
+
 use super::sysctl;
+use crate::kept::Kept;
 use crate::raw::{
     CpuPowerSource, FanInfo, PowerReading, RawPowerCore, RawPowerSample, RawPowerTier,
 };
@@ -21,6 +24,10 @@ const READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long the first sample waits for the worker's start. That normally
 /// takes under half a second, but 20 s and more while the Mac logs in.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// There are dozens of temperature sensors, and each is a call that waits
+/// for the SMC: 12 ms for the 76 of an M5 Pro. They change slowly.
+const SENSORS_EVERY: Duration = Duration::from_secs(10);
 
 /// macmon on a thread of its own, started again whenever it fails.
 pub(crate) fn power_source() -> Restarting {
@@ -46,14 +53,16 @@ impl MacmonWorker {
         thread::Builder::new()
             .name("metron-macmon".into())
             .spawn(move || {
-                let cpu_source = cpu_power_source();
-                let mut sampler = match macmon::Sampler::new() {
+                let mut sampler = match macmon::Sampler::with_clpc() {
                     Ok(s) => s,
                     Err(e) => {
                         let _ = started.send(Err(format!("macmon init failed: {e}")));
                         return;
                     }
                 };
+                let cpu_source = cpu_power_source(&mut sampler);
+                sampler.allow_fallback();
+                let mut sensors = Kept::new(SENSORS_EVERY);
                 let max_mhz: Vec<Option<u32>> = sampler
                     .get_soc_info()
                     .cpu_tiers
@@ -64,8 +73,20 @@ impl MacmonWorker {
                     return;
                 }
                 while requests.recv().is_ok() {
-                    let reading = match sampler.get_metrics_now() {
-                        Ok(m) => PowerReading::Available(convert(&m, &max_mhz, cpu_source)),
+                    let now_ns = super::now_ns();
+                    let parts = Parts {
+                        sensors: sensors.is_due(now_ns),
+                        ..Parts::POWER
+                    };
+                    let reading = match sampler.get_metrics_of(parts) {
+                        Ok(m) => {
+                            if parts.sensors {
+                                sensors.keep(Sensors::of(&m), now_ns);
+                            }
+                            let sensors = sensors.get().cloned().unwrap_or_default();
+                            let sample = convert(&m, &max_mhz, cpu_source, sensors);
+                            PowerReading::Available(sample)
+                        }
                         Err(e) => PowerReading::Unavailable(format!("macmon read failed: {e}")),
                     };
                     if respond.send(reading).is_err() {
@@ -125,18 +146,45 @@ impl Worker for MacmonWorker {
 /// Up to macOS 26 they do. macOS 27 froze the public counters; macmon reads
 /// hidden ones (AppleCLPC) on chips it has a mapping for and estimates on the
 /// rest. It doesn't say which, so ask once for a counters-only reading: it
-/// fails where macmon would fall back.
-fn cpu_power_source() -> CpuPowerSource {
+/// fails where macmon would fall back. `sampler` has to be one that doesn't.
+fn cpu_power_source(sampler: &mut macmon::Sampler) -> CpuPowerSource {
     let major = sysctl::string("kern.osproductversion")
         .ok()
         .and_then(|v| v.split('.').next()?.parse::<u32>().ok());
     match major {
         None => CpuPowerSource::Unknown,
         Some(..27) => CpuPowerSource::Measured,
-        Some(_) => match macmon::Sampler::with_clpc().and_then(|mut s| s.get_metrics(20)) {
-            Ok(_) => CpuPowerSource::Measured,
-            Err(_) => CpuPowerSource::Estimated,
-        },
+        Some(_) => {
+            // Something has to be counted first.
+            thread::sleep(Duration::from_millis(20));
+            match sampler.get_metrics_of(Parts::POWER) {
+                Ok(_) => CpuPowerSource::Measured,
+                Err(_) => CpuPowerSource::Estimated,
+            }
+        }
+    }
+}
+
+/// What is read less often than the rest.
+#[derive(Clone, Default)]
+struct Sensors {
+    cpu_c: Option<f64>,
+    gpu_c: Option<f64>,
+    fans: Vec<FanInfo>,
+}
+
+impl Sensors {
+    fn of(m: &macmon::Metrics) -> Self {
+        let fan = |f: &macmon::FanMetric| FanInfo {
+            name: f.name.clone(),
+            rpm: f.rpm,
+            max_rpm: f.max_rpm,
+        };
+        Self {
+            cpu_c: m.temp.cpu_temp_avg.map(f64::from),
+            gpu_c: m.temp.gpu_temp_avg.map(f64::from),
+            fans: m.fans.iter().map(fan).collect(),
+        }
     }
 }
 
@@ -145,6 +193,7 @@ fn convert(
     m: &macmon::Metrics,
     max_mhz: &[Option<u32>],
     cpu_source: CpuPowerSource,
+    sensors: Sensors,
 ) -> RawPowerSample {
     let positive = |w: f32| (w > 0.0).then_some(f64::from(w));
     RawPowerSample {
@@ -176,21 +225,8 @@ fn convert(
         system_w: positive(m.sys_power),
         gpu_freq_mhz: m.gpu_freq_mhz,
         gpu_active_ratio: f64::from(m.gpu_active_ratio),
-        cpu_temp_c: m.temp.cpu_temp_avg.map(f64::from),
-        gpu_temp_c: m.temp.gpu_temp_avg.map(f64::from),
-        ram_total: m.memory.ram_total,
-        ram_used: m.memory.ram_usage,
-        swap_total: m.memory.swap_total,
-        swap_used: m.memory.swap_usage,
-        mem_pressure_pct: m.memory.pressure_percent,
-        fans: m
-            .fans
-            .iter()
-            .map(|f| FanInfo {
-                name: f.name.clone(),
-                rpm: f.rpm,
-                max_rpm: f.max_rpm,
-            })
-            .collect(),
+        cpu_temp_c: sensors.cpu_c,
+        gpu_temp_c: sensors.gpu_c,
+        fans: sensors.fans,
     }
 }

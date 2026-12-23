@@ -469,6 +469,26 @@ impl Main {
         });
     }
 
+    /// A bit further with every frame, and back at the end.
+    pub fn keep_scrolling(&self, window: &mut Window) {
+        fn step(table: WeakEntity<TableState<List>>, by: Pixels, window: &mut Window) {
+            window.on_next_frame(move |window, cx| {
+                let next = table.update(cx, |t, cx| {
+                    let handle = t.vertical_scroll_handle.0.borrow().base_handle.clone();
+                    let (offset, end) = (handle.offset(), -handle.max_offset().y);
+                    let y = (offset.y + by).clamp(end, px(0.));
+                    handle.set_offset(point(offset.x, y));
+                    cx.notify();
+                    if y == end || y == px(0.) { -by } else { by }
+                });
+                if let Ok(by) = next {
+                    step(table, by, window);
+                }
+            });
+        }
+        step(self.table.downgrade(), px(-9.), window);
+    }
+
     /// Until the first sample, or if there is none.
     fn waiting(&self, height: f32, cx: &App) -> Div {
         let error = self.model.read(cx).error.clone();

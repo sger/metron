@@ -24,8 +24,9 @@ for tier in &snapshot.tiers {
 
 - **Core tiers and clusters,** with the names macOS uses (`hw.perflevelN.name`) and each core's cluster from the device tree. On M5 Pro the fastest cores are logical CPUs 10–14, so code that assumes the first ones are fastest gets it wrong.
 - **Load per core, cluster and tier,** and the share of each tier's top speed in use.
+- **Memory:** used, swap and pressure.
 - **Processes:** CPU now and over 60 seconds, the part that ran on the fastest tier, QoS class, memory footprint, disk I/O, wakeups, energy, parent, path and start time.
-- **Frequency, active time and power,** plus GPU, temperatures, fans and memory. These come from IOReport and the SMC through [macmon](https://github.com/vladkens/macmon). They are optional: when they can't be read, the snapshot says why and the rest stays complete.
+- **Frequency, active time and power,** plus GPU, temperatures and fans (read every 10 seconds). These come from IOReport and the SMC through [macmon](https://github.com/vladkens/macmon). They are optional: when they can't be read, the snapshot says why and the rest stays complete.
 
 Without root, macOS refuses most figures of processes that belong to root or another user. Those rows are marked `restricted` and their figures are `None`, never 0.
 

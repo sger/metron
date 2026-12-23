@@ -27,7 +27,7 @@ pub struct AgentStatus {
     pub version: Option<String>,
     /// Why the last write failed.
     pub error: Option<String>,
-    /// Why it records without power, temperatures, frequencies and memory.
+    /// Why it records without power, temperatures and frequencies.
     #[serde(default)]
     pub power_error: Option<String>,
     /// The folder with its history.
@@ -47,7 +47,7 @@ pub enum AgentProblem {
     /// It still runs this older version.
     Outdated(String),
     Failing(String),
-    /// It records, but without power, temperatures, frequencies and memory.
+    /// It records, but without power, temperatures and frequencies.
     WithoutPower(String),
 }
 

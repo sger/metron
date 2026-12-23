@@ -481,7 +481,6 @@ mod sources {
         for name in [
             "Power",
             "Fans",
-            "Memory",
             "GPU load",
             "Temperatures",
             "Core frequency",
@@ -493,6 +492,8 @@ mod sources {
             );
         }
         assert_eq!(line(&s, "Processes").state, SourceState::Fails);
+        // Metron reads it by itself.
+        assert_eq!(line(&s, "Memory").state, SourceState::Works);
     }
 }
 

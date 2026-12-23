@@ -65,7 +65,7 @@ metron_gpu_usage_ratio 0.044446
 # HELP metron_gpu_frequency_hertz GPU frequency while active; left out while idle.
 # TYPE metron_gpu_frequency_hertz gauge
 metron_gpu_frequency_hertz 338000000
-# HELP metron_power_available 1 when frequency, power, temperatures and memory can be read, else 0.
+# HELP metron_power_available 1 when frequency, power, temperatures and fans can be read, else 0.
 # TYPE metron_power_available gauge
 metron_power_available 1
 # HELP metron_cpu_power_watts CPU power; left out while its counter is stuck at 0.

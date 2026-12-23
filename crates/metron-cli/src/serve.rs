@@ -27,7 +27,7 @@ pub struct ServeArgs {
     /// Address and port to listen on. Only loopback addresses are allowed.
     #[arg(long, value_name = "ADDRESS", default_value = "127.0.0.1:9470")]
     listen: SocketAddr,
-    /// Don't read frequency, residency, power, temperature or memory (IOReport).
+    /// Don't read frequency, residency, power, temperatures or fans (IOReport).
     #[arg(long)]
     no_power: bool,
 }

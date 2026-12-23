@@ -63,7 +63,6 @@ fn real_sampler_returns_data() {
         SourceStatus::Available => {
             let p = snap.power.as_ref().expect("power present when available");
             assert!(p.cpu_w.is_none_or(|w| w >= 0.0) && p.chip_w >= 0.0);
-            assert!(snap.memory.as_ref().is_some_and(|m| m.ram_total > 0));
         }
         SourceStatus::Unavailable { reason } => {
             eprintln!("note: power unavailable: {reason}");
@@ -79,6 +78,9 @@ fn sampler_without_power_still_samples() {
     let snap = sampler.tick().expect("tick succeeds");
     assert!(snap.power.is_none());
     assert!(!snap.cores.is_empty());
+    let memory = snap.memory.expect("macOS reports memory");
+    assert!(memory.ram_used > 0 && memory.ram_used < memory.ram_total);
+    assert!(memory.pressure_pct.is_some());
 }
 
 /// Power that is turned off costs no reading, and what the first one after
@@ -100,7 +102,7 @@ fn power_is_read_only_while_it_is_on() {
     let sample: RawPowerSample = serde_json::from_str(
         r#"{"tiers":[],"cpu_w":1.0,"gpu_w":0.0,"ane_w":0.0,"ram_w":0.0,"chip_w":2.0,"system_w":null,
             "gpu_freq_mhz":0,"gpu_active_ratio":0.0,"cpu_temp_c":40.0,"gpu_temp_c":null,
-            "ram_total":1,"ram_used":1,"swap_total":0,"swap_used":0,"mem_pressure_pct":null}"#,
+            "fans":[]}"#,
     )
     .unwrap();
     let source = Counting(reads.clone(), sample);
@@ -109,7 +111,7 @@ fn power_is_read_only_while_it_is_on() {
         sampler.set_power(on);
         let s = sampler.tick().unwrap();
         assert_eq!(s.power.is_some(), s.power_status == SourceStatus::Available);
-        assert_eq!(s.power.is_some(), s.memory.is_some());
+        assert!(s.memory.is_some(), "it doesn't come with power");
         (s.power_status, reads.load(Relaxed))
     };
     assert_eq!(tick(true), (SourceStatus::Available, 1));

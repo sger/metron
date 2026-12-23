@@ -60,7 +60,7 @@ This builds it from source and installs `metron`. The crates aren't published on
 - **Capacity:** how much of each tier's top speed is in use, not just how busy it is.
 - **Per-core load**, grouped by tier and cluster. Cluster membership comes from the IODeviceTree. On M5 Pro the Super cores are logical CPUs 10–14, not 0–4.
 - **Frequency and residency** per core, per cluster and per tier, from IOReport via [macmon](https://github.com/vladkens/macmon).
-- **Power:** CPU, GPU, ANE, DRAM, whole chip and whole system. CPU power says whether it is measured or estimated. Also GPU frequency, temperatures, fans and memory pressure.
+- **Power:** CPU, GPU, ANE, DRAM, whole chip and whole system. CPU power says whether it is measured or estimated. Also GPU frequency, temperatures and fans (read every 10 seconds), and memory pressure.
 - **Processes:** CPU %, 60 s average CPU, the part that ran on the fastest tier, QoS class, CPU time, memory footprint, threads, disk I/O, wakeups, energy (power), nice, status, executable path and whether macOS runs it in the background (`demoted` in JSON and CSV). In the app they appear as a tree, grouped by app, or as a flat list, sortable by any column, with an All/Active toggle and a [search](#searching-the-list).
 - **System:** load average and uptime.
 
@@ -150,7 +150,7 @@ metron agent uninstall   # stop; add --delete-history to delete the history too
 - **What it records:** every 2 seconds, each tier's and cluster's load, power, temperatures, fans, memory, thermal state, network and disk traffic, battery and the 10 busiest processes, plus process starts, exits, CPU spikes and alerts. Every minute, a summary with the CPU time of each process name it can read. Every 10 seconds it also reads each process's GPU and network use.
 - **Where:** `~/Library/Application Support/Metron/history`, readable only by you. Nothing leaves your Mac, and it stores process names and the account they belong to, but no paths or arguments.
 - **How much:** the last 7 days, up to 500 MB. On a Mac mini M5 Pro it writes about 50 MB a day when lightly loaded and about 80 MB during builds. If the limit is reached early, the 2-second files go first and the minute summaries stay.
-- **What it costs:** about 1.4% of one Performance core, 2.4 mW and 18 MB of memory, measured on the same Mac. It runs at background priority, so it stays off the Super cores.
+- **What it costs:** about 1% of one Performance core, 2.4 mW and 18 MB of memory, measured on the same Mac. It runs at background priority, so it stays off the Super cores.
 - **Files:** `samples-<date>T<hour>.ndjson` and `minutes-<date>.ndjson`, in UTC, one JSON object per line. [docs/json.md](docs/json.md) describes them.
 - **After an update,** macOS may not let the new copy run until you approve the app. The recorder doesn't restart itself, so open Metron once and check Settings › Recording.
 
@@ -174,7 +174,7 @@ scrape_configs:
 
 - **What it has:** load, capacity and frequency per tier and cluster, load per core, GPU, power, temperatures, fans, memory, thermal state, network and disk traffic, drive health, battery, and CPU, memory, GPU and network of the 10 busiest process names.
 - **Who can read it:** programs and users on this Mac, while it runs. It refuses to listen on any other address, and it only answers requests addressed to `localhost` or a loopback address, so a web page can't read it either.
-- **What it costs:** nothing between scrapes. A scrape takes about 12 ms of CPU time on a Mac mini M5 Pro, and it samples at most once a second.
+- **What it costs:** nothing between scrapes. A scrape takes about 9 ms of CPU time on a Mac mini M5 Pro, and it samples at most once a second.
 - **What the figures cover:** the time since the previous scrape, so a second reader shortens the first one's interval. `metron_sample_interval_seconds` says how long it was.
 - **What it misses:** processes that start and end between two scrapes. Their work is in the load figures but has no name. For builds and other short-lived processes, use `metron record` or the background recorder.
 
@@ -256,8 +256,8 @@ Measured on a Mac mini M5 Pro with 550 to 700 processes. Percentages are of one 
 | App, window and Timeline open | about 3% | about 180 MB | 11–15 mW |
 | App, only the menu-bar item | about 0.5% | about 35 MB | 1 mW |
 | `metron top` | about 1% | 13 MB | 24 mW |
-| `metron agent`, recording | 1.4% of a Performance core | 18 MB | 2.4 mW |
-| `metron serve` | 12 ms per scrape, nothing in between | 19 MB | |
+| `metron agent`, recording | about 1% of a Performance core | 18 MB | 2.4 mW |
+| `metron serve` | 9 ms per scrape, nothing in between | 19 MB | |
 
 The status bar shows Metron's own CPU and memory use while it runs.
 

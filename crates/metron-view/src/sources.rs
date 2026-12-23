@@ -262,11 +262,12 @@ fn fans(s: &Snapshot) -> SourceLine {
 }
 
 fn memory(s: &Snapshot) -> SourceLine {
-    needs_ioreport("Memory", s, || match &s.memory {
-        None => state(SourceState::Fails, ""),
-        Some(m) if m.pressure_pct.is_none() => state(SourceState::Partly, "No memory pressure."),
-        Some(_) => state(SourceState::Works, ""),
-    })
+    let (state, detail) = match &s.memory {
+        None => (SourceState::Fails, ""),
+        Some(m) if m.pressure_pct.is_none() => (SourceState::Partly, "No memory pressure."),
+        Some(_) => (SourceState::Works, ""),
+    };
+    SourceLine::new("Memory", state, detail)
 }
 
 fn per_process(name: &'static str, reading: Option<&UsageReading>, works: &str) -> SourceLine {

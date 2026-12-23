@@ -80,6 +80,7 @@ fn with_the_icon_it_goes_on_without_a_window(cx: &mut TestAppContext) {
     // Nobody sees power and temperatures, so nobody reads them.
     let s = model.read_with(cx, |m, _| m.snapshot.clone()).unwrap();
     assert!(s.power.is_none() && s.temps.is_none());
+    assert!(s.memory.is_some(), "it costs next to nothing");
 
     cx.update(|cx| windows::show(Place::Main, cx));
     pass(2, cx);

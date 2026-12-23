@@ -55,10 +55,12 @@ const HOME: &str = "https://github.com/sger/metron";
 /// that window too, and `-closed` opens none if Metron is in the menu bar.
 /// `-panel` opens the panel there. `-history <folder>` shows another history
 /// in the Timeline, and `-draw <name,name>` opens that with these lines.
+/// `-scroll` keeps the list moving.
 struct Options {
     demo: bool,
     aside: bool,
     inspects: bool,
+    scrolls: bool,
     records: Option<PathBuf>,
     history: Option<PathBuf>,
     settings: Option<PathBuf>,
@@ -88,6 +90,7 @@ impl Options {
             demo,
             aside: has("-aside"),
             inspects: has("-inspect"),
+            scrolls: has("-scroll"),
             records: place("-record"),
             history: place("-history"),
             settings: place("-settings").or_else(usual),
@@ -206,6 +209,7 @@ pub fn run() {
         };
         let mut shared = Windows::new(model.clone(), sampling.clone(), recorder, history);
         shared.is_aside = options.aside;
+        shared.scrolls = options.scrolls;
         shared.welcomes = !options.demo && !model.read(cx).settings().welcomed;
         windows::begin(shared, cx);
         notices::ask_for(&model.read(cx).settings().alert_rules, cx);

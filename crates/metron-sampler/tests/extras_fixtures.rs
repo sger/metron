@@ -173,10 +173,12 @@ fn a_missing_source_changes_nothing_else() {
     f.cur.system = Default::default();
     let s = build(&f);
     assert!(s.network.is_none() && s.disk.is_none() && s.battery.is_none());
+    assert!(whole.memory.is_some() && s.memory.is_none());
     let without = Snapshot {
         network: None,
         disk: None,
         battery: None,
+        memory: None,
         ..whole
     };
     assert_eq!(s, without);

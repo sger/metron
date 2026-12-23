@@ -241,7 +241,7 @@ fn gpu_help(s: &Snapshot) -> Option<String> {
 
 fn memory_help(s: &Snapshot) -> String {
     let Some(m) = &s.memory else {
-        return "Memory figures come from IOReport, which is unavailable".to_owned();
+        return "macOS gave no memory figures".to_owned();
     };
     let of = |used, total| {
         format!(

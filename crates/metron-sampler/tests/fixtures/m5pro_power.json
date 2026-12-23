@@ -155,7 +155,16 @@
         "user": "root"
       }
     ],
-    "taken_at_ms": 1797761972655
+    "taken_at_ms": 1797761972655,
+    "system": {
+      "memory": {
+        "free_level": 52,
+        "ram_total": 25769803776,
+        "ram_used": 21065744384,
+        "swap_total": 2147483648,
+        "swap_used": 1186201600
+      }
+    }
   },
   "power": {
     "available": {
@@ -167,12 +176,7 @@
       "gpu_freq_mhz": 338,
       "gpu_temp_c": 47.41183090209961,
       "gpu_w": 0.05837597697973251,
-      "mem_pressure_pct": 48,
-      "ram_total": 25769803776,
-      "ram_used": 21065744384,
       "ram_w": 0.3797938823699951,
-      "swap_total": 2147483648,
-      "swap_used": 1186201600,
       "system_w": 22.279809951782227,
       "tiers": [
         {

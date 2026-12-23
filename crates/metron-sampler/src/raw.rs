@@ -199,6 +199,41 @@ pub struct RawSystem {
     pub interfaces: Option<Vec<RawInterface>>,
     pub drives: Option<Vec<RawDrive>>,
     pub battery: Option<RawBattery>,
+    #[serde(default)]
+    pub memory: Option<RawMemory>,
+}
+
+/// Memory of the whole Mac, in bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawMemory {
+    pub ram_total: u64,
+    pub ram_used: u64,
+    pub swap_total: u64,
+    pub swap_used: u64,
+    /// `kern.memorystatus_level`: percent that macOS counts as available.
+    pub free_level: Option<u8>,
+}
+
+/// Page counts of `host_statistics64`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RawPages {
+    pub page_bytes: u64,
+    pub active: u64,
+    pub inactive: u64,
+    pub speculative: u64,
+    pub wired: u64,
+    pub compressor: u64,
+    pub purgeable: u64,
+    /// Files in memory, which macOS drops when it needs the room.
+    pub external: u64,
+}
+
+impl RawPages {
+    /// What Activity Monitor calls "Memory Used".
+    pub fn used_bytes(&self) -> u64 {
+        let held = self.active + self.inactive + self.speculative + self.wired + self.compressor;
+        held.saturating_sub(self.purgeable + self.external) * self.page_bytes
+    }
 }
 
 /// What one GPU client or one network connection used since it was opened.
@@ -332,11 +367,6 @@ pub struct RawPowerSample {
     pub gpu_active_ratio: f64,
     pub cpu_temp_c: Option<f64>,
     pub gpu_temp_c: Option<f64>,
-    pub ram_total: u64,
-    pub ram_used: u64,
-    pub swap_total: u64,
-    pub swap_used: u64,
-    pub mem_pressure_pct: Option<u8>,
     #[serde(default)]
     pub fans: Vec<FanInfo>,
 }
@@ -350,4 +380,30 @@ pub enum PowerReading {
     Unavailable(String),
     /// Nobody asked for it.
     NotRead,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_that_macos_can_drop_is_not_used() {
+        let pages = RawPages {
+            page_bytes: 16_384,
+            active: 50,
+            inactive: 40,
+            speculative: 3,
+            wired: 20,
+            compressor: 7,
+            purgeable: 5,
+            external: 15,
+        };
+        assert_eq!(pages.used_bytes(), 100 * 16_384);
+        // The counts aren't taken at the same instant.
+        let odd = RawPages {
+            external: 500,
+            ..pages
+        };
+        assert_eq!(odd.used_bytes(), 0);
+    }
 }

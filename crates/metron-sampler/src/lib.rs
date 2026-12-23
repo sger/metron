@@ -21,6 +21,7 @@ pub mod apps;
 mod error;
 mod files;
 pub mod history;
+mod kept;
 pub mod power;
 pub mod raw;
 pub mod record;

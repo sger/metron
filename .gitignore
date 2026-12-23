@@ -13,3 +13,7 @@ dist/
 
 # The app, a workspace of its own
 /app/target
+
+# Left by macmon's own tests
+/vendor/*/target
+/vendor/*/Cargo.lock

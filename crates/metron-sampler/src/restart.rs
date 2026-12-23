@@ -2,7 +2,7 @@
 //!
 //! Right after login the Mac can be so busy that a start takes longer than
 //! anyone wants to wait for the first sample. Up to 0.3.0 that meant no
-//! power, temperatures or memory until the next login.
+//! power, temperatures or frequencies until the next login.
 
 use std::time::Duration;
 
@@ -182,8 +182,7 @@ mod tests {
         serde_json::from_str(
             r#"{"tiers":[],"cpu_w":1.0,"gpu_w":0.0,"ane_w":0.0,"ram_w":0.0,"chip_w":2.0,
                 "system_w":null,"gpu_freq_mhz":0,"gpu_active_ratio":0.0,"cpu_temp_c":40.0,
-                "gpu_temp_c":null,"ram_total":1,"ram_used":1,"swap_total":0,"swap_used":0,
-                "mem_pressure_pct":null}"#,
+                "gpu_temp_c":null,"fans":[]}"#,
         )
         .unwrap()
     }

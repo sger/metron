@@ -187,7 +187,7 @@ fn wait_for_lock(dir: &Path) -> Result<Option<File>> {
     }
 }
 
-const WITHOUT_POWER: &str = "recording without power, temperatures, frequencies and memory";
+const WITHOUT_POWER: &str = "recording without power, temperatures and frequencies";
 
 /// Whether the power figures are missing for longer than a moment.
 #[derive(Default)]
@@ -391,7 +391,7 @@ struct Status {
     /// The running agent's version, not this command's.
     version: Option<String>,
     error: Option<String>,
-    /// Why it records without power, temperatures, frequencies and memory.
+    /// Why it records without power, temperatures and frequencies.
     power_error: Option<String>,
     history: PathBuf,
     info: Info,
@@ -567,7 +567,7 @@ mod tests {
             status.text(3_600_000),
             "Background recording: on (metron 0.2.0, pid 42)\n\
              Problem:  can't write the history: disk full\n\
-             Problem:  recording without power, temperatures, frequencies and memory: \
+             Problem:  recording without power, temperatures and frequencies: \
              it is still starting\n\
              Program:  /nowhere/metron (missing)\n\
              History:  /h\n\

@@ -1,0 +1,28 @@
+# macmon 0.12.3 with small changes for Metron: see CHANGES.md.
+[package]
+name = "macmon"
+version = "0.12.3"
+edition = "2024"
+description = "Apple Silicon system monitor & Rust library — CPU/GPU power, temperature, RAM. No sudo."
+authors = ["vladkens"]
+license = "MIT"
+repository = "https://github.com/vladkens/macmon"
+publish = false
+
+[lints.rust]
+non_camel_case_types = "allow"
+unreachable_code = "allow"
+unused_assignments = "allow"
+unused_imports = "deny"
+# Used only by macmon's own app.
+dead_code = "allow"
+
+[lints.clippy]
+needless_range_loop = "allow"
+single_match = "allow"
+
+[dependencies]
+core-foundation = "0.10.1"
+libc = "0.2.191"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"

@@ -53,7 +53,10 @@ def packages(folder, name):
         if id in seen or any("proc-macro" in t["kind"] for t in all[id]["targets"]): continue
         seen.add(id)
         rest += [d["pkg"] for d in needs[id] if any(k["kind"] is None for k in d["dep_kinds"])]
-    return {(p["name"], p["version"]): p for p in (all[i] for i in seen) if p["source"]}
+    # Without a source it is Metron's own, or a copy in `vendor`.
+    vendored = os.path.join(ROOT, "vendor") + os.sep
+    others = (p for p in (all[i] for i in seen) if p["source"] or p["manifest_path"].startswith(vendored))
+    return {(p["name"], p["version"]): p for p in others}
 
 
 def terms(license):

@@ -139,7 +139,8 @@ fn unavailable_power_changes_nothing_else() {
     assert_eq!(without.power, None);
     assert_eq!(without.gpu, None);
     assert_eq!(without.temps, None);
-    assert_eq!(without.memory, None);
+    assert_eq!(without.memory, with.memory);
+    assert!(without.memory.is_some());
     assert!(
         without
             .clusters
@@ -239,11 +240,11 @@ fn system_csv_without_power_leaves_cells_empty() {
         "super_mhz",
         "c2_active_pct",
         "cpu_temp_c",
-        "ram_used",
     ] {
         assert_eq!(cell(header, row, name), "", "{name}");
     }
     assert_ne!(cell(header, row, "cpu_pct"), "");
+    assert_ne!(cell(header, row, "ram_used"), "");
 }
 
 #[test]

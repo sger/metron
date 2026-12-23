@@ -243,11 +243,6 @@ mod tests {
             gpu_active_ratio: 0.0,
             cpu_temp_c: None,
             gpu_temp_c: None,
-            ram_total: 0,
-            ram_used: 0,
-            swap_total: 0,
-            swap_used: 0,
-            mem_pressure_pct: None,
             fans: vec![],
         })
     }

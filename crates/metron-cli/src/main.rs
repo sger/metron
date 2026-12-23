@@ -84,7 +84,7 @@ struct TopArgs {
     /// Refresh interval in milliseconds.
     #[arg(long, default_value_t = 1000)]
     interval_ms: u64,
-    /// Don't read frequency, residency, power, temperature or memory (IOReport).
+    /// Don't read frequency, residency, power, temperatures or fans (IOReport).
     #[arg(long)]
     no_power: bool,
 }

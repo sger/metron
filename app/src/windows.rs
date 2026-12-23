@@ -73,6 +73,8 @@ pub struct Windows {
     /// The main window in the lower right corner, another one in the lower
     /// left, without taking the focus.
     pub is_aside: bool,
+    /// The list moves up and down by itself, to measure what that costs.
+    pub scrolls: bool,
     /// Whether the first launch still has to be told what Metron is.
     pub welcomes: bool,
     /// From `begin` on.
@@ -98,6 +100,7 @@ impl Windows {
             timeline: WeakEntity::new_invalid(),
             opens_at: None,
             is_aside: false,
+            scrolls: false,
             welcomes: false,
             menu_bar: None,
             open: BTreeMap::new(),
@@ -254,7 +257,7 @@ fn is_open(place: Place, window: AnyWindowHandle, cx: &mut App) {
 fn open_main(cx: &mut App) {
     let windows = cx.global::<Windows>();
     let (model, sampling) = (windows.model.clone(), windows.sampling.clone());
-    let is_aside = windows.is_aside;
+    let (is_aside, scrolls) = (windows.is_aside, windows.scrolls);
     let frame = model.read(cx).settings().window.clone();
     let (display, mut bounds) = window::place(frame.as_ref(), window::USUAL, cx);
     if is_aside && let Some(screen) = cx.primary_display() {
@@ -275,6 +278,9 @@ fn open_main(cx: &mut App) {
         cx.new(|cx| {
             let mut main = Main::new(model, window, cx);
             main.sample(sampling, window, cx);
+            if scrolls {
+                main.keep_scrolling(window);
+            }
             cx.observe_window_activation(window, |_, _, cx| welcome(cx))
                 .detach();
             main

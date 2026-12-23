@@ -36,7 +36,7 @@ Units are in the names: `_pct` is percent, `_mhz` megahertz, `_w` watts, `_c` de
 | `topology_source` | `device_tree` when macOS says which core belongs to which tier, `assumed` when Metron had to go by their order. |
 | `tiers`, `clusters`, `cores` | See below. |
 | `cpu_total_pct`, `cpu_user_pct`, `cpu_system_pct` | Load over all cores. |
-| `power_status` | Its `state` is `available`, or `unavailable` with a `reason`. Unavailable means no frequency, active time, power, temperature, fan or memory figures; the rest is unaffected. |
+| `power_status` | Its `state` is `available`, or `unavailable` with a `reason`. Unavailable means no frequency, active time, power, temperature or fan figures; the rest is unaffected. |
 | `power_note` | Why frequencies couldn't be matched to cores, if they couldn't. |
 | `power`, `gpu`, `temps`, `fans`, `memory` | See below. |
 | `network`, `disk`, `battery` | See below. `battery` is `null` on a Mac without one. |
@@ -76,8 +76,8 @@ Units are in the names: `_pct` is percent, `_mhz` megahertz, `_w` watts, `_c` de
 | `power`: `cpu_source` | `measured`, `estimated` or `unknown`. |
 | `power`: `cpu_age_ms` | How long the CPU figure hasn't changed; 0 when fresh. A large value means its counter is stuck. |
 | `gpu`: `freq_mhz`, `active_pct` | Like a core's. |
-| `temps`: `cpu_c`, `gpu_c` | Average over the sensors. |
-| `fans`: `name`, `rpm`, `max_rpm` | One entry per fan. |
+| `temps`: `cpu_c`, `gpu_c` | Average over the sensors, read every 10 seconds and repeated in between. |
+| `fans`: `name`, `rpm`, `max_rpm` | One entry per fan, read every 10 seconds like the temperatures. |
 | `memory`: `ram_total`, `ram_used`, `swap_total`, `swap_used` | Bytes. |
 | `memory`: `pressure_pct` | Memory pressure. |
 

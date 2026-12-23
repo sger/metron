@@ -369,7 +369,7 @@ pub fn without_sensors(s: &mut Snapshot) {
     s.power_status = SourceStatus::Unavailable {
         reason: "IOReport refused the subscription".into(),
     };
-    (s.power, s.gpu, s.temps, s.memory) = (None, None, None, None);
+    (s.power, s.gpu, s.temps) = (None, None, None);
     s.fans.clear();
     for tier in &mut s.tiers {
         (tier.freq_mhz, tier.active_pct, tier.capacity_pct) = (None, None, None);

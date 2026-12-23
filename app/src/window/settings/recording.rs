@@ -38,8 +38,8 @@ fn text(problem: &AgentProblem) -> String {
         AgentProblem::Outdated(version) => format!("It is still running version {version}."),
         AgentProblem::Failing(reason) => format!("Recording is paused: {reason}"),
         AgentProblem::WithoutPower(reason) => format!(
-            "Recording, but without power, temperatures, frequencies and memory: {reason}. Metron \
-             keeps trying."
+            "Recording, but without power, temperatures and frequencies: {reason}. Metron keeps \
+             trying."
         ),
     }
 }

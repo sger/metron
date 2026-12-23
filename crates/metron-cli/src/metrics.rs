@@ -306,7 +306,7 @@ fn load(page: &mut Page, s: &Snapshot) {
 fn power(page: &mut Page, s: &Snapshot) {
     page.gauge(
         "metron_power_available",
-        "1 when frequency, power, temperatures and memory can be read, else 0.",
+        "1 when frequency, power, temperatures and fans can be read, else 0.",
         f64::from(u8::from(s.power_status == SourceStatus::Available)),
     );
     let power = s.power.as_ref();

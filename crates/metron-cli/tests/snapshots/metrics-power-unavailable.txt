@@ -38,9 +38,24 @@ metron_core_usage_ratio{tier="Super",cluster="2",core="11"} 0.205882
 metron_core_usage_ratio{tier="Super",cluster="2",core="12"} 0.205882
 metron_core_usage_ratio{tier="Super",cluster="2",core="13"} 0.207921
 metron_core_usage_ratio{tier="Super",cluster="2",core="14"} 0.19802
-# HELP metron_power_available 1 when frequency, power, temperatures and memory can be read, else 0.
+# HELP metron_power_available 1 when frequency, power, temperatures and fans can be read, else 0.
 # TYPE metron_power_available gauge
 metron_power_available 0
+# HELP metron_memory_total_bytes Memory in this Mac.
+# TYPE metron_memory_total_bytes gauge
+metron_memory_total_bytes 25769803776
+# HELP metron_memory_used_bytes Memory in use.
+# TYPE metron_memory_used_bytes gauge
+metron_memory_used_bytes 17838260224
+# HELP metron_swap_total_bytes Swap space set aside.
+# TYPE metron_swap_total_bytes gauge
+metron_swap_total_bytes 0
+# HELP metron_swap_used_bytes Swap space in use.
+# TYPE metron_swap_used_bytes gauge
+metron_swap_used_bytes 0
+# HELP metron_memory_pressure_ratio Memory pressure.
+# TYPE metron_memory_pressure_ratio gauge
+metron_memory_pressure_ratio 0.35
 # HELP metron_load_average The system's load average.
 # TYPE metron_load_average gauge
 metron_load_average{minutes="1"} 4.64208984375
