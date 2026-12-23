@@ -26,10 +26,10 @@ use metron_app::feed::Recording;
 use metron_app::model::Model;
 use metron_app::recorder::Recorder;
 use metron_app::settings::SettingsTab;
-use metron_app::window::{Main, Panel, Settings, Welcome};
+use metron_app::window::{Insights, Main, Panel, Settings, Sources, Welcome};
 use metron_app::{demo, icons, look, recorder};
 use metron_model::{Event, EventKind};
-use metron_sampler::{BatteryInfo, CpuPowerSource, ThermalState};
+use metron_sampler::{BatteryInfo, CpuPowerSource, SourceStatus, ThermalState, UsageReading};
 use metron_view::agent::{AgentState, AgentStatus, AppLocation};
 use metron_view::{Column, Layout, Preset, Scope, Tile, TileKind};
 
@@ -133,6 +133,60 @@ impl Pictures {
                         recorder
                     });
                     cx.new(|cx| Panel::new(model, recorder, window, cx))
+                },
+                |_, _| (),
+            )
+        });
+    }
+
+    fn insights(
+        &mut self,
+        name: &str,
+        modes: &[ThemeMode],
+        height: f32,
+        change: impl Fn(&mut Model),
+        act: fn(&mut HeadlessAppContext, AnyWindowHandle),
+    ) {
+        // Below the title bar as high as the Swift app's picture.
+        let room = (Insights::SIZE.width.into(), height + 52.);
+        self.each(name, modes, |this, mode| {
+            this.draw(
+                mode,
+                room,
+                |window, cx| {
+                    let model = cx.new(|_| {
+                        let mut model = demo::filled();
+                        model.insights = Some(demo::insights());
+                        change(&mut model);
+                        model
+                    });
+                    cx.new(|cx| Insights::new(model, window, cx))
+                },
+                act,
+            )
+        });
+    }
+
+    /// What Metron can read here.
+    fn sources(
+        &mut self,
+        name: &str,
+        modes: &[ThemeMode],
+        height: f32,
+        change: impl Fn(&mut Model),
+    ) {
+        let room = (Sources::SIZE.width.into(), height);
+        self.each(name, modes, |this, mode| {
+            this.draw(
+                mode,
+                room,
+                |window, cx| {
+                    let model = cx.new(|_| {
+                        let mut model = demo::filled();
+                        change(&mut model);
+                        model
+                    });
+                    cx.new(|cx| Sources::new(model, window, cx))
                 },
                 |_, _| (),
             )
@@ -296,6 +350,8 @@ fn draw_all(p: &mut Pictures) {
     draw_settings(p);
     draw_menu_bar(p);
     draw_welcome(p);
+    draw_insights(p);
+    draw_sources(p);
     p.window("list-flat", &[LIGHT, DARK], list, |m| {
         without_graph(m);
         m.change(|s| s.layout = Layout::Flat);
@@ -637,6 +693,42 @@ fn draw_menu_bar(p: &mut Pictures) {
     p.panel("menu-bar-panel-quiet", &[LIGHT], |m| {
         demo::refilled(m, |s, _| demo::without_sensors(s));
         m.activity = Default::default();
+    });
+}
+
+fn draw_insights(p: &mut Pictures) {
+    let usual = |_: &mut Model| ();
+    p.insights("insights", &[LIGHT, DARK], 460., usual, |_, _| ());
+    p.insights("insights-selected", &[LIGHT, DARK], 460., usual, |cx, w| {
+        // By the peak, and two names selected.
+        point_at(cx, w, (355., 66.), true);
+        point_at(cx, w, (60., 145.), true);
+        let more = Keystroke::parse("shift-down").expect("a key");
+        cx.update_window(w, |_, window, cx| window.dispatch_keystroke(more, cx))
+            .expect("the window is open");
+        frame(cx, w);
+    });
+    let empty = |m: &mut Model| m.insights = Some(Default::default());
+    p.insights("insights-empty", &[LIGHT], 300., empty, |_, _| ());
+}
+
+fn draw_sources(p: &mut Pictures) {
+    p.sources("sources", &[LIGHT, DARK], 620., |_| ());
+    p.sources("sources-unavailable", &[LIGHT], 720., |m| {
+        demo::refilled(m, |s, _| {
+            demo::without_sensors(s);
+            s.battery = Some(demo::battery());
+            let reason = "no GPU driver answers".into();
+            s.process_gpu = Some(UsageReading {
+                status: SourceStatus::Unavailable { reason },
+                interval_ms: None,
+            });
+            s.process_network = None;
+        });
+    });
+    p.sources("sources-nothing", &[LIGHT], 360., |m| {
+        m.snapshot = None;
+        m.error = Some("this Mac has no cores Metron knows".into());
     });
 }
 

@@ -4,13 +4,14 @@ use gpui_kit::*;
 
 use crate::settings::Frame;
 
-/// Wide enough for the graph and every tile.
-const USUAL: Size<Pixels> = size(px(1280.), px(800.));
+/// Of the main window: wide enough for the graph and every tile.
+pub const USUAL: Size<Pixels> = size(px(1280.), px(800.));
 
-pub fn options() -> WindowOptions {
+/// For a window that draws its title bar itself.
+pub fn options(title: &'static str) -> WindowOptions {
     WindowOptions {
         titlebar: Some(TitlebarOptions {
-            title: Some(crate::NAME.into()),
+            title: Some(title.into()),
             appears_transparent: true,
             traffic_light_position: Some(point(px(19.), px(19.))),
         }),
@@ -20,8 +21,12 @@ pub fn options() -> WindowOptions {
 }
 
 /// Where it was, or in the middle if that screen is gone.
-pub fn place(last: Option<&Frame>, cx: &App) -> (Option<DisplayId>, Bounds<Pixels>) {
-    let size = last.map_or(USUAL, |f| size(px(f.width), px(f.height)));
+pub fn place(
+    last: Option<&Frame>,
+    usual: Size<Pixels>,
+    cx: &App,
+) -> (Option<DisplayId>, Bounds<Pixels>) {
+    let size = last.map_or(usual, |f| size(px(f.width), px(f.height)));
     let place = last.and_then(|frame| {
         let screen = cx.displays().into_iter().find(|d| {
             let name = d.uuid().ok().map(|id| id.to_string());

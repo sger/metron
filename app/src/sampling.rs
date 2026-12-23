@@ -11,7 +11,7 @@ use metron_sampler::SourceStatus;
 use metron_view::pace::Audience;
 use metron_view::{SamplingPace, TickSchedule};
 
-use crate::feed::Feed;
+use crate::feed::{Feed, Insights};
 use crate::model::Model;
 use crate::{notices, sys};
 
@@ -44,9 +44,12 @@ pub fn now_ms() -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Viewer {
     Main,
+    Insights,
+    /// What Metron can read here: it has to try everything.
+    Sources,
 }
 
-/// There is a new sample.
+/// There is a new sample, or a reason why there is none.
 pub struct Sampled;
 
 impl EventEmitter<Sampled> for Sampling {}
@@ -65,6 +68,8 @@ pub struct Sampling {
     /// The user wants to start or stop a recording, as soon as the feed is
     /// back.
     wants_recording: bool,
+    /// The user wants the totals to start again, also as soon as it is back.
+    wants_reset: bool,
     /// Waits for the next sample. Replaced when that is due at another time.
     nap: Task<()>,
     work: Task<()>,
@@ -85,6 +90,7 @@ impl Sampling {
             },
             shelf,
             wants_recording: false,
+            wants_reset: false,
             nap: Task::ready(()),
             work: Task::ready(()),
         };
@@ -101,6 +107,8 @@ impl Sampling {
                 this.is_busy = false;
                 match feed {
                     Ok(feed) => {
+                        let topology = Some(feed.topology());
+                        this.model.update(cx, |m, _| m.topology = topology);
                         this.feed = Some(feed);
                         this.schedule = TickSchedule::new(cx.background_executor().now());
                         this.go_on(cx);
@@ -121,8 +129,14 @@ impl Sampling {
             self.model.update(cx, |model, cx| {
                 if viewer == Viewer::Main {
                     model.look_again();
+                    cx.notify();
                 }
-                cx.notify();
+                // What was counted so far shows at once.
+                if viewer == Viewer::Insights
+                    && let Some(feed) = &mut self.feed
+                {
+                    model.insights = Some(feed.insights());
+                }
             });
         }
         self.count_viewers(cx);
@@ -131,7 +145,27 @@ impl Sampling {
     /// The window has been closed.
     pub fn closed(&mut self, viewer: Viewer, cx: &mut Context<Self>) {
         if self.viewers.remove(&viewer).is_some() {
+            if viewer == Viewer::Insights {
+                self.model.update(cx, |model, _| model.insights = None);
+            }
             self.count_viewers(cx);
+        }
+    }
+
+    /// Starts the totals per name again from now.
+    pub fn reset_insights(&mut self, cx: &mut Context<Self>) {
+        self.model
+            .update(cx, |model, _| model.insights = Some(Insights::default()));
+        self.wants_reset = true;
+        self.reset();
+    }
+
+    /// At once, or when the feed comes back.
+    fn reset(&mut self) {
+        if let Some(feed) = &mut self.feed
+            && std::mem::take(&mut self.wants_reset)
+        {
+            feed.reset_insights();
         }
     }
 
@@ -156,7 +190,8 @@ impl Sampling {
         self.wait(cx);
     }
 
-    fn sees(&self, viewer: Viewer) -> bool {
+    /// Whether any part of that window can be seen.
+    pub fn sees(&self, viewer: Viewer) -> bool {
         self.viewers.get(&viewer) == Some(&true)
     }
 
@@ -168,6 +203,7 @@ impl Sampling {
 
     /// The feed is back: the user's wish comes before the next sample.
     fn go_on(&mut self, cx: &mut Context<Self>) {
+        self.reset();
         if !self.wants_recording {
             return self.wait(cx);
         }
@@ -250,6 +286,10 @@ impl Sampling {
         } else {
             Default::default()
         };
+        request.insights = self.sees(Viewer::Insights);
+        if self.sees(Viewer::Sources) {
+            (request.gpu, request.network) = (true, true);
+        }
         // The icon alone has no use for it.
         request.power = !self.viewers.is_empty() || self.audience.panel;
         let rules = self.model.read(cx).settings().alert_rules.clone();
@@ -263,19 +303,24 @@ impl Sampling {
             let _ = this.update(cx, |this, cx| {
                 (this.feed, this.is_busy) = (Some(feed), false);
                 match tick {
-                    Ok(tick) => {
+                    Ok(mut tick) => {
+                        if this.wants_reset {
+                            // They are from before.
+                            tick.insights = None;
+                        }
                         // It wasn't read before somebody opened a window.
                         let lacks_power = tick.snapshot.power_status == SourceStatus::NotRead;
                         if lacks_power && (this.audience.visible || this.audience.panel) {
                             this.schedule.hurry();
                         }
-                        let (lists, is_seen) = (this.sees(Viewer::Main), this.audience.visible);
+                        let is_seen = this.sees(Viewer::Main);
                         for alert in tick.alerts.iter().filter(|a| a.notify) {
                             notices::post(&alert.event, cx);
                         }
                         this.model.update(cx, |model, cx| {
-                            model.apply(tick, lists);
-                            // Redrawing what is hidden costs as much as on screen.
+                            model.apply(tick, is_seen);
+                            // Redrawing what is hidden costs as much as on
+                            // screen. The other windows listen to `Sampled`.
                             if is_seen {
                                 cx.notify();
                             }
@@ -295,5 +340,6 @@ impl Sampling {
             model.error = Some(error.to_string());
             cx.notify();
         });
+        cx.emit(Sampled);
     }
 }

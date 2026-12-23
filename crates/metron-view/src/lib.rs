@@ -26,6 +26,7 @@ pub mod sources;
 pub mod text;
 pub mod tiles;
 pub mod timeline;
+pub mod totals;
 
 pub use agent::{AgentStatus, AppLocation};
 pub use clock::Clock;
@@ -39,3 +40,4 @@ pub use pace::{SamplingPace, TickSchedule};
 pub use sources::SourceReport;
 pub use tiles::{Tile, TileKind, TileSummary};
 pub use timeline::TimelineRange;
+pub use totals::{TotalsColumn, TotalsOrder};

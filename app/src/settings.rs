@@ -34,6 +34,7 @@ pub struct Settings {
     /// What the user chose; see [`metron_view::ColumnWidths`].
     pub widths: BTreeMap<Column, f64>,
     pub window: Option<Frame>,
+    pub insights_window: Option<Frame>,
     pub alert_rules: Vec<AlertRule>,
     /// Which part of the settings window was shown last.
     pub settings_tab: SettingsTab,
@@ -94,6 +95,7 @@ impl Default for Settings {
             hidden_columns: BTreeSet::new(),
             widths: BTreeMap::new(),
             window: None,
+            insights_window: None,
             alert_rules: vec![],
             settings_tab: SettingsTab::default(),
             theme: ThemeChoice::default(),

@@ -69,6 +69,12 @@ icons!(
     "cpu",
     "power",
     "not-recording",
+    "works",
+    "partly",
+    "fails",
+    "absent",
+    "waiting",
+    "reset",
 );
 
 /// The own icons, then GPUI Kit's.

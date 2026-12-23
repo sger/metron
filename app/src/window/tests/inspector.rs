@@ -191,6 +191,7 @@ const COUNTED: Reads = Reads {
         ARGUMENTS.fetch_add(1, Relaxed);
         (demo::READS.arguments)(pid, start)
     },
+    computer: demo::READS.computer,
 };
 
 fn reads() -> [usize; 4] {

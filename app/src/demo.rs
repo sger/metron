@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use metron_model::{AlertRule, Event, EventKind};
+use metron_model::{AlertRule, Event, EventKind, InsightRow};
 use metron_sampler::record::Summary;
 use metron_sampler::*;
 use metron_view::Column;
@@ -16,9 +16,9 @@ use metron_view::agent::{AgentState, AgentStatus, AppLocation};
 use metron_view::events::RecordingSpan;
 
 use crate::actions::{Actions, Background, Identity, Question, Refusal, Signal, State, System};
-use crate::feed::{Recording, Tick};
+use crate::feed::{Insights, Recording, Tick};
 use crate::model::Model;
-use crate::reads::Reads;
+use crate::reads::{Computer, Reads};
 use crate::recorder::Recorder;
 use crate::signature::{Signature, Signer};
 use crate::sys;
@@ -291,6 +291,7 @@ pub fn tick(second: i64) -> Tick {
         alerts: vec![],
         thermal: Some(ThermalState::Nominal),
         recording: None,
+        insights: None,
     }
 }
 
@@ -303,6 +304,7 @@ pub fn filled() -> Model {
         s.pinned.insert(PINNED.into());
     });
     model.reads = READS;
+    model.topology = Some(topology());
     model.actions = Actions::new(Pretend::answering(false));
     (model.clock.is_12_hour, model.clock.month_first) = (true, true);
     // The last of them puts the rows in order.
@@ -611,7 +613,77 @@ pub const READS: Reads = Reads {
     },
     files: |pid, _| (pid > 1).then(open_files),
     arguments: |pid, _| (pid > 1).then(arguments),
+    computer: || Computer {
+        model: "Mac17,9".into(),
+        system: "macOS 27.3".into(),
+    },
 };
+
+pub fn topology() -> Topology {
+    let tier = |name: &str, core_count, megabytes: u64, cluster_type: &str, cluster_ids| Tier {
+        index: usize::from(name != "Super"),
+        name: name.into(),
+        core_count,
+        l2_cache_bytes: megabytes << 20,
+        cluster_type: Some(cluster_type.into()),
+        cluster_ids,
+    };
+    Topology {
+        chip: "Apple M5 Pro".into(),
+        tiers: vec![
+            tier("Super", 5, 16, "P", vec![2]),
+            tier("Performance", 10, 8, "M", vec![0, 1]),
+        ],
+        cpus: (0..15)
+            .map(|id| CpuInfo {
+                logical_id: id,
+                tier: usize::from(id < 10),
+                cluster_id: id / 5,
+            })
+            .collect(),
+        source: TopologySource::DeviceTree,
+        note: None,
+    }
+}
+
+/// Five minutes of totals, as in the Swift app's pictures.
+pub fn insights() -> Insights {
+    let row = |name: &str, cpu_seconds, peak_cpu_pct| InsightRow {
+        name: name.into(),
+        cpu_seconds,
+        peak_cpu_pct,
+        peak_time_ms: (peak_cpu_pct > 0.).then(|| ago(0)),
+        ..InsightRow::default()
+    };
+    let mut rows = vec![
+        row("Orbit", 41.715, 18.),
+        row("Orbit Helper (GPU)", 27.085, 12.2),
+        row("Orbit Helper (Renderer)", 137.675, 62.4),
+        row("Quill", 17.955, 7.8),
+        row("build", 9.075, 3.9),
+        row("compiler", 924.075, 404.6),
+        row("leftover", 0., 0.),
+        row("linker", 1.005, 100.1),
+        row("linter", 23.595, 91.),
+        row("packager", 264.295, 120.),
+        row("paused-job", 0., 0.),
+        row("shell", 0., 0.),
+        row("syncd", 10.585, 140.),
+    ];
+    for row in &mut rows {
+        match row.name.as_str() {
+            "linker" => row.starts = 1,
+            "linter" => (row.starts, row.exits) = (7, 7),
+            "packager" => row.exits = 1,
+            "syncd" => (row.spikes, row.last_spike_ms) = (1, Some(ago(LAST - SPIKE))),
+            _ => {}
+        }
+    }
+    Insights {
+        since_ms: Some(ago(LAST)),
+        rows: rows.into(),
+    }
+}
 
 fn signature(path: &str) -> Option<Signature> {
     let signed = |signer, identifier: &str, is_hardened, is_sandboxed| Signature {

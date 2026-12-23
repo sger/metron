@@ -3,12 +3,15 @@
 use std::fs::{self, File};
 use std::io::{self, BufWriter};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use metron_model::{AlertFiring, AlertRule, Event, Monitor};
+use metron_model::{AlertFiring, AlertRule, Event, InsightRow, Monitor};
 use metron_sampler::record::{Session, Summary};
-use metron_sampler::{Extras, Sampler, Snapshot, SourceStatus, ThermalState, thermal_state};
+use metron_sampler::{
+    Extras, Sampler, Snapshot, SourceStatus, ThermalState, Topology, thermal_state,
+};
 
 use crate::demo;
 
@@ -19,6 +22,17 @@ pub struct Request {
     pub network: bool,
     /// Power, temperatures and frequencies, for whoever sees any figure.
     pub power: bool,
+    /// The totals per process name.
+    pub insights: bool,
+}
+
+/// Totals per process name since the start, or since the user began again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Insights {
+    /// Unix ms. `None` before the first sample.
+    pub since_ms: Option<u64>,
+    /// By name.
+    pub rows: Arc<[InsightRow]>,
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +42,16 @@ pub struct Tick {
     pub alerts: Vec<AlertFiring>,
     pub thermal: Option<ThermalState>,
     pub recording: Option<Recording>,
+    pub insights: Option<Insights>,
+}
+
+impl Default for Insights {
+    fn default() -> Self {
+        Self {
+            since_ms: None,
+            rows: Arc::new([]),
+        }
+    }
 }
 
 /// The CSV files being written, and how far they are.
@@ -131,6 +155,7 @@ impl Feed {
                     snapshot,
                     thermal: thermal_state(),
                     recording: None,
+                    insights: None,
                 }
             }
         };
@@ -138,13 +163,40 @@ impl Feed {
             recorder.write(&tick.snapshot);
             tick.recording = Some(recorder.state.clone());
         }
+        tick.insights = request.insights.then(|| self.insights());
         Ok(tick)
+    }
+
+    fn monitor(&mut self) -> &mut Monitor {
+        let (Source::Live(_, monitor) | Source::Demo(_, monitor)) = &mut self.source;
+        monitor
+    }
+
+    /// The totals up to the last sample.
+    pub fn insights(&mut self) -> Insights {
+        let insights = self.monitor().insights();
+        Insights {
+            since_ms: insights.since_ms(),
+            rows: insights.rows().into_iter().cloned().collect(),
+        }
+    }
+
+    /// Counts again from the next sample on.
+    pub fn reset_insights(&mut self) {
+        self.monitor().reset_insights();
+    }
+
+    /// The Mac's cores, which never change.
+    pub fn topology(&self) -> Topology {
+        match &self.source {
+            Source::Live(sampler, _) => sampler.topology().clone(),
+            Source::Demo(..) => demo::topology(),
+        }
     }
 
     /// What to watch for from the next sample on.
     pub fn set_rules(&mut self, rules: Vec<AlertRule>) {
-        let (Source::Live(_, monitor) | Source::Demo(_, monitor)) = &mut self.source;
-        monitor.set_rules(rules);
+        self.monitor().set_rules(rules);
     }
 
     /// Writes two files into `folder` from now on. `stamp` is part of their

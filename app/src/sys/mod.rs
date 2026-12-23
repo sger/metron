@@ -7,8 +7,8 @@
 mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::{
-    ClickWatch, Processes, StatusItem, allow_notices, app_icon, ask, clock, dialog, reveal,
-    show_about, signature, signature_problem, started_at_login, watch_clicks_elsewhere,
+    ClickWatch, Processes, StatusItem, allow_notices, app_icon, ask, clock, computer, dialog,
+    reveal, show_about, signature, signature_problem, started_at_login, watch_clicks_elsewhere,
     watch_front_app,
 };
 
@@ -25,6 +25,10 @@ mod other {
 
     pub fn clock() -> metron_view::Clock {
         metron_view::Clock::default()
+    }
+
+    pub fn computer() -> crate::reads::Computer {
+        (crate::reads::Reads::default().computer)()
     }
 
     pub fn show_about() {}
@@ -129,7 +133,7 @@ mod other {
 }
 #[cfg(not(target_os = "macos"))]
 pub use other::{
-    ClickWatch, Processes, StatusItem, allow_notices, app_icon, ask, clock, dialog, reveal,
-    show_about, signature, signature_problem, started_at_login, watch_clicks_elsewhere,
+    ClickWatch, Processes, StatusItem, allow_notices, app_icon, ask, clock, computer, dialog,
+    reveal, show_about, signature, signature_problem, started_at_login, watch_clicks_elsewhere,
     watch_front_app,
 };

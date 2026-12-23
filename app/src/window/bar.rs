@@ -1,7 +1,8 @@
-//! The title bar with its buttons, each where macOS puts it in the app.
+//! The title bar with its buttons, each where macOS puts it in the app, and
+//! its parts for the other windows.
 
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -13,6 +14,7 @@ use super::spoken::{Press, Spoken};
 use crate::draw::{Ink, MEDIUM};
 use crate::icons::icon;
 use crate::look;
+use crate::windows::{self, Place};
 
 pub const HEIGHT: f32 = 52.;
 /// The least the search field gets; the buttons left of it keep their width.
@@ -21,8 +23,10 @@ const LATER: &str = "Comes with a later version";
 const SCOPE: &str = "All processes, or only those that used at least 0.1% of a core in the \
                      last 60 s";
 
+type Act = fn(&mut Main, &mut Context<Main>);
+
 /// A button by the middle of its icon within its group.
-struct Item {
+pub struct Item {
     /// Its icon.
     name: &'static str,
     /// What screen readers call it.
@@ -31,7 +35,127 @@ struct Item {
     /// `None` if it does something once.
     is_on: Option<bool>,
     help: &'static str,
-    action: Option<fn(&mut Main, &mut Context<Main>)>,
+}
+
+impl Item {
+    /// One that does something once.
+    pub fn once(name: &'static str, label: &'static str, middle: f32, help: &'static str) -> Self {
+        Self {
+            name,
+            label,
+            middle,
+            is_on: None,
+            help,
+        }
+    }
+
+    /// In a colour of its own.
+    fn drawn_with(&self, ink: Hsla, cx: &App) -> Stateful<Div> {
+        let help = self.help;
+        button(self.name, self.middle, 34., self.is_on == Some(true), cx)
+            .role(Role::Button)
+            .aria_label(self.label)
+            .aria_description(help)
+            .when_some(self.is_on, |d, is_on| d.aria_toggled(is_on.into()))
+            .child(icon(self.name, 24., ink))
+            .tooltip(move |window, cx| Tooltip::new(help).build(window, cx))
+    }
+
+    pub fn draw(&self, window: &Window, cx: &App) -> Stateful<Div> {
+        self.drawn_with(ink(window, cx), cx)
+    }
+}
+
+/// Black, or grey in a window that isn't in front.
+fn ink(window: &Window, cx: &App) -> Hsla {
+    if window.is_window_active() {
+        cx.theme().foreground
+    } else {
+        cx.theme().muted_foreground
+    }
+}
+
+/// The bar itself with the window's title and a line below it. It moves the
+/// window.
+pub fn frame(
+    title: &'static str,
+    line: Option<String>,
+    window: &Window,
+    cx: &App,
+) -> Stateful<Div> {
+    let [bar, ..] = look::bar(cx);
+    let text = |top: f32, size: f32, line: f32| {
+        div()
+            .absolute()
+            .left(px(108.))
+            .top(px(top))
+            .text_size(px(size))
+            .line_height(px(line))
+            .whitespace_nowrap()
+    };
+    div()
+        .id("title bar")
+        .role(Role::Toolbar)
+        .aria_label("Title bar")
+        .relative()
+        .flex_none()
+        .w_full()
+        .h(px(HEIGHT))
+        .bg(bar)
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .on_mouse_down(MouseButton::Left, |event, window, _| {
+            if event.click_count == 2 {
+                window.titlebar_double_click();
+            } else {
+                window.start_window_move();
+            }
+        })
+        .child(
+            text(11., 13., 16.)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ink(window, cx))
+                .child(title)
+                .says_itself(title),
+        )
+        .children(line.map(|line| {
+            let below = text(27., 11., 14.).text_color(cx.theme().muted_foreground);
+            below.child(line.clone()).says_itself(line)
+        }))
+}
+
+/// The ground of a group of buttons, so far from the right.
+pub fn capsule(right: f32, width: f32, cx: &App) -> Div {
+    let [_, group, edge, _] = look::bar(cx);
+    div()
+        .absolute()
+        .top(px(8.))
+        .right(px(right))
+        .w(px(width))
+        .h(px(36.))
+        .rounded_full()
+        .bg(group)
+        .border_1()
+        .border_color(edge)
+        // Pressing a button doesn't move the window.
+        .occlude()
+}
+
+/// The search field at the right end.
+pub fn search(field: &Entity<InputState>, width: f32, window: &Window, cx: &App) -> Div {
+    capsule(8., width, cx)
+        .flex()
+        .items_center()
+        .pl(px(9.))
+        .pr(px(6.))
+        .child(icon("search", 15., ink(window, cx)))
+        .child(
+            Input::new(field)
+                .appearance(false)
+                .aria_label("Search")
+                .text_size(px(13.))
+                .flex_1(),
+        )
 }
 
 impl Main {
@@ -51,21 +175,18 @@ impl Main {
             ("record", "Record", help)
         };
         let room = f32::from(window.viewport_size().width);
-        let search = (room - 956.).clamp(*SEARCH.start(), *SEARCH.end());
-        let ink = if window.is_window_active() {
-            cx.theme().foreground
-        } else {
-            cx.theme().muted_foreground
-        };
+        let width = (room - 956.).clamp(*SEARCH.start(), *SEARCH.end());
+        let ink = ink(window, cx);
         let grey = cx.theme().muted_foreground;
-        let [bar, group, edge, _] = look::bar(cx);
-        let item = |name, label, middle, is_on, help, action| Item {
-            name,
-            label,
-            middle,
-            is_on,
-            help,
-            action,
+        let item = |name, label, middle, is_on, help, action: Option<Act>| {
+            let item = Item {
+                name,
+                label,
+                middle,
+                is_on,
+                help,
+            };
+            (item, action)
         };
 
         let scope = [
@@ -109,7 +230,14 @@ impl Main {
                 Some(|this, cx| this.record(cx))
             }),
             item("timeline", "Timeline", 93.3, None, LATER, None),
-            item("insights", "Insights", 129.7, None, LATER, None),
+            item(
+                "insights",
+                "Insights",
+                129.7,
+                None,
+                "CPU time, peaks, spikes, starts and exits per process name (⇧⌘I)",
+                Some(|_, cx| cx.defer(|cx| windows::show(Place::Insights, cx))),
+            ),
             item(
                 "events",
                 "Events",
@@ -141,39 +269,20 @@ impl Main {
                 Some(|this, cx| this.tell(cx, |m| m.show_inspector(!m.shows_inspector()))),
             ),
         ];
-        let capsule = |right: f32, width: f32| {
-            div()
-                .absolute()
-                .top(px(8.))
-                .right(px(right))
-                .w(px(width))
-                .h(px(36.))
-                .rounded_full()
-                .bg(group)
-                .border_1()
-                .border_color(edge)
-                // Pressing a button doesn't move the window.
-                .occlude()
-        };
-        let icons = |items: Vec<Item>, role: Role| -> Vec<Stateful<Div>> {
+        let icons = |items: Vec<(Item, Option<Act>)>, role: Role| -> Vec<Stateful<Div>> {
             items
                 .into_iter()
-                .map(|i| {
-                    let ink = if i.name == "stop" {
+                .map(|(item, action)| {
+                    let ink = if item.name == "stop" {
                         Ink::Red.of(cx)
-                    } else if i.action.is_some() {
+                    } else if action.is_some() {
                         ink
                     } else {
                         ink.opacity(0.35)
                     };
-                    button(i.name, i.middle, 34., i.is_on == Some(true), cx)
+                    item.drawn_with(ink, cx)
                         .role(role)
-                        .aria_label(i.label)
-                        .aria_description(i.help)
-                        .when_some(i.is_on, |d, is_on| d.aria_toggled(is_on.into()))
-                        .child(icon(i.name, 24., ink))
-                        .tooltip(move |window, cx| Tooltip::new(i.help).build(window, cx))
-                        .when_some(i.action, |d, action| {
+                        .when_some(action, |d, action| {
                             d.on_press(cx.listener(move |this, _, _, cx| action(this, cx)))
                         })
                 })
@@ -191,62 +300,15 @@ impl Main {
             .h(px(20.))
             .bg(grey);
 
-        let text = |top: f32, size: f32, line: f32| {
-            div()
-                .absolute()
-                .left(px(108.))
-                .top(px(top))
-                .text_size(px(size))
-                .line_height(px(line))
-                .whitespace_nowrap()
-        };
-        div()
-            .id("title bar")
-            .role(Role::Toolbar)
-            .aria_label("Title bar")
-            .relative()
-            .flex_none()
-            .w_full()
-            .h(px(HEIGHT))
-            .bg(bar)
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .on_mouse_down(MouseButton::Left, |event, window, _| {
-                if event.click_count == 2 {
-                    window.titlebar_double_click();
-                } else {
-                    window.start_window_move();
-                }
-            })
+        frame(crate::NAME, chip, window, cx)
+            .child(capsule(width + 418., 111., cx).children(scope))
             .child(
-                text(11., 13., 16.)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ink)
-                    .child(crate::NAME)
-                    .says_itself(crate::NAME),
+                capsule(width + 287., 123., cx)
+                    .children(layout)
+                    .child(between),
             )
-            .children(chip.map(|chip| {
-                let line = text(27., 11., 14.).text_color(grey);
-                line.child(chip.clone()).says_itself(chip)
-            }))
-            .child(capsule(search + 418., 111.).children(scope))
-            .child(capsule(search + 287., 123.).children(layout).child(between))
-            .child(capsule(search + 16., 264.).children(rest))
-            .child(
-                capsule(8., search)
-                    .flex()
-                    .items_center()
-                    .pl(px(9.))
-                    .pr(px(6.))
-                    .child(icon("search", 15., ink))
-                    .child(
-                        Input::new(&self.search)
-                            .appearance(false)
-                            .aria_label("Search")
-                            .text_size(px(13.))
-                            .flex_1(),
-                    ),
-            )
+            .child(capsule(width + 16., 264., cx).children(rest))
+            .child(search(&self.search, width, window, cx))
     }
 }
 

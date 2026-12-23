@@ -2,7 +2,7 @@
 //! moving pointer over the graph doesn't draw it again.
 
 use gpui_kit::component::table::{DataTable, TableState};
-use gpui_kit::component::{Sizable, Size as Scale};
+use gpui_kit::component::{FocusableExt, Sizable, Size as Scale};
 use gpui_kit::*;
 
 use super::list::{self, List};
@@ -42,6 +42,7 @@ impl Render for Rows {
             .with_size(Scale::Size(px(24.)))
             .header_row_height(px(list::HEADER))
             .bordered(false)
+            .focus_ring(false)
             .accessibility_label("Processes");
         div()
             .id("list")

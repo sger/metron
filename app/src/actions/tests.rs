@@ -447,6 +447,7 @@ fn show(row: &ProcessRow, model: &mut Model) {
         alerts: vec![],
         thermal: None,
         recording: None,
+        insights: None,
     };
     model.apply(tick, true);
 }

@@ -10,6 +10,7 @@ use metron_view::TileKind;
 
 use crate::actions::{Background, OWN_BACKGROUND_HELP, Offer, State};
 use crate::model::Model;
+use crate::window::Sources;
 use crate::{HOME, NAME, sys};
 
 actions!(
@@ -19,6 +20,8 @@ actions!(
         Updates,
         ShowSettings,
         ShowMain,
+        ShowInsights,
+        ShowSources,
         Help,
         Quit,
         Hide,
@@ -74,6 +77,7 @@ pub fn init(cx: &mut App) {
     bind!(
         "cmd-q" => Quit,
         "cmd-," => ShowSettings,
+        "shift-cmd-i" => ShowInsights,
         "cmd-h" => Hide,
         "alt-cmd-h" => HideOthers,
         "cmd-w" => CloseWindow,
@@ -238,8 +242,15 @@ pub fn show(checks: &Checks, cx: &App) {
                 MenuItem::action("Zoom", Zoom),
                 MenuItem::separator(),
                 MenuItem::action(NAME, ShowMain),
+                MenuItem::action("Insights", ShowInsights),
             ],
         ),
-        menu("Help", vec![MenuItem::action(format!("{NAME} Help"), Help)]),
+        menu(
+            "Help",
+            vec![
+                MenuItem::action(format!("{NAME} Help"), Help),
+                MenuItem::action(Sources::TITLE, ShowSources),
+            ],
+        ),
     ]);
 }

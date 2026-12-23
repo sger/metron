@@ -5,6 +5,7 @@ mod bar;
 mod details;
 mod events;
 mod graph;
+mod insights;
 mod inspector;
 mod list;
 mod menu;
@@ -13,12 +14,14 @@ mod panel;
 mod place;
 mod rows;
 mod settings;
+mod sources;
 mod spoken;
 mod status;
 #[cfg(test)]
 mod tests;
 mod tiles;
 mod tip;
+mod totals;
 mod trend;
 mod welcome;
 
@@ -34,7 +37,7 @@ use crate::actions::{Actions, Background, Question, State};
 use crate::look;
 use crate::menus::{self, Checks};
 use crate::model::{Line, Model};
-use crate::sampling::{Sampling, Viewer, now_ms};
+use crate::sampling::{Sampled, Sampling, Viewer, now_ms};
 use crate::settings::ThemeChoice;
 use crate::sys;
 use events::Events;
@@ -51,9 +54,11 @@ use spoken::{Spoken, cached};
 use status::Status;
 use tiles::Tiles;
 
+pub use insights::Insights;
 pub use panel::Panel;
-pub use place::{options, place};
+pub use place::{USUAL, frame, options, place};
 pub use settings::Settings;
+pub use sources::Sources;
 pub use welcome::Welcome;
 
 /// How high graph and tiles can be.
@@ -138,6 +143,39 @@ fn follow_appearance<T: 'static>(
             look::apply(cx);
         }
     })
+}
+
+/// Tells `sampling` whether this window can be seen, and `update` of every
+/// sample while it can. Light and dark follow the system.
+fn live<T: 'static>(
+    viewer: Viewer,
+    model: &Entity<Model>,
+    sampling: &Entity<Sampling>,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    update: fn(&mut T, &mut Context<T>),
+) -> [Subscription; 4] {
+    let seen = sampling.clone();
+    let clock = model.clone();
+    [
+        cx.observe_window_visibility(window, move |this, visibility, _, cx| {
+            seen.update(cx, |s, cx| s.seen(viewer, visibility.is_visible(), cx));
+            update(this, cx);
+        }),
+        cx.subscribe(sampling, move |this, sampling, _: &Sampled, cx| {
+            if sampling.read(cx).sees(viewer) {
+                update(this, cx);
+            }
+        }),
+        // Whoever changed how times are written comes back from the settings.
+        cx.observe_window_activation(window, move |this, window, cx| {
+            if window.is_window_active() {
+                clock.update(cx, |model, _| model.clock = sys::clock());
+                update(this, cx);
+            }
+        }),
+        follow_appearance(model, window, cx),
+    ]
 }
 
 /// Makes the window as high as this content, now and whenever it changes.

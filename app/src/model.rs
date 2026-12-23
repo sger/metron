@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use metron_model::{Event, EventKind};
-use metron_sampler::{ProcessRow, ThermalState};
+use metron_sampler::{ProcessRow, ThermalState, Topology};
 use metron_view::busiest::BusyApp;
 use metron_view::events::{MenuBarActivity, RecordingSpan, recorded};
 use metron_view::list::ColumnTotal;
@@ -17,7 +17,7 @@ use metron_view::{
 };
 
 use crate::actions::{self, Actions, Offer, Question, Refusal, Target};
-use crate::feed::{Recording, Request, Tick};
+use crate::feed::{Insights, Recording, Request, Tick};
 use crate::reads::Reads;
 use crate::settings::{Settings, SettingsFile};
 
@@ -71,6 +71,10 @@ pub struct Model {
     /// What the menu bar tells of.
     pub activity: MenuBarActivity,
     pub thermal: Option<ThermalState>,
+    /// Only while its window is open, and `None` until the totals are there.
+    pub insights: Option<Insights>,
+    /// From the first sample on.
+    pub topology: Option<Topology>,
     pub error: Option<String>,
     /// How the user reads times.
     pub clock: Clock,
@@ -418,8 +422,9 @@ impl Model {
                 || is_used(Column::Network)
                 || filter.needs_network()
                 || tile.is_some_and(Tile::needs_network),
-            // The menu bar has a say in it too: see `Sampling`.
+            // The other windows have a say in it too: see `Sampling`.
             power: false,
+            insights: false,
         }
     }
 
@@ -672,6 +677,7 @@ impl Model {
         self.events.append(events);
         self.follow_thermal(tick.thermal, snapshot.taken_at_ms);
         self.follow_recording(tick.recording, snapshot.taken_at_ms);
+        self.insights = tick.insights.or(self.insights.take());
         self.error = None;
         self.snapshot = Some(Arc::clone(&snapshot));
         self.close_lost_tile();
@@ -904,7 +910,7 @@ mod tests {
         let both = Request {
             gpu: true,
             network: true,
-            power: false,
+            ..Request::default()
         };
         assert_eq!(model.request(), both);
         model.change(|s| s.show_columns(Preset::Cpu));

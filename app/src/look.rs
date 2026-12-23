@@ -47,6 +47,8 @@ pub fn apply(cx: &mut App) {
         (t.table_active, t.table_active_border) = (chosen, chosen);
         t.table_row_border = transparent_black();
         t.table_hover = transparent_black();
+        // Lists have no frame around them or their row with the keys.
+        t.ring = transparent_black();
     });
 }
 

@@ -1,6 +1,7 @@
 mod about;
 mod alert;
 mod clock;
+mod computer;
 mod front;
 mod icons;
 mod login;
@@ -12,6 +13,7 @@ mod status_item;
 pub use about::show_about;
 pub use alert::{ask, dialog};
 pub use clock::clock;
+pub use computer::computer;
 pub use front::{reveal, watch_front_app};
 pub use icons::app_icon;
 pub use login::started_at_login;

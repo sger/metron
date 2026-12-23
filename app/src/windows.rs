@@ -4,21 +4,24 @@
 use std::collections::BTreeMap;
 
 use gpui_kit::{
-    ActivationPolicy, AnyWindowHandle, App, AppContext, Bounds, Entity, Global, TaskExt,
-    WindowBounds, WindowKind, WindowOptions, point, px, size,
+    ActivationPolicy, AnyWindowHandle, App, AppContext, Bounds, Entity, Global, Pixels, TaskExt,
+    TitlebarOptions, WindowBounds, WindowKind, WindowOptions, point, px, size,
 };
 
 use crate::menu_bar::MenuBar;
 use crate::model::Model;
 use crate::recorder::Recorder;
 use crate::sampling::{Sampling, Viewer};
-use crate::window::{self, Main, Settings, Welcome};
+use crate::window::{self, Insights, Main, Settings, Sources, Welcome};
 use crate::{look, menus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Place {
     Main,
     Settings,
+    Insights,
+    /// What Metron can read on this computer.
+    Sources,
     /// A sheet of the main window.
     Welcome,
 }
@@ -29,8 +32,20 @@ impl Place {
         match name {
             "main" => Some(Self::Main),
             "settings" => Some(Self::Settings),
+            "insights" => Some(Self::Insights),
+            "sources" => Some(Self::Sources),
             "welcome" => Some(Self::Welcome),
             _ => None,
+        }
+    }
+
+    /// As whom it needs samples.
+    fn viewer(self) -> Option<Viewer> {
+        match self {
+            Self::Main => Some(Viewer::Main),
+            Self::Insights => Some(Viewer::Insights),
+            Self::Sources => Some(Viewer::Sources),
+            Self::Settings | Self::Welcome => None,
         }
     }
 }
@@ -39,7 +54,8 @@ pub struct Windows {
     pub model: Entity<Model>,
     pub sampling: Entity<Sampling>,
     pub recorder: Entity<Recorder>,
-    /// In the lower right corner, without taking the focus.
+    /// The main window in the lower right corner, another one in the lower
+    /// left, without taking the focus.
     pub is_aside: bool,
     /// Whether the first launch still has to be told what Metron is.
     pub welcomes: bool,
@@ -81,6 +97,8 @@ pub fn begin(mut windows: Windows, cx: &mut App) {
     cx.observe(&recorder, |_, cx| welcome(cx)).detach();
     cx.on_action(|_: &menus::ShowMain, cx| show(Place::Main, cx));
     cx.on_action(|_: &menus::ShowSettings, cx| show(Place::Settings, cx));
+    cx.on_action(|_: &menus::ShowInsights, cx| show(Place::Insights, cx));
+    cx.on_action(|_: &menus::ShowSources, cx| show(Place::Sources, cx));
     cx.on_window_closed(move |cx, id| {
         menu_bar.update(cx, |m, cx| m.window_closed(id, cx));
         let windows = cx.global_mut::<Windows>();
@@ -89,9 +107,9 @@ pub fn begin(mut windows: Windows, cx: &mut App) {
         if let Some(place) = place {
             windows.open.remove(&place);
         }
-        if place == Some(Place::Main) {
+        if let Some(viewer) = place.and_then(Place::viewer) {
             let sampling = windows.sampling.clone();
-            sampling.update(cx, |s, cx| s.closed(Viewer::Main, cx));
+            sampling.update(cx, |s, cx| s.closed(viewer, cx));
         }
         if place.is_none() || !cx.global::<Windows>().open.is_empty() {
             return;
@@ -140,6 +158,8 @@ pub fn show(place: Place, cx: &mut App) {
     match place {
         Place::Main => open_main(cx),
         Place::Settings => open_settings(cx),
+        Place::Insights => open_insights(cx),
+        Place::Sources => open_sources(cx),
         Place::Welcome => open_welcome(cx),
     }
 }
@@ -182,7 +202,7 @@ fn open_main(cx: &mut App) {
     let (model, sampling) = (windows.model.clone(), windows.sampling.clone());
     let is_aside = windows.is_aside;
     let frame = model.read(cx).settings().window.clone();
-    let (display, mut bounds) = window::place(frame.as_ref(), cx);
+    let (display, mut bounds) = window::place(frame.as_ref(), window::USUAL, cx);
     if is_aside && let Some(screen) = cx.primary_display() {
         let corner = screen.bounds().bottom_right();
         let room = bounds.size;
@@ -194,7 +214,7 @@ fn open_main(cx: &mut App) {
         display_id: display,
         window_min_size: Some(size(px(900.), px(640.))),
         focus: !is_aside,
-        ..window::options()
+        ..window::options(crate::NAME)
     };
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
         is_open(Place::Main, window.window_handle(), cx);
@@ -204,6 +224,72 @@ fn open_main(cx: &mut App) {
             cx.observe_window_activation(window, |_, _, cx| welcome(cx))
                 .detach();
             main
+        })
+    });
+    cx.spawn(async move |_| opened.await.map(|_| ()))
+        .detach_and_log_err(cx);
+}
+
+/// Where a window opens, and whether it takes the focus: see `is_aside`.
+fn beside(usual: Bounds<Pixels>, cx: &App) -> (Bounds<Pixels>, bool) {
+    match cx.primary_display() {
+        Some(screen) if cx.global::<Windows>().is_aside => {
+            let corner = screen.bounds().bottom_left();
+            let origin = point(corner.x, corner.y - usual.size.height);
+            (Bounds::new(origin, usual.size), false)
+        }
+        _ => (usual, true),
+    }
+}
+
+fn open_insights(cx: &mut App) {
+    let windows = cx.global::<Windows>();
+    let (model, sampling) = (windows.model.clone(), windows.sampling.clone());
+    let frame = model.read(cx).settings().insights_window.clone();
+    let (display, bounds) = window::place(frame.as_ref(), Insights::SIZE, cx);
+    let (bounds, focus) = beside(bounds, cx);
+    // First, so that the window has its figures from the start.
+    sampling.update(cx, |s, cx| s.seen(Viewer::Insights, true, cx));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id: display,
+        window_min_size: Some(Insights::LEAST),
+        focus,
+        ..window::options("Insights")
+    };
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        is_open(Place::Insights, window.window_handle(), cx);
+        cx.new(|cx| {
+            let mut insights = Insights::new(model, window, cx);
+            insights.sample(sampling, window, cx);
+            insights
+        })
+    });
+    cx.spawn(async move |_| opened.await.map(|_| ()))
+        .detach_and_log_err(cx);
+}
+
+fn open_sources(cx: &mut App) {
+    let windows = cx.global::<Windows>();
+    let (model, sampling) = (windows.model.clone(), windows.sampling.clone());
+    sampling.update(cx, |s, cx| s.seen(Viewer::Sources, true, cx));
+    let (bounds, focus) = beside(Bounds::centered(None, Sources::SIZE, cx), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(Sources::LEAST),
+        focus,
+        titlebar: Some(TitlebarOptions {
+            title: Some(Sources::TITLE.into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        is_open(Place::Sources, window.window_handle(), cx);
+        cx.new(|cx| {
+            let mut sources = Sources::new(model, window, cx);
+            sources.sample(sampling, window, cx);
+            sources
         })
     });
     cx.spawn(async move |_| opened.await.map(|_| ()))
