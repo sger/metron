@@ -1,8 +1,9 @@
 //! Clocks and the Mach timebase.
 
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mach2::mach_time::{mach_absolute_time, mach_timebase_info};
+use mach2::mach_time::{mach_absolute_time, mach_continuous_time, mach_timebase_info};
 
 /// Converts Mach absolute time units to nanoseconds.
 /// On Apple Silicon this is 125/3, not 1/1.
@@ -36,6 +37,16 @@ impl Timebase {
 pub(super) fn monotonic_ns(tb: &Timebase) -> u64 {
     // SAFETY: plain clock read, no pointers.
     tb.to_ns(unsafe { mach_absolute_time() })
+}
+
+/// How long the Mac has slept since it was started: one clock goes on
+/// meanwhile, the other doesn't. Setting the wall clock changes neither.
+pub(crate) fn asleep_ms() -> u64 {
+    static TIMEBASE: OnceLock<Timebase> = OnceLock::new();
+    let tb = TIMEBASE.get_or_init(Timebase::read);
+    // SAFETY: plain clock reads, no pointers.
+    let (awake, all) = unsafe { (mach_absolute_time(), mach_continuous_time()) };
+    tb.to_ns(all.saturating_sub(awake)) / 1_000_000
 }
 
 pub(super) fn wall_clock_ms() -> u64 {

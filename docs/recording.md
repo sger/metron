@@ -14,7 +14,8 @@ Look at the history in the app's [Timeline](app.md#timeline).
 
 - **Every 2 seconds:** the load of each tier and cluster, power, temperatures, fans, memory, thermal state, network and disk traffic, battery, and the 10 busiest processes. It also records process starts and exits, CPU spikes and alerts.
 - **Every 10 seconds:** the GPU and network use of each process.
-- **Every minute:** a summary with the CPU time and memory of every program it can read.
+- **Every minute:** a summary with the CPU time, memory and disk use of every program it can read.
+- **After a pause:** whether the Mac was asleep, off, or Metron wasn't recording.
 
 It stores process names and the account they belong to, but no paths or arguments.
 

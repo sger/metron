@@ -18,6 +18,7 @@
 #![deny(unsafe_code)]
 
 pub mod apps;
+mod boots;
 mod error;
 mod files;
 pub mod history;
@@ -40,7 +41,7 @@ pub use error::{Error, Result};
 pub use files::{OpenFile, OpenFileKind, OpenFiles};
 pub use history::CpuHistory;
 pub use power::PowerSource;
-pub use raw::{CpuPowerSource, FanInfo, QosTimes, ThermalState};
+pub use raw::{Boot, CpuPowerSource, FanInfo, QosTimes, ThermalState};
 pub use sampler::{Sampler, start_power_source};
 pub use snapshot::{
     ClusterSample, CoreSample, FailedField, FieldSource, GpuInfo, MemoryInfo, PowerInfo,
@@ -65,6 +66,18 @@ pub fn current_uid() -> u32 {
 /// `ProcessInfo.thermalState`, for programs without Foundation.
 pub fn thermal_state() -> Option<ThermalState> {
     sys::thermal_state()
+}
+
+/// How long the Mac has slept since it was started, all together. What this
+/// grew by between two samples is a time nobody could record.
+pub fn asleep_ms() -> u64 {
+    sys::asleep_ms()
+}
+
+/// When the Mac was started and shut down before, oldest first, as far back
+/// as macOS still knows. It reads a list, so ask once.
+pub fn boots() -> Vec<Boot> {
+    sys::boots()
 }
 
 /// The command line of one of the user's own processes, or `None` for anyone

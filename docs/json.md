@@ -194,6 +194,7 @@ gzcat -f minutes-* | jq -r '.t as $t | .events[]? | select(.kind == "spike")
 | Field | Meaning |
 |---|---|
 | `t`, `dt` | When it was taken, and how many milliseconds before that it covers. |
+| `away` | Only in the first record after a pause: why there are no records before it. See [Pauses](#pauses). |
 | `cpu`, `user` | Total load and its user part, %. |
 | `tiers` | Per tier: `load` %, `mhz`, and `cap`, the share of its top speed in use, %. |
 | `clusters` | Load of each cluster, %. |
@@ -216,18 +217,19 @@ Fields marked "average" have an average and a peak: `{"avg": 13.8, "max": 16.9}`
 | Field | Meaning |
 |---|---|
 | `t`, `dt` | Start of the minute, and how many milliseconds of it were recorded. |
+| `away` | The same as in its samples. See [Pauses](#pauses). |
 | `cpu`, `gpu` | Load, %. Average. |
 | `tiers` | Per tier: `load` and `cap`, as in a sample. Average. |
 | `cpu_w`, `chip_w`, `sys_w` | Watts. Average. |
 | `cpu_c`, `gpu_c`, `rpm` | Temperatures, and the speed of each fan. Average. |
 | `mem`, `swap`, `press` | Memory and swap in MiB, and memory pressure in %. Average. |
 | `net_in`, `net_out`, `disk_r`, `disk_w` | Bytes per second. Average. |
-| `bat` | Battery charge, %. Average. |
+| `bat`, `bat_w` | Battery charge in %, and watts into it (negative while it is being used up). Average. |
 | `thermal` | The worst thermal state of the minute. |
 | `procs` | The programs, see below. |
 | `events` | See [Events](#events). |
 
-`procs` lists every process name that Metron could read and that did something. Names that did nothing are listed too if they held at least 100 MiB of memory. Figures that are 0 are left out.
+`procs` lists every process name that Metron could read and that did something. Names that did nothing are listed too if they held at least 100 MiB of memory. A name that only read or wrote is listed from 256 KiB. Figures that are 0 are left out.
 
 | Field in `procs` | Meaning |
 |---|---|
@@ -235,6 +237,7 @@ Fields marked "average" have an average and a peak: `{"avg": 13.8, "max": 16.9}`
 | `starts`, `exits`, `spikes` | How often each happened. |
 | `gpu_s` | GPU time in seconds. |
 | `in`, `out` | Bytes received and sent. |
+| `rd`, `wr` | KiB read from and written to the drives. |
 | `mem` | Memory of all its processes together, in MiB, while any of them ran. Average. |
 | `n` | The highest number of its processes at one time, if more than one. |
 
@@ -267,6 +270,17 @@ A long period of high load, heat or memory use.
 | `procs` | The five programs behind it. `v` is seconds of CPU or GPU time, or MiB for `memory`. `grew` is how many MiB more the program held at the end. |
 
 A stretch that touches midnight can be shorter than usual, because the rest is in the file of the other day.
+
+### Pauses
+
+After a pause of more than 10 seconds, `away` says why there are no records, as a list with one entry for each part of the pause.
+
+| Field | Meaning |
+|---|---|
+| `why` | `asleep`, `off` (from the shutdown until the recorder ran again) or `stopped` (the Mac was on, but Metron wasn't recording). |
+| `from`, `to` | When it began and ended. |
+
+A pause without `away` has no known reason: it is from before 0.4.0, or somebody set the clock.
 
 ### Events
 

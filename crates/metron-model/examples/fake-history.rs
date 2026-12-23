@@ -5,16 +5,17 @@
 //! ```
 //!
 //! The same arguments always write the same files. The days have a quiet
-//! night, two builds, a spike every few hours and a Mac that sleeps from
-//! 02:00 to 06:00 UTC.
+//! night, two builds, a spike every few hours and a Mac that sleeps, or every
+//! third night is off, from 02:00 to 06:00 UTC.
 
 use std::path::Path;
 
 use metron_model::AlertRule;
-use metron_model::history::{Header, Limits, Recorder, Writer};
+use metron_model::history::{Away, AwayKind, Header, Limits, Recorder, Writer};
 use metron_sampler::{
-    ClusterSample, CpuPowerSource, GpuInfo, MemoryInfo, PowerInfo, ProcessRow, QosClass, Snapshot,
-    SourceStatus, Temps, ThermalState, TierInfo, TopologySource,
+    BatteryInfo, BatteryState, ClusterSample, CpuPowerSource, DiskInfo, FanInfo, GpuInfo,
+    MemoryInfo, NetworkInfo, PowerInfo, ProcessRow, QosClass, Snapshot, SourceStatus, Temps,
+    ThermalState, TierInfo, TopologySource,
 };
 
 const NAMES: [&str; 24] = [
@@ -72,10 +73,21 @@ fn main() {
         notify: false,
     }]);
     let mut random = Random(42);
+    let mut last = None;
     for t in (end_s - days * 86_400 + 2..=end_s).step_by(2) {
         if (2 * 3600..6 * 3600).contains(&(t % 86_400)) {
             continue;
         }
+        let gap = last.replace(t).filter(|last| t - last > 10);
+        recorder.was_away(gap.map(|last| Away {
+            kind: if t / 86_400 % 3 == 0 {
+                AwayKind::Off
+            } else {
+                AwayKind::Asleep
+            },
+            from_ms: last * 1000,
+            to_ms: (t - 2) * 1000,
+        }));
         let snapshot = tick(t, &mut random);
         let building = is_building(t);
         let thermal = if building && t % 1200 > 600 {
@@ -130,6 +142,21 @@ fn tick(t: u64, random: &mut Random) -> Snapshot {
         processes.push(spike);
     } else {
         processes.push(process(700, "photolibraryd", 1.0, 0.1));
+    }
+
+    let (mut read, mut written) = (0.0, 0.0);
+    for p in &mut processes {
+        // Now and then a few blocks, a build a lot.
+        let blocks = match random.next() {
+            r if p.name == "rustc" => r * 5000.0,
+            r if r < 0.15 => r * 200.0,
+            _ => 0.0,
+        };
+        let bytes = blocks.floor() * 4096.0 / 2.0;
+        p.disk_read_per_s = Some((bytes / 8192.0).floor() * 4096.0);
+        p.disk_written_per_s = Some(bytes);
+        read += p.disk_read_per_s.unwrap_or(0.0);
+        written += bytes;
     }
 
     let cores = processes.iter().filter_map(|p| p.cpu_pct).sum::<f64>() / 100.0;
@@ -194,7 +221,11 @@ fn tick(t: u64, random: &mut Random) -> Snapshot {
             cpu_c: Some(42.0 + total * 0.45),
             gpu_c: Some(41.0),
         }),
-        fans: Vec::new(),
+        fans: vec![FanInfo {
+            name: "Fan".into(),
+            rpm: 1000 + (total * 25.0) as u32,
+            max_rpm: Some(4900),
+        }],
         memory: Some(MemoryInfo {
             ram_total: 48 << 30,
             ram_used: 20 << 30,
@@ -202,9 +233,18 @@ fn tick(t: u64, random: &mut Random) -> Snapshot {
             swap_used: 0,
             pressure_pct: Some(if is_building(t) { 58 } else { 34 }),
         }),
-        network: None,
-        disk: None,
-        battery: None,
+        network: Some(NetworkInfo {
+            in_per_s: (40_000.0 * day * random.next()).round(),
+            out_per_s: (9_000.0 * day * random.next()).round(),
+            vpn_in_per_s: 0.0,
+            vpn_out_per_s: 0.0,
+        }),
+        disk: Some(DiskInfo {
+            read_per_s: read,
+            written_per_s: written,
+            drives: Vec::new(),
+        }),
+        battery: Some(battery(t)),
         process_gpu: None,
         process_network: None,
         apps: Vec::new(),
@@ -217,6 +257,30 @@ fn tick(t: u64, random: &mut Random) -> Snapshot {
         restricted_count: 0,
         load_avg: None,
         boot_time_ms: None,
+    }
+}
+
+/// In use for four hours, then charged for two.
+fn battery(t: u64) -> BatteryInfo {
+    let hours = (t % (6 * 3600)) as f64 / 3600.0;
+    let (charge_pct, power_w) = if hours < 4.0 {
+        (96.0 - hours * 18.0, -11.0)
+    } else {
+        (24.0 + (hours - 4.0) * 36.0, 38.0)
+    };
+    BatteryInfo {
+        charge_pct,
+        state: if power_w < 0.0 {
+            BatteryState::Discharging
+        } else {
+            BatteryState::Charging
+        },
+        plugged_in: power_w > 0.0,
+        power_w: Some(power_w),
+        minutes_left: None,
+        cycles: None,
+        temp_c: None,
+        max_capacity_pct: None,
     }
 }
 

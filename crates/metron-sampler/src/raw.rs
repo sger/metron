@@ -293,6 +293,16 @@ pub struct RawPowerTier {
     pub max_freq_mhz: Option<u32>,
 }
 
+/// One start of the Mac.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Boot {
+    /// When it was shut down before that, Unix ms. `None` after a crash, or
+    /// when macOS no longer knows.
+    pub shut_down_ms: Option<u64>,
+    /// Unix ms.
+    pub started_ms: u64,
+}
+
 /// The system's thermal state, coolest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::history::{DAY, Dir, HOUR, TEN, busy, header, ms, record, writer};
-use metron_model::history::{Figure, Recorder, Timeline, delete_history};
+use metron_model::history::{
+    Away, AwayKind, Figure, Recorder, Timeline, away_before, delete_history,
+};
 use metron_sampler::ThermalState;
 
 const MIN: u64 = 60;
@@ -49,6 +51,9 @@ fn two_days(dir: &Dir) {
         (TEN + 21 * HOUR, TEN + 23 * HOUR + 20),
     ] {
         let (mut recorder, mut writer) = (Recorder::default(), writer(&dir.0));
+        if let Some(last_ms) = dir.reader().info().unwrap().last_ms {
+            recorder.was_away(away_before(last_ms, ms(from - 2), &[]));
+        }
         for t in (from..to).step_by(2) {
             let mut s = busy(t, 20.0 + (t / 600 % 7) as f64 * 10.0);
             if t % 5000 < 2 {
@@ -56,6 +61,7 @@ fn two_days(dir: &Dir) {
                 s.processes[0].cpu_avg_pct = Some(2.0);
             }
             s.processes[0].footprint_bytes = Some((200 + t / 60 % 50) << 20);
+            s.processes[0].disk_written_per_s = Some((t % 700) as f64 * 4096.0);
             let is_hot = (TEN + HOUR..TEN + HOUR + 300).contains(&t);
             let thermal = if is_hot {
                 ThermalState::Fair
@@ -296,4 +302,38 @@ fn deleting_the_history_takes_every_kind_of_file() {
     }
     delete_history(&dir.0).unwrap();
     assert!(!dir.0.exists());
+}
+
+/// The reasons for the times without records, as minutes and hours have them.
+#[test]
+fn reasons_stay_with_the_record_after_them() {
+    let dir = Dir::new();
+    two_days(&dir);
+    let night = Away {
+        kind: AwayKind::Stopped,
+        from_ms: ms(TEN + 5 * HOUR - 1),
+        to_ms: ms(TEN + 21 * HOUR - 2),
+    };
+    let of = |hour: u64| {
+        let at = ms(TEN + hour * HOUR);
+        let samples = dir.reader().samples(at, at + 1).unwrap().records;
+        let minutes = dir.reader().minutes(at, at + 1).unwrap().records;
+        (samples[0].away.clone(), minutes[0].away.clone())
+    };
+    assert_eq!(of(21), (vec![night], vec![night]));
+    assert_eq!(of(22), (vec![], vec![]));
+
+    // After the day is over, its hours have them too.
+    pass(&dir, TEN + 40 * HOUR, 60);
+    let hours = fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().path());
+    let hours = hours.filter(|p| p.to_string_lossy().contains("hours-2026-12-22"));
+    let text = |path: PathBuf| Command::new("/usr/bin/gzcat").arg(path).output().unwrap();
+    let text: Vec<u8> = hours.flat_map(|p| text(p).stdout).collect();
+    let text = String::from_utf8(text).unwrap();
+    let written = format!(
+        r#""away":[{{"why":"stopped","from":{},"to":{}}}]"#,
+        night.from_ms, night.to_ms
+    );
+    assert_eq!(text.matches(r#""away""#).count(), 1, "{text}");
+    assert!(text.contains(&written), "{text}");
 }

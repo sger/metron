@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use metron_sampler::{CpuPowerSource, ProcessRow, QosClass, Snapshot, ThermalState, UsageReading};
 use serde::{Deserialize, Serialize};
 
-use super::MINUTE_MS;
+use super::{Away, MINUTE_MS};
 use crate::{AlertRule, Event, EventKind, InsightRow, Monitor};
 
 /// Version of the format. Within one version fields are only added.
@@ -24,10 +24,19 @@ pub(super) const MIN_BYTES_PER_S: f64 = 1000.0;
 /// A minute lists the names that used at least this much CPU time, started,
 /// exited or spiked.
 const MIN_CPU_SECONDS: f64 = 0.01;
+/// …or read and wrote this much. Nearly everything writes a few blocks now
+/// and then…
+const MIN_DISK_KIB: u64 = 256;
 /// …and those that held this much memory without doing anything.
 const MIN_MEMORY_MIB: f64 = 100.0;
 
+const KIB: u64 = 1024;
 const MIB: u64 = 1024 * 1024;
+
+/// Drives work in blocks of 4 KiB, so this loses nothing.
+fn kib(bytes: u64) -> u64 {
+    (bytes + KIB / 2) / KIB
+}
 
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
@@ -204,6 +213,9 @@ pub struct Sample {
     pub time_ms: u64,
     #[serde(rename = "dt")]
     pub interval_ms: u64,
+    /// Why there are no records before this one, when there aren't.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub away: Vec<Away>,
     #[serde(rename = "cpu")]
     pub cpu_pct: f64,
     #[serde(rename = "user")]
@@ -252,6 +264,7 @@ impl Sample {
         Self {
             time_ms: s.taken_at_ms,
             interval_ms: s.interval_ms.round() as u64,
+            away: Vec::new(),
             cpu_pct: round1(s.cpu_total_pct),
             cpu_user_pct: round1(s.cpu_user_pct),
             tiers: s
@@ -398,6 +411,11 @@ pub struct MinuteProcess {
     pub received_bytes: u64,
     #[serde(rename = "out", default, skip_serializing_if = "is_default")]
     pub sent_bytes: u64,
+    /// From and to the drives.
+    #[serde(rename = "rd", default, skip_serializing_if = "is_default")]
+    pub read_kib: u64,
+    #[serde(rename = "wr", default, skip_serializing_if = "is_default")]
+    pub written_kib: u64,
     /// While any of them ran.
     #[serde(rename = "mem", default, skip_serializing_if = "Option::is_none")]
     pub memory_mib: Option<Mean>,
@@ -424,6 +442,8 @@ pub(super) struct Part<'a> {
     pub gpu_seconds: f64,
     pub received_bytes: u64,
     pub sent_bytes: u64,
+    pub read_kib: u64,
+    pub written_kib: u64,
     pub memory_mib: Option<Mean>,
     pub most_processes: u32,
     pub peak_time_ms: Option<u64>,
@@ -442,6 +462,8 @@ impl MinuteProcess {
             gpu_seconds: self.gpu_seconds,
             received_bytes: self.received_bytes,
             sent_bytes: self.sent_bytes,
+            read_kib: self.read_kib,
+            written_kib: self.written_kib,
             memory_mib: self.memory_mib,
             most_processes: self.most_processes,
             peak_time_ms: self.peak_time_ms,
@@ -462,6 +484,8 @@ impl From<Part<'_>> for MinuteProcess {
             gpu_seconds: p.gpu_seconds,
             received_bytes: p.received_bytes,
             sent_bytes: p.sent_bytes,
+            read_kib: p.read_kib,
+            written_kib: p.written_kib,
             memory_mib: p.memory_mib,
             most_processes: p.most_processes,
             peak_time_ms: p.peak_time_ms,
@@ -487,6 +511,9 @@ pub struct Minute {
     /// wrote this minute: `processes` only knows each sample's busiest.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rebuilt: bool,
+    /// Why there are no records before it, or before a part of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub away: Vec<Away>,
     #[serde(rename = "cpu")]
     pub cpu_pct: Mean,
     pub tiers: Vec<MinuteTier>,
@@ -522,6 +549,9 @@ pub struct Minute {
     /// Charge, %.
     #[serde(rename = "bat", default, skip_serializing_if = "Option::is_none")]
     pub battery_pct: Option<Mean>,
+    /// Watts into the battery; negative while it is being used up.
+    #[serde(rename = "bat_w", default, skip_serializing_if = "Option::is_none")]
+    pub battery_w: Option<Mean>,
     /// The worst state seen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal: Option<ThermalState>,
@@ -566,6 +596,7 @@ impl MeanBuilder {
 pub(super) struct MinuteBuilder {
     time_ms: u64,
     covered_ms: u64,
+    away: Vec<Away>,
     cpu: MeanBuilder,
     tiers: Vec<(MeanBuilder, MeanBuilder)>,
     cpu_w: MeanBuilder,
@@ -583,6 +614,7 @@ pub(super) struct MinuteBuilder {
     disk_r: MeanBuilder,
     disk_w: MeanBuilder,
     battery: MeanBuilder,
+    battery_w: MeanBuilder,
     thermal: Option<ThermalState>,
     events: Vec<StoredEvent>,
 }
@@ -604,6 +636,7 @@ impl MinuteBuilder {
         // A weight of 0 would lose the sample (and divide by zero).
         let w = s.interval_ms.max(1) as f64;
         self.covered_ms += s.interval_ms;
+        self.away.extend(&s.away);
         self.cpu.add(Some(s.cpu_pct), w);
         if self.tiers.len() < s.tiers.len() {
             self.tiers.resize_with(s.tiers.len(), Default::default);
@@ -629,6 +662,7 @@ impl MinuteBuilder {
         self.disk_r.add(s.disk.map(|d| d.read as f64), w);
         self.disk_w.add(s.disk.map(|d| d.written as f64), w);
         self.battery.add(s.battery.map(|b| b.charge_pct), w);
+        self.battery_w.add(s.battery.and_then(|b| b.power_w), w);
         self.thermal = self.thermal.max(s.thermal);
         self.events.extend(
             s.events
@@ -647,6 +681,7 @@ impl MinuteBuilder {
     pub(super) fn add_minute(&mut self, m: &Minute) {
         let w = m.covered_ms.max(1) as f64;
         self.covered_ms += m.covered_ms;
+        self.away.extend(&m.away);
         self.cpu.add_mean(Some(m.cpu_pct), w);
         if self.tiers.len() < m.tiers.len() {
             self.tiers.resize_with(m.tiers.len(), Default::default);
@@ -671,6 +706,7 @@ impl MinuteBuilder {
             (&mut self.disk_r, m.disk_r),
             (&mut self.disk_w, m.disk_w),
             (&mut self.battery, m.battery_pct),
+            (&mut self.battery_w, m.battery_w),
         ] {
             builder.add_mean(mean, w);
         }
@@ -692,6 +728,7 @@ impl MinuteBuilder {
             time_ms: self.time_ms,
             covered_ms: self.covered_ms,
             rebuilt: false,
+            away: self.away,
             cpu_pct: self.cpu.finish().unwrap_or(none),
             tiers: self
                 .tiers
@@ -720,6 +757,7 @@ impl MinuteBuilder {
             disk_r: self.disk_r.finish(),
             disk_w: self.disk_w.finish(),
             battery_pct: self.battery.finish(),
+            battery_w: self.battery_w.finish(),
             thermal: self.thermal,
             processes,
             events: self.events,
@@ -784,6 +822,7 @@ fn worth_keeping(p: &MinuteProcess) -> bool {
     p.cpu_seconds.max(p.gpu_seconds) >= MIN_CPU_SECONDS
         || p.starts + p.exits + p.spikes > 0
         || p.received_bytes + p.sent_bytes > 0
+        || p.read_kib + p.written_kib >= MIN_DISK_KIB
         || p.memory_mib.is_some_and(|m| m.avg >= MIN_MEMORY_MIB)
 }
 
@@ -799,6 +838,8 @@ impl From<InsightRow> for MinuteProcess {
             gpu_seconds: round2(row.gpu_seconds),
             received_bytes: row.received_bytes,
             sent_bytes: row.sent_bytes,
+            read_kib: kib(row.read_bytes),
+            written_kib: kib(row.written_bytes),
             memory_mib: row.memory_bytes.map(|m| Mean {
                 avg: (m.avg / MIB as f64).round(),
                 max: (m.max / MIB as f64).round(),
@@ -841,6 +882,8 @@ impl Names {
             sum.gpu_seconds += p.gpu_seconds;
             sum.received_bytes += p.received_bytes;
             sum.sent_bytes += p.sent_bytes;
+            sum.read_kib += p.read_kib;
+            sum.written_kib += p.written_kib;
             sum.most_processes = sum.most_processes.max(p.most_processes);
             sum.last_spike_ms = sum.last_spike_ms.max(p.last_spike_ms);
             total
@@ -895,6 +938,8 @@ impl From<MinuteProcess> for InsightRow {
             gpu_seconds: p.gpu_seconds,
             received_bytes: p.received_bytes,
             sent_bytes: p.sent_bytes,
+            read_bytes: p.read_kib * KIB,
+            written_bytes: p.written_kib * KIB,
             memory_bytes: p.memory_mib.map(|m| Mean {
                 avg: m.avg * MIB as f64,
                 max: m.max * MIB as f64,
@@ -919,9 +964,15 @@ pub struct Recorder {
     monitor: Monitor,
     minute: Option<MinuteBuilder>,
     thermal: Option<ThermalState>,
+    away: Vec<Away>,
 }
 
 impl Recorder {
+    /// Why nothing was recorded before the next snapshot.
+    pub fn was_away(&mut self, away: impl IntoIterator<Item = Away>) {
+        self.away.extend(away);
+    }
+
     pub fn set_rules(&mut self, rules: Vec<AlertRule>) {
         self.monitor.set_rules(rules);
     }
@@ -955,7 +1006,8 @@ impl Recorder {
         }
         self.thermal = thermal.or(self.thermal);
 
-        let sample = Sample::new(s, thermal, events);
+        let mut sample = Sample::new(s, thermal, events);
+        sample.away = std::mem::take(&mut self.away);
         self.minute
             .get_or_insert_with(|| MinuteBuilder::new(time))
             .add(&sample);

@@ -27,6 +27,9 @@ pub struct InsightRow {
     pub gpu_seconds: f64,
     pub received_bytes: u64,
     pub sent_bytes: u64,
+    /// From and to the drives. Restricted processes don't report it.
+    pub read_bytes: u64,
+    pub written_bytes: u64,
     /// Of all processes with this name together, while any of them ran.
     /// Restricted ones don't report it.
     pub memory_bytes: Option<Mean>,
@@ -39,6 +42,9 @@ pub struct InsightRow {
 struct Together {
     cpu_pct: f64,
     memory_bytes: Option<u64>,
+    /// Bytes per second.
+    disk_read: f64,
+    disk_written: f64,
     count: u32,
 }
 
@@ -66,6 +72,8 @@ impl Insights {
                 let together = names.entry(&row.name).or_default();
                 together.cpu_pct += cpu;
                 together.count += 1;
+                together.disk_read += row.disk_read_per_s.unwrap_or(0.0);
+                together.disk_written += row.disk_written_per_s.unwrap_or(0.0);
                 if let Some(bytes) = row.footprint_bytes {
                     *together.memory_bytes.get_or_insert(0) += bytes;
                 }
@@ -79,6 +87,9 @@ impl Insights {
             r.most_processes = r.most_processes.max(together.count);
             let cpu = together.cpu_pct;
             r.cpu_seconds += cpu / 100.0 * (s.interval_ms / 1000.0);
+            let bytes = |per_s: f64| (per_s * s.interval_ms / 1000.0).round() as u64;
+            r.read_bytes += bytes(together.disk_read);
+            r.written_bytes += bytes(together.disk_written);
             if cpu > r.peak_cpu_pct {
                 r.peak_cpu_pct = cpu;
                 r.peak_time_ms = Some(time);

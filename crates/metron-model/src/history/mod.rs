@@ -16,6 +16,7 @@
 //! This is the only module of the crate that touches files. It takes the time
 //! from the records, never from the clock.
 
+mod away;
 mod compact;
 mod csv;
 mod gzip;
@@ -28,6 +29,7 @@ mod store;
 mod stretches;
 mod timeline;
 
+pub use away::{Away, AwayFinder, AwayKind, away_before};
 pub use hours::Hour;
 pub use lines::{Figure, LinePoint, ProcessLine};
 pub use read::{History, Info, Reader};

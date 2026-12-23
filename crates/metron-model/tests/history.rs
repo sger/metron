@@ -10,8 +10,8 @@ use std::path::Path;
 use common::history::{DAY, Dir, HOUR, TEN, busy, header, ms, record, tick, writer};
 use common::{read_over, row, started, using};
 use metron_model::history::{
-    Limits, Minute, MinuteProcess, Recorder, Sample, Timeline, Writer, delete_history, is_locked,
-    lock,
+    Away, AwayKind, Limits, Minute, MinuteProcess, Recorder, Sample, Timeline, Writer,
+    delete_history, is_locked, lock,
 };
 use metron_model::{AlertRule, EventKind};
 use metron_sampler::{
@@ -503,7 +503,7 @@ fn the_format_of_network_disk_battery_and_gpu() {
     let json = serde_json::to_string(&minute.unwrap()).unwrap();
     assert_eq!(
         json,
-        r#"{"t":1797847200000,"dt":2000,"cpu":{"avg":0.0,"max":0.0},"tiers":[],"net_in":{"avg":2000.0,"max":2000.0},"net_out":{"avg":20.0,"max":20.0},"disk_r":{"avg":1.0,"max":1.0},"disk_w":{"avg":4096.0,"max":4096.0},"bat":{"avg":71.0,"max":71.0},"procs":[{"name":"WindowServer","s":0.0,"peak":0.0,"gpu_s":0.4},{"name":"python3","s":1.0,"peak":50.0,"gpu_s":1.23,"in":10004,"out":100}]}"#
+        r#"{"t":1797847200000,"dt":2000,"cpu":{"avg":0.0,"max":0.0},"tiers":[],"net_in":{"avg":2000.0,"max":2000.0},"net_out":{"avg":20.0,"max":20.0},"disk_r":{"avg":1.0,"max":1.0},"disk_w":{"avg":4096.0,"max":4096.0},"bat":{"avg":71.0,"max":71.0},"bat_w":{"avg":-10.0,"max":-10.0},"procs":[{"name":"WindowServer","s":0.0,"peak":0.0,"gpu_s":0.4},{"name":"python3","s":1.0,"peak":50.0,"gpu_s":1.23,"in":10004,"out":100}]}"#
     );
 }
 
@@ -646,4 +646,69 @@ fn the_format_of_memory_and_sensors() {
         serde_json::to_string(&header).unwrap(),
         r#"{"schema":1,"metron":"0.2.0","chip":"Test","tiers":["Super","Performance"],"cores":15}"#
     );
+}
+
+/// New in 0.4.0: why there is time without records, what each name read from
+/// and wrote to the drives, and the battery's power.
+#[test]
+fn the_format_of_reasons_and_disk_use() {
+    let mut recorder = Recorder::default();
+    let writes = |bytes: f64| {
+        let mut p = started(7, "backup", 0.0, 5);
+        p.disk_read_per_s = Some(2048.0);
+        p.disk_written_per_s = Some(bytes);
+        // Too little to be listed for it.
+        let mut quiet = started(8, "quiet", 0.0, 5);
+        quiet.disk_written_per_s = Some(4096.0);
+        vec![p, quiet]
+    };
+    recorder.was_away([Away {
+        kind: AwayKind::Asleep,
+        from_ms: ms(TEN - 900),
+        to_ms: ms(TEN - 2),
+    }]);
+    let sample = recorder.ingest(&tick(TEN, writes(1e6)), None).sample;
+    let json = serde_json::to_string(&sample).unwrap();
+    assert_eq!(
+        json,
+        r#"{"t":1797847200000,"dt":2000,"away":[{"why":"asleep","from":1797846300000,"to":1797847198000}],"cpu":0.0,"user":0.0,"tiers":[],"clusters":[]}"#
+    );
+    assert_eq!(serde_json::from_str::<Sample>(&json).unwrap(), sample);
+
+    let mut s = tick(TEN + 2, writes(3e6));
+    s.battery = everything(TEN).battery;
+    let next = recorder.ingest(&s, None).sample;
+    assert_eq!(next.away, [], "said once");
+    let minute = recorder.ingest(&tick(TEN + 60, vec![]), None).minute;
+    let minute = minute.unwrap();
+    let json = serde_json::to_string(&minute).unwrap();
+    assert_eq!(
+        json,
+        r#"{"t":1797847200000,"dt":4000,"away":[{"why":"asleep","from":1797846300000,"to":1797847198000}],"cpu":{"avg":0.0,"max":0.0},"tiers":[],"bat":{"avg":71.0,"max":71.0},"bat_w":{"avg":-10.0,"max":-10.0},"procs":[{"name":"backup","s":0.0,"peak":0.0,"rd":8,"wr":7813}]}"#
+    );
+    assert_eq!(serde_json::from_str::<Minute>(&json).unwrap(), minute);
+}
+
+/// The totals of a time know it, from minutes and from hours.
+#[test]
+fn disk_use_adds_up() {
+    let dir = Dir::new();
+    let (mut recorder, mut writer) = (Recorder::default(), writer(&dir.0));
+    for t in (TEN..TEN + 2 * HOUR).step_by(2) {
+        let mut p = started(7, "backup", 1.0, 5);
+        p.disk_written_per_s = Some(5e9);
+        writer.write(&recorder.ingest(&tick(t, vec![p]), None));
+    }
+    // The next day the first one is finished.
+    record(&mut recorder, &mut writer, TEN + DAY, TEN + DAY + 600);
+    let timeline = Timeline::open(&dir.0);
+    let from = ms(TEN);
+    for days in [1, 20] {
+        let totals = timeline.totals(from, from + ms(days * DAY)).unwrap();
+        let backup = totals.rows.iter().find(|r| r.name == "backup").unwrap();
+        assert_eq!(backup.read_bytes, 0);
+        // 36 TB; every minute is rounded to KiB.
+        let expected = 5_000_000_000 * 2 * HOUR;
+        assert!(backup.written_bytes.abs_diff(expected) <= 120 * 512);
+    }
 }

@@ -12,7 +12,8 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use metron_model::AlertRule;
 use metron_model::history::{
-    Header, Info, LOCK_FILE, Limits, Reader, Recorder, Writer, delete_history, is_locked, lock,
+    AwayFinder, Header, Info, LOCK_FILE, Limits, Reader, Recorder, Writer, away_before,
+    delete_history, is_locked, lock,
 };
 use metron_sampler::{Extras, Sampler, SourceStatus};
 use serde_json::{Value, json};
@@ -130,6 +131,9 @@ fn record(paths: &Paths, args: &RunArgs) -> Result<()> {
     let header = Header::new(env!("CARGO_PKG_VERSION"), &topology.chip, tiers).with_cores(cores);
     let mut writer = Writer::new(dir, header, Limits::default());
     let mut recorder = Recorder::default();
+    // The last record is read before the first one is written.
+    let mut last_ms = Reader::new(dir).info().ok().and_then(|info| info.last_ms);
+    let mut sleep = AwayFinder::default();
     let mut rules = Rules::new(&paths.rules);
     if io::stderr().is_terminal() {
         eprintln!(
@@ -159,6 +163,12 @@ fn record(paths: &Paths, args: &RunArgs) -> Result<()> {
                     }
                     state.write(problem.as_deref(), power.problem.as_deref());
                 }
+                let end = snapshot.taken_at_ms;
+                let start = end.saturating_sub(snapshot.interval_ms.round() as u64);
+                if let Some(last) = last_ms.take() {
+                    recorder.was_away(away_before(last, start, &metron_sampler::boots()));
+                }
+                recorder.was_away(sleep.sample(start, end, metron_sampler::asleep_ms()));
                 writer.write(&recorder.ingest(&snapshot, metron_sampler::thermal_state()));
                 writer
                     .error()

@@ -1,5 +1,5 @@
 //! Minutes as they are kept in memory. A week of them has a million rows of
-//! some hundred names, so each name is there once and a row takes 56 bytes
+//! some hundred names, so each name is there once and a row takes 64 bytes
 //! instead of 200.
 
 use std::collections::HashMap;
@@ -35,6 +35,13 @@ struct Row {
     exits: u32,
     spikes: u32,
     most_processes: u32,
+    read_kib: u32,
+    written_kib: u32,
+}
+
+/// Enough for 4 TB in a minute.
+fn small(kib: u64) -> u32 {
+    kib.try_into().unwrap_or(u32::MAX)
 }
 
 impl From<Vec<Minute>> for Minutes {
@@ -71,6 +78,8 @@ impl From<Vec<Minute>> for Minutes {
                     exits: p.exits,
                     spikes: p.spikes,
                     most_processes: p.most_processes,
+                    read_kib: small(p.read_kib),
+                    written_kib: small(p.written_kib),
                 });
             }
             all.ends.push(all.rows.len());
@@ -93,6 +102,8 @@ impl Minutes {
             gpu_seconds: exact(row.gpu_seconds),
             received_bytes: row.received_bytes,
             sent_bytes: row.sent_bytes,
+            read_kib: row.read_kib.into(),
+            written_kib: row.written_kib.into(),
             memory_mib: (row.memory_avg >= 0.0).then(|| Mean {
                 avg: exact(row.memory_avg),
                 max: exact(row.memory_max),

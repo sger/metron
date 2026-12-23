@@ -4,6 +4,7 @@
 //! changes priority, QoS, affinity or anything else.
 
 mod battery;
+mod boots;
 mod disk;
 mod gpu;
 mod interfaces;
@@ -18,10 +19,12 @@ mod thermal;
 mod time;
 mod users;
 
+pub(crate) use boots::boots;
 pub(crate) use gpu::GpuClients;
 pub(crate) use macmon::power_source;
 pub(crate) use network::NetworkClients;
 pub(crate) use thermal::thermal_state;
+pub(crate) use time::asleep_ms;
 
 use std::collections::HashMap;
 use std::time::Duration;

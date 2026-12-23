@@ -95,6 +95,7 @@ fn parse_system(text: &str) -> io::Result<Recording> {
         samples.push(Sample {
             time_ms: time as u64,
             interval_ms: interval.round() as u64,
+            away: Vec::new(),
             cpu_pct,
             cpu_user_pct: num("cpu_user_pct").unwrap_or(0.0),
             tiers: tiers

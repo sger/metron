@@ -27,6 +27,15 @@ fn real_sampler_returns_data() {
     assert_eq!(snap.cores.len(), topo.cpus.len());
     assert!(snap.process_count > 0);
 
+    // The kernel always knows the last start.
+    let boots = metron_sampler::boots();
+    assert!(boots.is_sorted_by_key(|b| b.started_ms));
+    assert!(
+        boots
+            .last()
+            .is_some_and(|b| b.started_ms < snap.taken_at_ms)
+    );
+
     // Our own process is always fully readable.
     let me = std::process::id() as i32;
     let row = snap
