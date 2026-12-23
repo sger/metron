@@ -1,5 +1,7 @@
 # Metron
 
+[![Tests](https://github.com/sger/metron/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sger/metron/actions/workflows/ci.yml)
+
 **What was your Mac doing while you weren't looking?**
 
 Metron shows what every process on your Apple Silicon Mac is doing and which cores it runs on. It can also record in the background, so you can find out in the morning why the fans were loud last night.

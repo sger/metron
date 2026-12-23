@@ -42,12 +42,28 @@ cd app && cargo clippy --all-targets -- -D warnings
 - **Cost:** `scripts/app-cost.sh build/app/Metron.app` measures the running app, with separate settings. Add an older build to compare the two side by side.
 - **`metron top`** has saved frames in `crates/metron-cli/tests/snapshots`, which `cargo test` checks. `UPDATE_SNAPSHOTS=1 cargo test` saves them again.
 
+## Tests on GitHub
+
+GitHub runs the checks above for every push to `main` and `feature/…`, and for every pull request: on macOS 27, on macOS 15 (the oldest version Metron supports) and with Rust 1.88 (the oldest version the crates support). The file is `.github/workflows/ci.yml`.
+
+A pull request also gets a DMG, so you can try the change before merging: open the run on GitHub and download it under Artifacts. It carries the version of the last release and is never published.
+
+GitHub is short of Macs at times. If a job is cancelled with "not acquired by Runner", none of our tests failed: start it again with `gh run rerun --failed`. The same goes for a release.
+
+GitHub's Macs are virtual. They can't check power, temperatures or how much CPU Metron needs, and they skip the pictures unless they run the macOS version the pictures are from. Run `scripts/app-tests.sh` and `scripts/app-cost.sh` on a real Mac.
+
 ## Release
 
-1. **Set the version** in `Cargo.toml` and `app/Cargo.toml`, and add an entry to `CHANGELOG.md`. The packaging script stops if they don't match.
-2. **Build the package** with `scripts/package-app.sh`. It builds the app, signs it ad hoc with the hardened runtime, and adds the licenses of all packages (it stops at a license it doesn't know). It writes `dist/Metron-<version>.dmg`, its `.sha256` file and `dist/release-notes.md`. Releases aren't notarized.
-3. **Check the app from the DMG by hand**, using the list below.
-4. **Publish:** tag `v<version>` and create a GitHub release with the DMG and its checksum. Use `release-notes.md` as the notes. The crates aren't published to crates.io.
+A pushed tag such as `v0.4.0` publishes that version at once.
+
+1. **Merge everything into `main`,** with an entry `## <version> — unreleased` in `CHANGELOG.md`.
+2. **Get a trial build:** on GitHub, choose Actions › Release › Run workflow. It runs the tests and builds the DMG without publishing anything. `gh run download` fetches it.
+3. **Check the app from the DMG by hand,** using the list below.
+4. **Run `scripts/release.sh <version>`.** It sets the version and the date, runs all tests with the pictures, shows the changes, and asks you to type the version. Then it commits and pushes `main` and the tag. With `--dry-run` it stops before that and puts the files back.
+
+GitHub then checks the tag (`scripts/release-check.sh`), runs all tests, builds the DMG and publishes the release. If anything fails, nothing is published. The release also has a signed statement that says which commit the DMG was built from. To check it: `gh attestation verify Metron-<version>.dmg --repo sger/metron`.
+
+`scripts/package-app.sh` builds the DMG, on GitHub as on your Mac. It signs the app ad hoc with the hardened runtime and adds the licenses of all packages (it stops at a license it doesn't know). Releases aren't notarized, and the crates aren't published to crates.io.
 
 The app icon is in `app/Metron.iconset`, in every size macOS needs.
 
