@@ -75,7 +75,8 @@ fn cells_say_nothing_instead_of_zero() {
     let clock = Clock::default();
     let texts = |row: &InsightRow| TotalsColumn::ALL.map(|c| c.cell(row, &clock, false));
     let idle = texts(&row("shell", 0.));
-    assert_eq!(idle, ["shell", "0:00.00", "0.0", "", "", "", "", "", ""]);
+    assert_eq!(idle[..3], ["shell", "0:00.00", "0.0"]);
+    assert!(idle[3..].iter().all(String::is_empty), "{idle:?}");
     let busy = InsightRow {
         peak_cpu_pct: 404.6,
         peak_time_ms: Some(0),
@@ -86,18 +87,30 @@ fn cells_say_nothing_instead_of_zero() {
         gpu_seconds: 61.5,
         received_bytes: 3 << 20,
         sent_bytes: 1 << 20,
+        memory_bytes: Some(metron_model::history::Mean {
+            avg: 1.5 * 1_073_741_824.0,
+            max: 2.0 * 1_073_741_824.0,
+        }),
+        read_bytes: 5 << 20,
+        written_bytes: 3 << 20,
         ..row("compiler", 924.075)
     };
     let said = texts(&busy);
-    let first = ["compiler", "15:24.07", "404.6", "1:01.50", "4.0 MB", "2"];
-    assert_eq!(said[..6], first);
-    assert_eq!(said[7..], ["7", "6"]);
-    assert_eq!(said[6], clock.time_with_seconds(0));
+    let first = [
+        "compiler", "15:24.07", "404.6", "1.5 GB", "1:01.50", "8.0 MB", "4.0 MB", "2",
+    ];
+    assert_eq!(said[..8], first);
+    assert_eq!(said[9..], ["7", "6"]);
+    assert_eq!(said[8], clock.time_with_seconds(0));
 
     let peak = PeakCpu.tooltip(&busy, &clock, false).unwrap();
     assert_eq!(peak, format!("at {}", clock.time_with_seconds(0)));
     let traffic = Network.tooltip(&busy, &clock, false).unwrap();
     assert_eq!(traffic, "Received 3.0 MB, sent 1.0 MB");
+    let files = Disk.tooltip(&busy, &clock, false).unwrap();
+    assert_eq!(files, "Read 5.0 MB, wrote 3.0 MB");
+    let most = Memory.tooltip(&busy, &clock, false).unwrap();
+    assert_eq!(most, "On average while it ran, at most 2.0 GB");
     // A name can be cut off.
     assert_eq!(Name.tooltip(&busy, &clock, false).unwrap(), "compiler");
     assert_eq!(PeakCpu.tooltip(&row("shell", 0.), &clock, false), None);
@@ -111,7 +124,7 @@ fn cells_say_nothing_instead_of_zero() {
 #[test]
 fn the_live_table_leaves_out_what_is_only_read_now_and_then() {
     let live = TotalsColumn::live();
-    assert_eq!(live.len(), 7);
+    assert_eq!(live.len(), 9);
     assert!(!live.contains(&TotalsColumn::GpuTime) && !live.contains(&TotalsColumn::Network));
 }
 
@@ -122,4 +135,8 @@ fn the_graphs_figure_puts_its_own_column_first() {
     assert_eq!(TotalsOrder::by(Figure::Cpu), TotalsOrder::default());
     assert_eq!(first(Figure::Gpu), TotalsColumn::GpuTime);
     assert_eq!(first(Figure::Network), TotalsColumn::Network);
+    assert_eq!(first(Figure::Memory), TotalsColumn::Memory);
+    assert_eq!(first(Figure::Disk), TotalsColumn::Disk);
+    // There is no such column: what makes heat is work.
+    assert_eq!(first(Figure::Heat), TotalsColumn::CpuTime);
 }

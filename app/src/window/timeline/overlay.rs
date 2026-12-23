@@ -9,11 +9,12 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use metron_model::history::Figure;
 use metron_view::TimelineRange;
-use metron_view::drawn::{DrawnName, FIGURES, figure_note, figure_text, figure_title};
+use metron_view::drawn::{DrawnName, figure_note, figure_text, figure_title};
 use metron_view::events::{GraphMarker, MarkerKind};
+use metron_view::pauses::Pause;
 use metron_view::timeline::Span;
 
-use super::graphs::{BETWEEN, Curves, Graphs, LABELS, PICKER, Part, share};
+use super::graphs::{BETWEEN, Curves, Graphs, LABELS, Part, choice_width, share};
 use super::{Segment, segments};
 use crate::draw::{Ink, even_digits, line_ink};
 use crate::history::{History, Selection};
@@ -26,6 +27,7 @@ use crate::window::tip::Tip;
 
 const MARK_WIDTH: f32 = 240.;
 const LINES_WIDTH: f32 = 220.;
+const PAUSE_WIDTH: f32 = 280.;
 /// How close, in points, the pointer must be to a mark.
 const REACH: f32 = 6.;
 /// Moving less than this is a click.
@@ -34,7 +36,9 @@ const LEAST_DRAG: f32 = 4.;
 const LEAST_REACH_MS: u64 = 10_000;
 
 const FIGURE_HELP: &str =
-    "What the graph shows, of the whole Mac and of the processes you pick below";
+    "What the graph shows, of the whole Mac and of the programs you pick below";
+const BY_THE_MINUTE: &str = "Metron notes this once a minute for each program. Programs of macOS \
+                             and of other users don't tell what they read and write.";
 const NOTE_HELP: &str = "Up to 3 hours, a line is drawn from records that list the ten busiest \
                          processes. A gap means the process wasn't among them, so nobody knows \
                          what it used.";
@@ -57,6 +61,8 @@ enum Near {
     Mark(usize),
     /// The lines, at this place.
     Lines(f32),
+    /// One of the times without records.
+    Pause(usize),
 }
 
 /// The button is down since `from`.
@@ -116,8 +122,12 @@ impl Overlay {
 
     fn near(&self, cx: &App) -> Option<Near> {
         let pointer = self.pointer?;
+        let curves = self.curves(cx)?;
+        let time = time_at(&curves.range, pointer.x, pointer.width);
+        let pause = || curves.pause_at(time).map(Near::Pause);
         match pointer.part {
-            Part::Load => self.mark_at(pointer, cx).map(Near::Mark),
+            Part::Load => self.mark_at(pointer, cx).map(Near::Mark).or_else(pause),
+            Part::Lines if curves.is_gap(time) => pause(),
             Part::Lines => Some(Near::Lines(pointer.x)),
             _ => None,
         }
@@ -128,9 +138,9 @@ impl Overlay {
         if pointer.is_none() && self.pointer.is_none_or(|p| p.part != part) {
             return;
         }
-        let before = self.near(cx);
+        let before = (self.near(cx), self.pointer.map(|p| p.part));
         self.pointer = pointer;
-        if self.near(cx) != before {
+        if (self.near(cx), pointer.map(|p| p.part)) != before {
             cx.notify();
         }
     }
@@ -316,6 +326,18 @@ impl Overlay {
                 };
                 vec![deferred(bubble).into_any_element()]
             }
+            Some(Near::Pause(i)) => {
+                let Some(pause) = curves.pauses.get(i) else {
+                    return vec![];
+                };
+                let (from, to) = (share(range, pause.from_ms), share(range, pause.to_ms));
+                // In its middle, as far as there is room.
+                let left = (from + to) / 2. * width - PAUSE_WIDTH / 2.;
+                let left = left.min(width - PAUSE_WIDTH).max(0.);
+                let place = div().absolute().top_0().left(px(left)).w(px(PAUSE_WIDTH));
+                let place = place.flex().justify_center();
+                vec![deferred(place.child(self.pause_bubble(pause, cx))).into_any_element()]
+            }
             Some(Near::Lines(x)) => {
                 let time = time_at(range, x, width);
                 let reach = (REACH / width.max(1.) * range.length_ms() as f32) as u64;
@@ -366,18 +388,36 @@ impl Overlay {
         }
     }
 
-    /// CPU, GPU or network.
+    /// Why nothing was recorded, and how long.
+    fn pause_bubble(&self, pause: &Pause, cx: &App) -> Div {
+        let (clock, now) = (&self.model.read(cx).clock, self.history.read(cx).now());
+        let title = div().font_weight(FontWeight::SEMIBOLD);
+        let grey = cx.theme().muted_foreground;
+        ground(cx)
+            .relative()
+            .flex_none()
+            .mt(px(4.))
+            .gap(px(2.))
+            .whitespace_nowrap()
+            .child(title.child(pause.title()))
+            .child(pause.when(clock, now))
+            .child(div().text_color(grey).child(pause.how_long()))
+    }
+
+    /// CPU, GPU, memory, and so on.
     fn picker(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let now = self.history.read(cx).figure();
+        let history = self.history.read(cx);
+        let (now, all) = (history.figure(), history.figures());
         let choice = |figure: Figure| Segment {
             name: figure_title(figure),
+            width: choice_width(figure),
             is_chosen: figure == now,
             press: Box::new(cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
                 this.history.update(cx, |h, cx| h.show_figure(figure, cx));
             })),
         };
-        let all = FIGURES.map(choice).into();
-        segments("Figure", (PICKER, 20.), all, cx)
+        let all = all.into_iter().map(choice).collect();
+        segments("Figure", 20., all, cx)
             .text_size(px(11.))
             .tip(|_| Some(FIGURE_HELP.into()))
     }
@@ -419,6 +459,10 @@ impl Overlay {
         };
         let names: Vec<_> = curves.drawn.entries().iter().map(name).collect();
         let note = figure_note(curves.figure);
+        let help = match curves.figure {
+            Figure::Memory | Figure::Disk => BY_THE_MINUTE,
+            _ => NOTE_HELP,
+        };
         place
             .pt(px(2.))
             .flex()
@@ -436,7 +480,7 @@ impl Overlay {
                     .text_color(quiet)
                     .child(note)
                     .says_itself(note)
-                    .tip(|_| Some(NOTE_HELP.into())),
+                    .tip(move |_| Some(help.into())),
             )
     }
 }
@@ -508,7 +552,7 @@ impl Render for Overlay {
         layer.child(curves.parts.stack(|part, place| match part {
             Part::Legend => place.child(self.picker(cx)),
             Part::Names => self.names(place, &curves, cx),
-            Part::Load | Part::Lines | Part::Power => {
+            Part::Load | Part::Lines | Part::Small => {
                 let below = curves.parts.below(part);
                 let plot = div()
                     .absolute()

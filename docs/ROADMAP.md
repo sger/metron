@@ -28,7 +28,7 @@ For the Mac, in eight steps:
 
 1. **Lower CPU use** *(done)*. Each sample costs less, and Metron reads nothing it doesn't show.
 2. **30 days of history and "What happened"** *(done)*. The Timeline lists long stretches of high CPU, GPU, heat or memory use, with the program behind each one.
-3. **More graphs in the Timeline:** temperature, memory, disk, and fans or battery. Gaps say why they are there: the Mac was asleep, it was off, or Metron wasn't recording.
+3. **More graphs in the Timeline** *(done)*: memory, disk, temperature with fans, and battery. Gaps say why they are there: the Mac was asleep, it was off, or Metron wasn't recording.
 4. **"Unusual for this program".** Metron compares a program with its own last days, for example "usually 4%, now 60%". You can also compare two time ranges side by side.
 5. **Selecting several processes** to quit, pause or copy them together. Rows keep their places while the pointer is over the list.
 6. **"What keeps the Mac awake?" and "Which app uses this file?"**

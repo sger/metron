@@ -209,8 +209,8 @@ fn a_dragged_edge_stays_where_it_was_put(cx: &mut TestAppContext) {
     cx.simulate_resize(Insights::SIZE);
     cx.run_until_parked();
     let first = left("total CPU time", cx);
-    // What a wider window has to give goes to all seven alike.
-    cx.simulate_resize(size(px(900.), px(512.)));
+    // What a wider window has to give goes to all nine alike.
+    cx.simulate_resize(size(px(1080.), px(512.)));
     cx.run_until_parked();
     assert_eq!(left("total CPU time", cx), first + 20.);
 
@@ -223,7 +223,7 @@ fn a_dragged_edge_stays_where_it_was_put(cx: &mut TestAppContext) {
     assert_eq!(left("total CPU time", cx), first - 40.);
     cx.executor().advance_clock(Duration::from_secs(2));
     cx.run_until_parked();
-    cx.simulate_resize(size(px(1000.), px(512.)));
+    cx.simulate_resize(size(px(1200.), px(512.)));
     cx.run_until_parked();
     assert_eq!(left("total CPU time", cx), first - 40., "the user's choice");
     assert_eq!(names(cx).0[0], "compiler", "that was no click on a title");

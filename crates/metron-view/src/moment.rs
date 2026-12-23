@@ -82,7 +82,6 @@ impl MomentColumn {
 }
 
 /// What a sample and a minute have in common.
-#[derive(Default)]
 struct Figures {
     cpu_pct: f64,
     tiers: Vec<TierLoad>,
@@ -92,9 +91,16 @@ struct Figures {
     system_w: Option<f64>,
     gpu_pct: Option<f64>,
     cpu_c: Option<f64>,
+    gpu_c: Option<f64>,
     fan_rpm: Option<u32>,
     used_mib: Option<u64>,
+    swap_mib: Option<u64>,
     pressure_pct: Option<f64>,
+    /// Bytes per second, received and sent, read and written.
+    network: Option<(f64, f64)>,
+    disk: Option<(f64, f64)>,
+    /// The charge, and the watts into it.
+    battery: Option<(f64, Option<f64>)>,
     thermal: Option<&'static str>,
 }
 
@@ -109,8 +115,13 @@ impl From<&Sample> for Figures {
             system_w: s.watts.and_then(|w| w.system),
             gpu_pct: s.gpu_pct,
             cpu_c: s.cpu_c,
+            gpu_c: s.gpu_c,
             fan_rpm: s.fans_rpm.iter().max().copied(),
             used_mib: s.memory.map(|m| m.used_mib),
+            swap_mib: s.memory.map(|m| m.swap_mib),
+            network: s.traffic.map(|t| (t.received as f64, t.sent as f64)),
+            disk: s.disk.map(|d| (d.read as f64, d.written as f64)),
+            battery: s.battery.map(|b| (b.charge_pct, b.power_w)),
             pressure_pct: s.memory.and_then(|m| m.pressure_pct).map(f64::from),
             thermal: s.thermal.map(|t| t.name()),
         }
@@ -132,12 +143,31 @@ impl From<&Minute> for Figures {
             cpu_w: avg(m.cpu_w),
             system_w: avg(m.system_w),
             gpu_pct: avg(m.gpu_pct),
+            is_estimate: false,
             cpu_c: avg(m.cpu_c),
+            gpu_c: avg(m.gpu_c),
+            fan_rpm: {
+                let fans = m.fans_rpm.iter().map(|fan| fan.avg.round() as u32);
+                fans.max()
+            },
             used_mib: avg(m.memory_used_mib).map(|mib| mib as u64),
+            swap_mib: avg(m.swap_mib).map(|mib| mib as u64),
             pressure_pct: avg(m.pressure_pct),
+            network: avg(m.net_in).zip(avg(m.net_out)),
+            disk: avg(m.disk_r).zip(avg(m.disk_w)),
+            battery: avg(m.battery_pct).map(|charge| (charge, avg(m.battery_w))),
             thermal: m.thermal.map(|t| t.name()),
-            ..Self::default()
         }
+    }
+}
+
+/// "46%, charging with 38 W".
+fn battery_text((charge, watts_in): (f64, Option<f64>)) -> String {
+    let charge = whole_percent(charge);
+    match watts_in {
+        Some(w) if w >= 0.05 => format!("{charge}, charging with {}", watts(w)),
+        Some(w) if w <= -0.05 => format!("{charge}, giving {}", watts(-w)),
+        _ => charge,
     }
 }
 
@@ -178,10 +208,23 @@ pub fn figures(moment: &Moment, tiers: &[String]) -> Vec<MomentFigure> {
     add("System power", f.system_w.map(watts), None);
     add("GPU", f.gpu_pct.map(whole_percent), None);
     add("CPU temperature", f.cpu_c.map(format::degrees), None);
+    add("GPU temperature", f.gpu_c.map(format::degrees), None);
     add("Fan", f.fan_rpm.map(|rpm| format!("{rpm} rpm")), None);
     let used = f.used_mib.map(|mib| format::gigabytes(mib << 20));
     add("Memory used", used, None);
+    let swap = f.swap_mib.filter(|mib| *mib > 0);
+    let swap = swap.map(|mib| format::gigabytes(mib << 20));
+    add("Swap", swap, None);
     add("Memory pressure", f.pressure_pct.map(whole_percent), None);
+    let both = |(a, b): (f64, f64), [first, second]: [&str; 2]| {
+        let (a, b) = (format::rate(a), format::rate(b));
+        format!("{a} {first}, {b} {second}")
+    };
+    let network = f.network.map(|n| both(n, ["in", "out"]));
+    add("Network", network, None);
+    let disk = f.disk.map(|d| both(d, ["read", "written"]));
+    add("Disk", disk, None);
+    add("Battery", f.battery.map(battery_text), None);
     add("Thermal state", f.thermal.map(str::to_owned), None);
     all
 }
@@ -213,7 +256,7 @@ pub fn processes(moment: &Moment) -> Vec<MomentProcess> {
                     name: p.name.clone(),
                     cpu_pct: p.cpu_seconds / seconds * 100.,
                     top_tier_cpu_pct: None,
-                    memory_mib: None,
+                    memory_mib: p.memory_mib.map(|m| m.avg.round() as u64),
                     qos: None,
                 })
                 .collect();

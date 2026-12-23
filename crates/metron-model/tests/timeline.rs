@@ -6,7 +6,9 @@ use std::fs;
 
 use common::history::{DAY, Dir, HOUR, TEN, busy, header, ms, record, tick, writer};
 use common::{read_over, row, started, using};
-use metron_model::history::{Figure, LinePoint, Moment, Recorder, Timeline, ViewPoint};
+use metron_model::history::{
+    Away, AwayKind, Figure, LinePoint, Moment, Recorder, Timeline, View, ViewPoint,
+};
 use metron_model::{EventKind, InsightRow};
 use metron_sampler::record::Session;
 use metron_sampler::{DiskInfo, MemoryInfo, NetworkInfo, PowerInfo, ProcessRow, Snapshot};
@@ -20,6 +22,11 @@ fn fill(dir: &Dir, from: u64, to: u64, cpu: impl Fn(u64) -> f64) {
         writer.write(&recorder.ingest(&busy(t, cpu(t)), None));
     }
     assert_eq!(writer.error(), None);
+}
+
+/// The gaps, from and to.
+fn times(view: &View) -> Vec<(u64, u64)> {
+    view.gaps.iter().map(|g| (g.from_ms, g.to_ms)).collect()
 }
 
 fn segments(points: &[ViewPoint]) -> Vec<u32> {
@@ -76,7 +83,7 @@ fn one_busy_sample_shows_in_a_week() {
     assert!(peak.time_ms.abs_diff(ms(busy_at)) < ms(20 * MIN));
     // Everything around the six hours is a gap.
     assert_eq!(
-        view.gaps,
+        times(&view),
         [
             (ms(from), ms(TEN)),
             (ms(TEN + 6 * HOUR), ms(from + 7 * DAY))
@@ -93,7 +100,7 @@ fn a_gap_is_never_bridged() {
     let view = Timeline::open(&dir.0)
         .view(ms(TEN), ms(TEN + 1802), 1)
         .unwrap();
-    assert_eq!(view.gaps, [(ms(TEN + 600), ms(TEN + 900))]);
+    assert_eq!(times(&view), [(ms(TEN + 600), ms(TEN + 900))]);
     assert_eq!(segments(&view.points), [0, 1]);
     assert_eq!(view.points.len(), 2);
     assert!(view.points[0].time_ms < ms(TEN + 600));
@@ -107,7 +114,7 @@ fn an_empty_or_missing_folder_is_one_gap() {
     assert_eq!(timeline.extent().unwrap(), None);
     let view = timeline.view(ms(TEN), ms(TEN + HOUR), 60).unwrap();
     assert!(view.points.is_empty() && view.tiers.is_empty());
-    assert_eq!(view.gaps, [(ms(TEN), ms(TEN + HOUR))]);
+    assert_eq!(times(&view), [(ms(TEN), ms(TEN + HOUR))]);
     assert_eq!(timeline.moment(ms(TEN)).unwrap(), None);
     assert_eq!(timeline.step(ms(TEN), true).unwrap(), None);
     assert_eq!(timeline.step(ms(TEN), false).unwrap(), None);
@@ -187,6 +194,28 @@ fn without_samples_a_moment_is_its_minute() {
     assert_eq!(step(ms(TEN + HOUR), false), Some(ms(TEN + HOUR - 60)));
     assert_eq!(step(ms(TEN), false), None);
     assert_eq!(step(ms(TEN + 2 * HOUR), true), None);
+}
+
+/// Samples are deleted after a week, minutes after a month.
+#[test]
+fn without_samples_an_hour_is_drawn_from_its_minutes() {
+    let dir = Dir::new();
+    fill(&dir, TEN, TEN + 2 * HOUR + 2, |_| 10.0);
+    fs::remove_file(dir.0.join("samples-2026-12-21T10.ndjson.gz")).unwrap();
+    let timeline = Timeline::open(&dir.0);
+    let names = ["cargo".to_owned()];
+    let count = |from, to| {
+        let view = timeline.view(ms(from), ms(to), 600).unwrap();
+        let lines = timeline.process_lines(&names, Figure::Cpu, ms(from), ms(to), 600);
+        assert_eq!(view.gaps, [], "{from}");
+        let points = lines.unwrap()[0].points.len();
+        assert_eq!(points, view.points.len());
+        points
+    };
+    assert_eq!(count(TEN, TEN + HOUR), 60);
+    // Partly deleted.
+    assert_eq!(count(TEN + 1800, TEN + 5400), 60);
+    assert_eq!(count(TEN + HOUR, TEN + 2 * HOUR), 600);
 }
 
 #[test]
@@ -694,11 +723,182 @@ fn a_month_by_the_hour_says_what_its_minutes_say() {
         (ms(gap + MIN), ms(gap + 30 * MIN)),
         (ms(TEN + 5 * HOUR), ms(end)),
     ];
-    assert_eq!(view.gaps, expected);
+    assert_eq!(times(&view), expected);
 
     let names = ["cargo".to_owned()];
     let lines = timeline.process_lines(&names, Figure::Cpu, ms(month), ms(end), 600);
     let line = &lines.unwrap()[0];
     let highest = line.points.iter().map(|p| p.value.max).fold(0.0, f64::max);
     assert_eq!(highest, 900.0);
+}
+
+/// Records from `from` until before `to`, after a time with this reason.
+fn after(dir: &Dir, away: Option<(AwayKind, u64, u64)>, from: u64, to: u64) {
+    let (mut recorder, mut writer) = (Recorder::default(), writer(&dir.0));
+    recorder.was_away(away.map(|(kind, from, to)| Away {
+        kind,
+        from_ms: ms(from),
+        to_ms: ms(to),
+    }));
+    for t in (from..to).step_by(2) {
+        writer.write(&recorder.ingest(&busy(t, 50.0), None));
+    }
+    assert_eq!(writer.error(), None);
+}
+
+/// Each gap's reason, and from and to in seconds after ten.
+fn reasons(view: &View) -> Vec<(Option<AwayKind>, u64, u64)> {
+    let gap = |g: &metron_model::history::Gap| {
+        let at = |ms: u64| ms / 1000 - TEN;
+        (g.away.map(|a| a.kind), at(g.from_ms), at(g.to_ms))
+    };
+    view.gaps.iter().map(gap).collect()
+}
+
+/// From samples, minutes and hours alike.
+#[test]
+fn gaps_know_why() {
+    use AwayKind::{Asleep, Off};
+    let dir = Dir::new();
+    let nap = (Asleep, TEN + 25 * MIN + 28, TEN + 50 * MIN + 28);
+    let night = (Off, TEN + 4 * HOUR - 2, TEN + 20 * HOUR - 2);
+    after(&dir, None, TEN + 2, TEN + 25 * MIN + 30);
+    after(&dir, Some(nap), nap.2 + 2, night.1 + 2);
+    after(
+        &dir,
+        Some(night),
+        TEN + 20 * HOUR,
+        TEN + 20 * HOUR + 20 * MIN,
+    );
+    // The next day, so the first one gets its hours.
+    after(&dir, None, TEN + 40 * HOUR, TEN + 42 * HOUR);
+    let timeline = Timeline::open(&dir.0);
+    let view = |from: u64, to: u64| timeline.view(ms(from), ms(to), 600).unwrap();
+
+    let hour = view(TEN + 2, TEN + 3602);
+    assert_eq!(
+        reasons(&hour),
+        [(Some(Asleep), 25 * MIN + 28, 50 * MIN + 28)]
+    );
+    // Whole minutes around it, and one that nobody explained.
+    let expected = [
+        (Some(Asleep), 26 * MIN, 50 * MIN),
+        (Some(Off), 4 * HOUR, 20 * HOUR),
+        (None, 20 * HOUR + 20 * MIN, 24 * HOUR),
+    ];
+    assert_eq!(reasons(&view(TEN, TEN + DAY)), expected);
+    let month = view(TEN - 9 * DAY + 42 * HOUR, TEN + 42 * HOUR);
+    let found = reasons_from(&month);
+    assert_eq!(found, [Some(Asleep), Some(Off), None]);
+
+    // The view ends before anybody could tell why.
+    let evening = view(TEN + 3 * HOUR, TEN + 5 * HOUR);
+    assert_eq!(reasons(&evening), [(Some(Off), 4 * HOUR - 2, 5 * HOUR)]);
+    assert_eq!(evening.gaps[0].away.unwrap().to_ms, ms(night.2));
+    // Nothing but the gap.
+    let inside = view(TEN + 6 * HOUR, TEN + 15 * HOUR);
+    assert!(inside.points.is_empty());
+    assert_eq!(reasons(&inside), [(Some(Off), 6 * HOUR, 15 * HOUR)]);
+}
+
+/// Without the time before the first record.
+fn reasons_from(view: &View) -> Vec<Option<AwayKind>> {
+    let known = view.gaps.iter().filter(|g| g.from_ms > ms(TEN));
+    known.map(|g| g.away.map(|a| a.kind)).collect()
+}
+
+#[test]
+fn a_gap_can_have_two_reasons() {
+    use AwayKind::{Off, Stopped};
+    let dir = Dir::new();
+    after(&dir, None, TEN + 2, TEN + 602);
+    let (mut recorder, mut writer) = (Recorder::default(), writer(&dir.0));
+    let away = |kind, from, to| Away {
+        kind,
+        from_ms: ms(TEN + from),
+        to_ms: ms(TEN + to),
+    };
+    recorder.was_away([away(Off, 600, 1200), away(Stopped, 1200, 2400)]);
+    writer.write(&recorder.ingest(&busy(TEN + 2402, 1.0), None));
+    let view = Timeline::open(&dir.0)
+        .view(ms(TEN), ms(TEN + 2402), 600)
+        .unwrap();
+    assert_eq!(
+        reasons(&view),
+        [(Some(Off), 600, 1200), (Some(Stopped), 1200, 2400)]
+    );
+}
+
+/// The figures that only the graphs of the whole Mac show, and the lines of a
+/// program that holds memory and writes, at every length.
+#[test]
+fn memory_disk_heat_and_battery() {
+    let dir = Dir::new();
+    let (mut recorder, mut writer) = (Recorder::default(), writer(&dir.0));
+    let from = TEN + 14 * HOUR;
+    for t in (from..from + 26 * HOUR).step_by(2) {
+        let mut s = busy(t, 50.0);
+        // Idle, so no sample lists it.
+        let mut holder = started(9, "holder", 0.0, 5);
+        holder.footprint_bytes = Some(3 << 30);
+        holder.disk_written_per_s = Some(1_048_576.0);
+        s.processes.push(holder);
+        s.memory = Some(MemoryInfo {
+            ram_total: 48 << 30,
+            ram_used: 20 << 30,
+            swap_total: 1 << 30,
+            swap_used: 1 << 30,
+            pressure_pct: Some(40),
+        });
+        s.disk = Some(DiskInfo {
+            read_per_s: 4096.0,
+            written_per_s: 1_048_576.0,
+            drives: vec![],
+        });
+        s.temps = Some(metron_sampler::Temps {
+            cpu_c: Some(71.0),
+            gpu_c: Some(55.0),
+        });
+        let fan = |rpm| metron_sampler::FanInfo {
+            name: "Fan".into(),
+            rpm,
+            max_rpm: None,
+        };
+        s.fans = vec![fan(1000), fan(1200)];
+        writer.write(&recorder.ingest(&s, None));
+    }
+    let timeline = Timeline::open(&dir.0);
+    let names = ["holder".to_owned()];
+    for (start, end) in [
+        (from + HOUR, from + 2 * HOUR),
+        (from, from + 26 * HOUR),
+        (from - 9 * DAY, from + 20 * HOUR),
+    ] {
+        let (start, end) = (ms(start), ms(end));
+        let view = timeline.view(start, end, 600).unwrap();
+        let p = &view.points[0];
+        let of = |m: Option<metron_model::history::Mean>| m.map(|m| m.avg);
+        assert_eq!(of(p.memory), Some(f64::from(20 << 10) * 1_048_576.0));
+        assert_eq!(of(p.swap), Some(1_073_741_824.0));
+        assert_eq!(of(p.disk_read), Some(4096.0));
+        assert_eq!(of(p.disk_written), Some(1_048_576.0));
+        assert_eq!((of(p.cpu_c), of(p.gpu_c)), (Some(71.0), Some(55.0)));
+        assert_eq!(of(p.fan_rpm), Some(1200.0));
+        assert_eq!((p.battery_pct, p.battery_w), (None, None));
+
+        let line = |figure| {
+            let mut lines = timeline.process_lines(&names, figure, start, end, 600);
+            lines.as_mut().unwrap().remove(0).points
+        };
+        for (figure, expected) in [
+            (Figure::Memory, 3.0 * 1_073_741_824.0),
+            (Figure::Disk, 1_048_576.0),
+        ] {
+            let points = line(figure);
+            assert!(!points.is_empty(), "{figure:?}");
+            let is_right = |p: &LinePoint| (p.value.avg - expected).abs() < 1.0;
+            assert!(points.iter().all(is_right), "{figure:?} {:?}", points[0]);
+        }
+        assert!(line(Figure::Heat).is_empty());
+    }
 }

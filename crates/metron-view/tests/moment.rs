@@ -37,11 +37,51 @@ fn minute() -> Moment {
         "procs": [
             {"name": "idle", "s": 0, "peak": 0},
             {"name": "Quill", "s": 3, "peak": 20},
-            {"name": "compiler", "s": 60, "peak": 300},
+            {"name": "compiler", "s": 60, "peak": 300, "mem": {"avg": 340, "max": 400}},
         ],
     }))
     .unwrap();
     Moment::Minute(minute)
+}
+
+/// Swap, disk, network and the battery, from a sample and from a minute.
+#[test]
+fn a_moment_says_what_the_graphs_show() {
+    let mean = |v: f64| json!({"avg": v, "max": v * 2.0});
+    let sample: Sample = serde_json::from_value(json!({
+        "t": 5000, "dt": 2000, "cpu": 14, "user": 10, "tiers": [], "clusters": [],
+        "gpu_c": 41, "rpm": [1200], "mem": {"used": 19_660, "swap": 512},
+        "net": {"in": 24_576, "out": 0}, "disk": {"r": 4096, "w": 1_048_576},
+        "bat": {"pct": 46, "w": 38},
+    }))
+    .unwrap();
+    let minute: Minute = serde_json::from_value(json!({
+        "t": 60_000, "dt": 60_000, "cpu": mean(14.0), "tiers": [],
+        "gpu_c": mean(41.0), "rpm": [mean(900.0), mean(1200.0)],
+        "mem": mean(19_660.0), "swap": mean(512.0),
+        "net_in": mean(24_576.0), "net_out": mean(0.0),
+        "disk_r": mean(4096.0), "disk_w": mean(1_048_576.0),
+        "bat": mean(46.0), "bat_w": {"avg": -12, "max": -3},
+    }))
+    .unwrap();
+    for (moment, battery) in [
+        (Moment::Sample(sample), "46%, charging with 38 W"),
+        (Moment::Minute(minute), "46%, giving 12 W"),
+    ] {
+        let all = figures(&moment, &[]);
+        let texts: Vec<_> = all.iter().map(|f| (&f.name[..], &f.value[..])).collect();
+        let expected = [
+            ("CPU", "14%"),
+            ("GPU temperature", "41 °C"),
+            ("Fan", "1200 rpm"),
+            ("Memory used", "19.2 GB"),
+            ("Swap", "0.5 GB"),
+            ("Network", "24 KB/s in, 0 KB/s out"),
+            ("Disk", "4 KB/s read, 1.0 MB/s written"),
+            ("Battery", battery),
+        ];
+        assert_eq!(texts, expected);
+    }
 }
 
 #[test]
@@ -89,7 +129,7 @@ fn a_minute_is_an_average_of_what_was_recorded() {
     let shares: Vec<_> = all.iter().map(|p| (&p.name[..], p.cpu_pct)).collect();
     assert_eq!(shares, [("compiler", 200.), ("Quill", 10.)]);
     let cells = MomentColumn::ALL.map(|c| c.cell(&all[0]));
-    assert_eq!(cells, ["compiler", "", "200.0", "", "", ""]);
+    assert_eq!(cells, ["compiler", "", "200.0", "", "340.0 MB", ""]);
     let first = &figures(&minute(), &tiers())[..2];
     assert_eq!((&first[0].value[..], &first[1].value[..]), ("40%", "70%"));
 }

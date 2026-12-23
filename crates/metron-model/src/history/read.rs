@@ -26,9 +26,10 @@ const BETTER_BY_MS: u64 = 1_000;
 
 /// How much of each kind to keep in memory, in unpacked bytes: about ten hours
 /// of samples and more than a month of hours, which take up to twice that, and
-/// eight days of minutes, which take half.
+/// nine days of minutes on a busy Mac, which take half. A view of eight days
+/// touches nine files, and one that does not fit would be read again each time.
 const KEEP_SAMPLES: u64 = 24_000_000;
-const KEEP_MINUTES: u64 = 90_000_000;
+const KEEP_MINUTES: u64 = 110_000_000;
 const KEEP_HOURS: u64 = 16_000_000;
 
 /// Records in time order.

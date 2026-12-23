@@ -12,7 +12,7 @@ use super::names::Kind;
 use super::read::{Shared, still_there};
 use super::record::{MeanBuilder, MinuteProcess, Names, Part, minute_of, rebuild};
 use super::stretches::{Finder, Stretch, join, reaches_back, reaches_on};
-use super::{DAY_MS, GAP_MS, HOUR_MS, Header, MINUTE_MS, Mean, Minute, Reader, Sample, csv};
+use super::{Away, DAY_MS, GAP_MS, HOUR_MS, Header, MINUTE_MS, Mean, Minute, Reader, Sample, csv};
 use crate::alert::name_matches;
 use crate::{Event, EventKind, InsightRow};
 
@@ -21,6 +21,8 @@ const SAMPLES_UP_TO_MS: u64 = 3 * HOUR_MS;
 /// And up to this from minutes, beyond it from hours: a month of minutes
 /// would take half a gigabyte.
 const MINUTES_UP_TO_MS: u64 = 8 * DAY_MS;
+
+const MIB: f64 = 1_048_576.0;
 
 /// A point of the graph: the records of a short stretch together.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,14 +40,35 @@ pub struct ViewPoint {
     pub gpu_pct: Option<Mean>,
     /// Bytes per second, received and sent together.
     pub traffic: Option<Mean>,
+    /// Bytes.
+    pub memory: Option<Mean>,
+    pub swap: Option<Mean>,
+    /// Bytes per second.
+    pub disk_read: Option<Mean>,
+    pub disk_written: Option<Mean>,
+    pub cpu_c: Option<Mean>,
+    pub gpu_c: Option<Mean>,
+    /// The fastest fan.
+    pub fan_rpm: Option<Mean>,
+    pub battery_pct: Option<Mean>,
+    /// Into the battery; negative while it is being used up.
+    pub battery_w: Option<Mean>,
+}
+
+/// Time without records, as much of it as is in view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gap {
+    pub from_ms: u64,
+    pub to_ms: u64,
+    /// Why, if the recorder knew, and how long that really lasted.
+    pub away: Option<Away>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct View {
     pub tiers: Vec<String>,
     pub points: Vec<ViewPoint>,
-    /// Time without records, from and to.
-    pub gaps: Vec<(u64, u64)>,
+    pub gaps: Vec<Gap>,
     /// Spikes, alerts and thermal changes, oldest first.
     pub events: Vec<Event>,
 }
@@ -99,6 +122,15 @@ struct Piece<'a> {
     chip_w: Option<Mean>,
     gpu: Option<Mean>,
     traffic: Option<Mean>,
+    memory_mib: Option<Mean>,
+    swap_mib: Option<Mean>,
+    disk_read: Option<Mean>,
+    disk_written: Option<Mean>,
+    cpu_c: Option<Mean>,
+    gpu_c: Option<Mean>,
+    fan_rpm: Option<Mean>,
+    battery_pct: Option<Mean>,
+    battery_w: Option<Mean>,
 }
 
 /// The history of this Mac, or one CSV recording.
@@ -148,7 +180,7 @@ impl Timeline {
     /// most (a gap adds one).
     pub fn view(&self, from_ms: u64, to_ms: u64, buckets: u32) -> io::Result<View> {
         let mut view = ViewBuilder::new(from_ms, to_ms, buckets);
-        let header = if to_ms.saturating_sub(from_ms) <= SAMPLES_UP_TO_MS {
+        let header = if self.uses_samples(from_ms, to_ms)? {
             // A sample covers the time before it.
             let (header, samples) = self.samples(from_ms + 1, to_ms + 1)?;
             for s in &samples {
@@ -165,7 +197,17 @@ impl Timeline {
                     chip_w: s.watts.map(|w| Mean::of(w.chip)),
                     gpu: s.gpu_pct.map(Mean::of),
                     traffic: s.traffic.map(|t| Mean::of((t.received + t.sent) as f64)),
+                    memory_mib: s.memory.map(|m| Mean::of(m.used_mib as f64)),
+                    swap_mib: s.memory.map(|m| Mean::of(m.swap_mib as f64)),
+                    disk_read: s.disk.map(|d| Mean::of(d.read as f64)),
+                    disk_written: s.disk.map(|d| Mean::of(d.written as f64)),
+                    cpu_c: s.cpu_c.map(Mean::of),
+                    gpu_c: s.gpu_c.map(Mean::of),
+                    fan_rpm: s.fans_rpm.iter().max().map(|&v| Mean::of(f64::from(v))),
+                    battery_pct: s.battery.map(|b| Mean::of(b.charge_pct)),
+                    battery_w: s.battery.and_then(|b| b.power_w).map(Mean::of),
                 });
+                view.away.extend(&s.away);
                 let marks = s.events.iter().filter(|e| is_mark(e.kind));
                 view.events.extend(marks.map(|e| e.event(s.time_ms)));
             }
@@ -173,6 +215,7 @@ impl Timeline {
         } else if let Some(reader) = self.by_the_hour(from_ms, to_ms) {
             let hours = reader.shared_hours(from_ms, to_ms)?;
             for h in &hours.records {
+                view.away.extend(&h.sum.away);
                 for (start, end) in h.recorded_ms() {
                     if end > from_ms && start < to_ms {
                         view.add_minutes(&h.sum, start, end);
@@ -188,6 +231,7 @@ impl Timeline {
             for m in &minutes {
                 let m = m.figures();
                 view.add_minutes(m, m.time_ms, m.time_ms + MINUTE_MS);
+                view.away.extend(&m.away);
                 view.events
                     .extend(m.events.iter().map(|e| e.event(m.time_ms)));
             }
@@ -199,13 +243,51 @@ impl Timeline {
         {
             view.covered_from(next.time_ms.saturating_sub(next.interval_ms));
         }
+        if view.ends_in_a_gap() {
+            view.away.extend(self.away_after(to_ms)?);
+        }
         Ok(view.finish(header.map_or_else(Vec::new, |h| h.tiers)))
+    }
+
+    /// Whether a view of this time is drawn from samples. Those are deleted
+    /// long before the minutes: where only these are left, they have to do.
+    fn uses_samples(&self, from_ms: u64, to_ms: u64) -> io::Result<bool> {
+        if to_ms.saturating_sub(from_ms) > SAMPLES_UP_TO_MS {
+            return Ok(false);
+        }
+        let Source::Folder(reader) = &self.source else {
+            return Ok(true);
+        };
+        let files = reader.files()?;
+        let oldest = files.iter().find(|f| f.kind == Kind::Samples);
+        let samples_from = oldest.map_or(u64::MAX, |f| f.start_ms);
+        if samples_from <= from_ms {
+            return Ok(true);
+        }
+        let (_, before) = self.minutes(from_ms, to_ms.min(samples_from))?;
+        Ok(before.is_empty())
+    }
+
+    /// What the first record after `time_ms` says about the time before it.
+    fn away_after(&self, time_ms: u64) -> io::Result<Vec<Away>> {
+        if matches!(self.source, Source::Recording { .. }) {
+            return Ok(vec![]);
+        }
+        // A minute's time is its start, so the next one may begin right there.
+        let Some(next) = self.step(time_ms.saturating_sub(1), true)? else {
+            return Ok(vec![]);
+        };
+        Ok(match self.moment(next)? {
+            Some(Moment::Sample(s)) => s.away,
+            Some(Moment::Minute(m)) => m.away,
+            None => vec![],
+        })
     }
 
     /// A line for each of `names` from `from_ms` to `to_ms`, in the same
     /// buckets as [`Timeline::view`]. Up to three hours it comes from samples,
     /// which list the ten busiest processes, beyond that from minutes or
-    /// hours.
+    /// hours. Memory and disk use are only known by the minute.
     pub fn process_lines(
         &self,
         names: &[String],
@@ -216,7 +298,16 @@ impl Timeline {
     ) -> io::Result<Vec<ProcessLine>> {
         let buckets = Buckets::new(from_ms, to_ms, buckets);
         let mut lines = Lines::new(names, figure, buckets, self.least_listed());
-        if to_ms.saturating_sub(from_ms) <= SAMPLES_UP_TO_MS {
+        if !figure.has_processes() {
+            return Ok(lines.finish());
+        }
+        let by_sample = match self.source {
+            Source::Folder(_) if figure.is_by_the_minute() => false,
+            // Its minutes are put together from samples and don't know more.
+            Source::Recording { .. } if figure.is_by_the_minute() => true,
+            _ => self.uses_samples(from_ms, to_ms)?,
+        };
+        if by_sample {
             for s in &self.samples(from_ms + 1, to_ms + 1)?.1 {
                 lines.add_sample(s);
             }
@@ -567,6 +658,43 @@ impl Buckets {
     }
 }
 
+/// A time without records, in as many parts as it has reasons. Minutes begin
+/// before their first sample and end after their last, so less than one at
+/// an edge isn't a part of its own.
+fn explained((from_ms, to_ms): (u64, u64), away: &[Away]) -> Vec<Gap> {
+    let mut parts: Vec<Gap> = Vec::new();
+    let mut at = from_ms;
+    for a in away {
+        let (from, to) = (a.from_ms.max(at), a.to_ms.min(to_ms));
+        if to <= from {
+            continue;
+        }
+        if from - at > MINUTE_MS {
+            parts.push(Gap {
+                from_ms: at,
+                to_ms: from,
+                away: None,
+            });
+            at = from;
+        }
+        parts.push(Gap {
+            from_ms: at,
+            to_ms: to,
+            away: Some(*a),
+        });
+        at = to;
+    }
+    match parts.last_mut() {
+        Some(last) if to_ms - at <= MINUTE_MS => last.to_ms = to_ms,
+        _ => parts.push(Gap {
+            from_ms: at,
+            to_ms,
+            away: None,
+        }),
+    }
+    parts
+}
+
 /// Puts records into buckets, starting a new one after every gap.
 struct ViewBuilder {
     buckets: Buckets,
@@ -576,6 +704,7 @@ struct ViewBuilder {
     open: Option<Bucket>,
     points: Vec<ViewPoint>,
     gaps: Vec<(u64, u64)>,
+    away: Vec<Away>,
     events: Vec<Event>,
 }
 
@@ -591,6 +720,15 @@ struct Bucket {
     chip_w: MeanBuilder,
     gpu: MeanBuilder,
     traffic: MeanBuilder,
+    memory_mib: MeanBuilder,
+    swap_mib: MeanBuilder,
+    disk_read: MeanBuilder,
+    disk_written: MeanBuilder,
+    cpu_c: MeanBuilder,
+    gpu_c: MeanBuilder,
+    fan_rpm: MeanBuilder,
+    battery_pct: MeanBuilder,
+    battery_w: MeanBuilder,
 }
 
 impl ViewBuilder {
@@ -602,6 +740,7 @@ impl ViewBuilder {
             open: None,
             points: Vec::new(),
             gaps: Vec::new(),
+            away: Vec::new(),
             events: Vec::new(),
         }
     }
@@ -633,10 +772,23 @@ impl ViewBuilder {
             }
             b.tiers[i].add_mean(Some(load), s.weight);
         }
-        b.pressure.add_mean(s.pressure, s.weight);
-        b.chip_w.add_mean(s.chip_w, s.weight);
-        b.gpu.add_mean(s.gpu, s.weight);
-        b.traffic.add_mean(s.traffic, s.weight);
+        for (builder, mean) in [
+            (&mut b.pressure, s.pressure),
+            (&mut b.chip_w, s.chip_w),
+            (&mut b.gpu, s.gpu),
+            (&mut b.traffic, s.traffic),
+            (&mut b.memory_mib, s.memory_mib),
+            (&mut b.swap_mib, s.swap_mib),
+            (&mut b.disk_read, s.disk_read),
+            (&mut b.disk_written, s.disk_written),
+            (&mut b.cpu_c, s.cpu_c),
+            (&mut b.gpu_c, s.gpu_c),
+            (&mut b.fan_rpm, s.fan_rpm),
+            (&mut b.battery_pct, s.battery_pct),
+            (&mut b.battery_w, s.battery_w),
+        ] {
+            builder.add_mean(mean, s.weight);
+        }
     }
 
     /// A minute, or part of an hour with the figures of all of it.
@@ -661,6 +813,19 @@ impl ViewBuilder {
                 avg: received.avg + sent.avg,
                 max: received.max.max(sent.max).max(received.avg + sent.avg),
             }),
+            memory_mib: m.memory_used_mib,
+            swap_mib: m.swap_mib,
+            disk_read: m.disk_r,
+            disk_written: m.disk_w,
+            cpu_c: m.cpu_c,
+            gpu_c: m.gpu_c,
+            fan_rpm: m
+                .fans_rpm
+                .iter()
+                .copied()
+                .max_by(|a, b| a.avg.total_cmp(&b.avg)),
+            battery_pct: m.battery_pct,
+            battery_w: m.battery_w,
         });
     }
 
@@ -671,9 +836,20 @@ impl ViewBuilder {
         }
     }
 
+    fn ends_in_a_gap(&self) -> bool {
+        self.buckets.to_ms > self.end_ms + GAP_MS
+    }
+
     fn close(&mut self) {
         let Some(b) = self.open.take() else { return };
         let none = Mean::of(0.0);
+        let bytes = |mib: MeanBuilder| {
+            let m = mib.finish()?;
+            Some(Mean {
+                avg: m.avg * MIB,
+                max: m.max * MIB,
+            })
+        };
         self.points.push(ViewPoint {
             time_ms: b.start_ms.midpoint(b.end_ms),
             segment: b.segment,
@@ -687,19 +863,32 @@ impl ViewBuilder {
             chip_w: b.chip_w.finish(),
             gpu_pct: b.gpu.finish(),
             traffic: b.traffic.finish(),
+            memory: bytes(b.memory_mib),
+            swap: bytes(b.swap_mib),
+            disk_read: b.disk_read.finish(),
+            disk_written: b.disk_written.finish(),
+            cpu_c: b.cpu_c.finish(),
+            gpu_c: b.gpu_c.finish(),
+            fan_rpm: b.fan_rpm.finish(),
+            battery_pct: b.battery_pct.finish(),
+            battery_w: b.battery_w.finish(),
         });
     }
 
     fn finish(mut self, tiers: Vec<String>) -> View {
         self.close();
-        if self.buckets.to_ms > self.end_ms + GAP_MS {
+        if self.ends_in_a_gap() {
             self.gaps.push((self.end_ms, self.buckets.to_ms));
         }
+        self.away.sort_unstable_by_key(|a| (a.from_ms, a.to_ms));
+        self.away.dedup();
+        let away = &self.away;
+        let gaps = self.gaps.iter().flat_map(|&gap| explained(gap, away));
         self.events.sort_by_key(|e| e.time_ms);
         View {
             tiers,
             points: self.points,
-            gaps: self.gaps,
+            gaps: gaps.collect(),
             events: self.events,
         }
     }

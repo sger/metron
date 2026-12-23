@@ -61,7 +61,9 @@ impl Happened {
 pub fn figure(kind: StretchKind) -> Figure {
     match kind {
         StretchKind::Gpu => Figure::Gpu,
-        _ => Figure::Cpu,
+        StretchKind::Memory => Figure::Memory,
+        StretchKind::Heat => Figure::Heat,
+        StretchKind::Cpu | StretchKind::Program => Figure::Cpu,
     }
 }
 
@@ -83,8 +85,11 @@ fn title(kind: StretchKind) -> &'static str {
     }
 }
 
-/// Whole minutes: "42 min", "2 h", "2 h 30 min".
-fn length(ms: u64) -> String {
+/// Whole minutes: "42 min", "2 h", "2 h 30 min". Less than one in seconds.
+pub(crate) fn length(ms: u64) -> String {
+    if ms < 60_000 {
+        return format!("{} s", ms / 1000);
+    }
     let minutes = ms / 60_000;
     match (minutes / 60, minutes % 60) {
         (0, m) => format!("{m} min"),

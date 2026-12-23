@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use metron_model::history::Mean;
 use metron_model::{AlertRule, Event, EventKind, InsightRow};
 use metron_sampler::record::Summary;
 use metron_sampler::*;
@@ -687,7 +688,29 @@ pub fn insights() -> Insights {
         row("shell", 0., 0.),
         row("syncd", 10.585, 140.),
     ];
-    for row in &mut rows {
+    // Megabytes held, read and written.
+    let held = [
+        (412, 31, 88),
+        (264, 0, 0),
+        (988, 4, 12),
+        (215, 9, 40),
+        (64, 3, 1),
+        (2310, 1840, 6120),
+        (12, 0, 0),
+        (540, 310, 420),
+        (96, 57, 2),
+        (180, 720, 910),
+        (48, 0, 0),
+        (6, 0, 0),
+        (22, 150, 33),
+    ];
+    for (row, (memory, read, written)) in rows.iter_mut().zip(held) {
+        let megabytes = |m: u64| (m << 20) as f64;
+        row.memory_bytes = Some(Mean {
+            avg: megabytes(memory),
+            max: megabytes(memory + memory / 5),
+        });
+        (row.read_bytes, row.written_bytes) = (read << 20, written << 20);
         match row.name.as_str() {
             "linker" => row.starts = 1,
             "linter" => (row.starts, row.exits) = (7, 7),

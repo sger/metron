@@ -849,7 +849,7 @@ fn draw_timeline(p: &mut Pictures) {
     // A week earlier there is nothing.
     p.timeline("timeline-gap", &[LIGHT], room, usual, |cx, w| {
         point_at(cx, w, (207., 20.), true);
-        point_at(cx, w, (408., 20.), true);
+        point_at(cx, w, (430., 20.), true);
     });
     p.timeline("timeline-moment", &[LIGHT, DARK], room, usual, |cx, w| {
         point_at(cx, w, (at(28.55), 120.), true);
@@ -890,9 +890,43 @@ fn draw_timeline(p: &mut Pictures) {
         point_at(cx, w, (at(38.), 120.), true);
     });
     p.timeline("timeline-gpu", &[LIGHT, DARK], room, usual, |cx, w| {
-        point_at(cx, w, (107., 59.), true);
+        point_at(cx, w, (69., 59.), true);
         for row in &ROW[..2] {
             point_at(cx, w, (60., *row), true);
+        }
+    });
+    p.timeline("timeline-memory", &[LIGHT, DARK], room, usual, |cx, w| {
+        point_at(cx, w, (117., 59.), true);
+        for row in &ROW[..2] {
+            point_at(cx, w, (60., *row), true);
+        }
+        point_at(cx, w, (at(38.), 200.), false);
+    });
+    p.timeline("timeline-disk", &[LIGHT], room, usual, |cx, w| {
+        point_at(cx, w, (223., 59.), true);
+        point_at(cx, w, (60., ROW[0]), true);
+    });
+    p.timeline("timeline-heat", &[LIGHT, DARK], room, usual, |cx, w| {
+        point_at(cx, w, (207., 20.), true);
+        point_at(cx, w, (261., 59.), true);
+        point_at(cx, w, (704., 120.), false);
+    });
+    p.timeline("timeline-battery", &[LIGHT, DARK], room, usual, |cx, w| {
+        point_at(cx, w, (115., 20.), true);
+        point_at(cx, w, (306., 59.), true);
+    });
+    p.timeline("timeline-battery-small", &[LIGHT], small, usual, |cx, w| {
+        point_at(cx, w, (105., 20.), true);
+        point_at(cx, w, (306., 59.), true);
+    });
+    // The pointer on last night, and a click on it.
+    p.timeline("timeline-asleep", &[LIGHT, DARK], room, usual, |cx, w| {
+        point_at(cx, w, (115., 20.), true);
+        point_at(cx, w, (12. + 972. * 18. / 24., 120.), true);
+    });
+    p.timeline("timeline-asleep-alone", &[LIGHT], room, usual, |cx, w| {
+        for _ in 0..4 {
+            point_at(cx, w, (452., 20.), true);
         }
     });
     p.timeline("timeline-network-small", &[LIGHT], small, usual, |cx, w| {

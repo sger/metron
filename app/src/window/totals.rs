@@ -44,10 +44,13 @@ fn usual_width(column: TotalsColumn, shows_day: bool) -> f32 {
     match column {
         TotalsColumn::Name => 192.,
         TotalsColumn::LastSpike if shows_day => 135.,
-        TotalsColumn::CpuTime | TotalsColumn::PeakCpu | TotalsColumn::LastSpike => 105.,
-        TotalsColumn::GpuTime | TotalsColumn::Network => 95.,
-        TotalsColumn::Spikes | TotalsColumn::Starts => 75.,
-        TotalsColumn::Exits => 72.,
+        TotalsColumn::CpuTime | TotalsColumn::PeakCpu => 100.,
+        TotalsColumn::LastSpike => 105.,
+        TotalsColumn::GpuTime => 95.,
+        TotalsColumn::Network => 87.,
+        TotalsColumn::Memory | TotalsColumn::Disk => 82.,
+        TotalsColumn::Spikes | TotalsColumn::Starts => 70.,
+        TotalsColumn::Exits => 62.,
     }
 }
 

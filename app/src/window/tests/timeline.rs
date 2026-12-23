@@ -51,6 +51,11 @@ pub fn open(source: Source, cx: &mut TestAppContext) -> (Entity<History>, &mut V
     (history, cx)
 }
 
+/// A point of the graphs at this time of the last hour.
+pub fn place(time_ms: u64) -> f32 {
+    12. + 972. * (time_ms - at(0)) as f32 / (60 * MINUTE) as f32
+}
+
 pub fn range(history: &Entity<History>, cx: &VisualTestContext) -> (u64, u64, bool) {
     history.read_with(cx, |h, _| {
         let range = h.range();
@@ -313,7 +318,7 @@ fn a_mark_says_what_it_is_and_nothing_is_drawn_for_it(cx: &mut TestAppContext) {
         cx.run_until_parked();
         cx.debug_bounds("bubble")
     };
-    assert!(point_at(300., cx).is_none());
+    assert!(point_at(200., cx).is_none());
     let bubble = point_at(spike + 4., cx).expect("near the mark");
     assert!(f32::from(bubble.left()) > spike);
     assert!(point_at(spike + 9., cx).is_none());

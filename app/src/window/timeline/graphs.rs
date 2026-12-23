@@ -1,7 +1,7 @@
-//! The recorded load with its peaks, tiers and memory pressure, the lines of
-//! single processes, and the chip's power, below each other on one time axis.
-//! Drawn only when something new was read: what follows the pointer lies
-//! beside it.
+//! The recorded load with its peaks, tiers and memory pressure, or another
+//! figure of the whole Mac, the lines of single processes, and a small graph
+//! of what belongs to it, below each other on one time axis. Drawn only when
+//! something new was read: what follows the pointer lies beside it.
 
 use std::rc::Rc;
 
@@ -9,10 +9,11 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use metron_model::history::{Figure, LinePoint, Mean, ViewPoint};
 use metron_view::drawn::{
-    DrawnNames, figure_label, figure_text, figure_title, figure_top, value_at,
+    DrawnNames, figure_label, figure_text, figure_top, figure_word, round_up, value_at,
 };
 use metron_view::events::GraphMarker;
 use metron_view::format::whole_percent;
+use metron_view::pauses::{self, Pause, pause_at};
 use metron_view::timeline::watts_top;
 use metron_view::{GraphMarkers, TimelineRange};
 
@@ -25,19 +26,20 @@ use crate::window::spoken::Spoken;
 
 /// The names of the lines.
 const LEGEND: f32 = 20.;
-/// In front of them: which figure is shown.
-pub const PICKER: f32 = 192.;
 /// The names of the processes.
 const NAMES: f32 = 15.;
 /// Right of the plots.
 pub const LABELS: f32 = 44.;
 /// The times below the lowest plot.
 const TIMES: f32 = 17.;
-/// The power graph with its times.
-const POWER: f32 = 64.;
+/// The small graph with its times.
+const SMALL: f32 = 64.;
 const GAP: f32 = 4.;
 /// Between two names in a legend.
 pub const BETWEEN: f32 = 12.;
+
+/// A minute's figure stands in its middle.
+const HALF_A_MINUTE_MS: u64 = 30_000;
 
 /// As much as there is room for.
 const HINTS: [&str; 2] = if cfg!(target_os = "macos") {
@@ -52,6 +54,7 @@ const HINTS: [&str; 2] = if cfg!(target_os = "macos") {
     ]
 };
 const DOTTED: &[Pixels] = &[px(2.), px(2.)];
+const DASHED: &[Pixels] = &[px(4.), px(2.5)];
 const TICK: &[Pixels] = &[px(2.), px(3.)];
 
 /// What lies below each other.
@@ -61,7 +64,8 @@ pub enum Part {
     Load,
     Names,
     Lines,
-    Power,
+    /// Chip power, or what belongs to the figure above.
+    Small,
 }
 
 /// Which of them there are.
@@ -70,7 +74,7 @@ pub struct Parts {
     load: bool,
     names: bool,
     lines: bool,
-    power: bool,
+    small: bool,
 }
 
 impl Parts {
@@ -78,9 +82,9 @@ impl Parts {
     /// times there.
     pub fn below(self, part: Part) -> f32 {
         let is_last = match part {
-            Part::Load => !self.lines && !self.power,
-            Part::Lines => !self.power,
-            Part::Power => true,
+            Part::Load => !self.lines && !self.small,
+            Part::Lines => !self.small,
+            Part::Small => true,
             Part::Legend | Part::Names => false,
         };
         if is_last { TIMES } else { 0. }
@@ -94,7 +98,7 @@ impl Parts {
             (Part::Load, self.load),
             (Part::Names, self.names),
             (Part::Lines, self.lines),
-            (Part::Power, self.power),
+            (Part::Small, self.small),
         ];
         let all = all.into_iter().filter(|(_, is_there)| *is_there);
         let all = all.map(|(part, _)| {
@@ -102,7 +106,7 @@ impl Parts {
             let place = match part {
                 Part::Legend => place.flex_none().h(px(LEGEND)),
                 Part::Names => place.flex_none().h(px(NAMES)),
-                Part::Power => place.flex_none().h(px(POWER)),
+                Part::Small => place.flex_none().h(px(SMALL)),
                 Part::Load | Part::Lines => place.flex_1().min_h_0(),
             };
             fill(part, place)
@@ -214,23 +218,64 @@ fn highest(points: &[LinePoint], value: fn(&Mean) -> f64) -> f64 {
 /// colour of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Whose {
-    Mac,
+    /// What it stands for, in the legend and for screen readers.
+    Mac(&'static str, &'static str),
+    /// The same for a second one, which is dashed.
+    MacToo(&'static str, &'static str),
     Process(String, usize),
 }
 
 impl Whose {
     pub fn name(&self) -> &str {
         match self {
-            Self::Mac => "This Mac",
+            Self::Mac(name, _) | Self::MacToo(name, _) => name,
             Self::Process(name, _) => name,
         }
     }
 
+    pub fn is_process(&self) -> bool {
+        matches!(self, Self::Process(..))
+    }
+
     pub fn ink(&self, cx: &App) -> Hsla {
         match self {
-            Self::Mac => cx.theme().foreground,
+            Self::Mac(..) => cx.theme().foreground,
+            Self::MacToo(..) => cx.theme().muted_foreground,
             Self::Process(_, slot) => line_ink(*slot, cx),
         }
+    }
+
+    fn dash(&self) -> &'static [Pixels] {
+        match self {
+            Self::MacToo(..) => DASHED,
+            Self::Mac(..) | Self::Process(..) => &[],
+        }
+    }
+}
+
+type Value = fn(&ViewPoint) -> Option<Mean>;
+
+/// The whole Mac's lines for a figure.
+fn of_the_mac(figure: Figure) -> Vec<(Whose, Value)> {
+    use Whose::{Mac, MacToo};
+    const ALL: &str = "This Mac";
+    match figure {
+        Figure::Cpu => vec![(Mac(ALL, "CPU"), |p| Some(p.cpu_pct))],
+        Figure::Gpu => vec![(Mac(ALL, "GPU"), |p| p.gpu_pct)],
+        Figure::Network => vec![(Mac(ALL, "Network"), |p| p.traffic)],
+        Figure::Memory => vec![
+            (Mac("Used", "Memory used"), |p| p.memory),
+            (MacToo("Swap", "Swap"), |p| p.swap),
+        ],
+        Figure::Disk => vec![
+            (Mac("Read", "Read"), |p| p.disk_read),
+            (MacToo("Written", "Written"), |p| p.disk_written),
+        ],
+        Figure::Heat => vec![
+            (Mac("CPU", "CPU temperature"), |p| p.cpu_c),
+            (MacToo("GPU", "GPU temperature"), |p| p.gpu_c),
+        ],
+        Figure::Battery => vec![(Mac("Charge", "Battery charge"), |p| p.battery_pct)],
     }
 }
 
@@ -240,13 +285,95 @@ struct DrawnLine {
     curve: Curve,
 }
 
+/// The small graph below the others.
+struct Small {
+    name: &'static str,
+    ink: Ink,
+    curve: Curve,
+    has_peaks: bool,
+    /// The lines across, with what they stand for.
+    labels: Vec<(f32, String)>,
+}
+
+impl Small {
+    /// What explains the figure above, or else what the chip used.
+    fn new(figure: Figure, points: &[ViewPoint], range: &TimelineRange) -> Option<Self> {
+        let of = |value: Value| {
+            let points = points_of(points, value);
+            (!points.is_empty()).then_some(points)
+        };
+        let own = match figure {
+            Figure::Memory => of(|p| p.pressure_pct).map(|points| Self {
+                name: "Memory pressure",
+                ink: Ink::Purple,
+                curve: Curve::new(&points, range, 100.),
+                has_peaks: true,
+                labels: vec![(1., "100%".to_owned())],
+            }),
+            Figure::Heat => of(|p| p.fan_rpm).map(|points| {
+                let top = round_up(highest(&points, |v| v.max), 1000.);
+                Self {
+                    name: "Fans, rpm",
+                    ink: Ink::Teal,
+                    curve: Curve::new(&points, range, top),
+                    has_peaks: true,
+                    labels: vec![(1., format!("{top:.0}"))],
+                }
+            }),
+            Figure::Battery => of(|p| p.battery_w).map(|mut points| {
+                let most = points.iter().map(|p| p.value.avg.abs());
+                let top = watts_top(most.fold(0., f64::max));
+                // Charging above the middle, using it up below.
+                for p in &mut points {
+                    let avg = p.value.avg + top;
+                    p.value = Mean { avg, max: avg };
+                }
+                Self {
+                    name: "Charging (+) or using it up (−)",
+                    ink: Ink::Green,
+                    curve: Curve::new(&points, range, 2. * top),
+                    has_peaks: false,
+                    labels: vec![(1., format!("+{top:.0} W")), (0.5, "0 W".to_owned())],
+                }
+            }),
+            Figure::Cpu | Figure::Gpu | Figure::Network | Figure::Disk => None,
+        };
+        own.or_else(|| {
+            let points = of(|p| p.chip_w)?;
+            let top = watts_top(highest(&points, |v| v.max));
+            Some(Self {
+                name: "Chip power",
+                ink: Ink::Orange,
+                curve: Curve::new(&points, range, top),
+                has_peaks: true,
+                labels: vec![(1., format!("{top:.0} W"))],
+            })
+        })
+    }
+
+    fn paint(curves: &Rc<Curves>, cx: &App) -> Paint {
+        let of = Rc::clone(curves);
+        let ink = of.small.as_ref().map(|s| s.ink.of(cx));
+        Box::new(move |bounds, window| {
+            let (Some(small), Some(ink)) = (&of.small, ink) else {
+                return;
+            };
+            if small.has_peaks {
+                small.curve.paint_peaks(ink.opacity(0.18), bounds, window);
+            }
+            small.curve.paint(&Line::new(vec![], ink), bounds, window);
+        })
+    }
+}
+
 /// What was read, ready to be drawn.
 pub struct Curves {
     pub range: TimelineRange,
     pub figure: Figure,
     pub drawn: DrawnNames,
     pub parts: Parts,
-    gaps: Vec<(f32, f32)>,
+    gaps: Vec<(u64, u64)>,
+    pub pauses: Vec<Pause>,
     total: Curve,
     tiers: Vec<(String, Curve)>,
     pressure: Curve,
@@ -254,9 +381,7 @@ pub struct Curves {
     lines: Vec<DrawnLine>,
     /// The figure at the top of the lines' graph.
     top: f64,
-    power: Curve,
-    /// The same of the power graph.
-    watts: f64,
+    small: Option<Small>,
     is_empty: bool,
     /// For screen readers.
     summary: String,
@@ -272,21 +397,49 @@ impl Curves {
             let curve = of_all(&|p| p.tiers.get(i).copied(), 100.);
             (name.clone(), curve)
         };
-        let power = of(&|p| p.chip_w);
-        let watts = watts_top(highest(&power, |v| v.max));
+        let small = Small::new(figure, &view.points, &range);
 
-        let mac = match figure {
-            Figure::Cpu => vec![],
-            Figure::Gpu => of(&|p| p.gpu_pct),
-            Figure::Network => of(&|p| p.traffic),
-        };
-        let mac = (!mac.is_empty()).then_some((Whose::Mac, mac));
+        let has_load = figure == Figure::Cpu;
+        let mac = of_the_mac(figure).into_iter();
+        let mac: Vec<_> = mac.map(|(whose, v)| (whose, of(&v))).collect();
+        let mut summary: Vec<String> = Vec::new();
+        for (whose, points) in &mac {
+            let (Whose::Mac(_, what) | Whose::MacToo(_, what)) = whose else {
+                continue;
+            };
+            if points.is_empty() {
+                continue;
+            }
+            let sum: f64 = points.iter().map(|p| p.value.avg).sum();
+            let text = |value| match figure {
+                Figure::Cpu => whole_percent(value),
+                _ => figure_text(figure, value),
+            };
+            let usual = text(sum / points.len() as f64);
+            let most = text(highest(points, |v| v.max));
+            summary.push(format!("{what} {usual} on average, at most {most}"));
+        }
+        if view.points.is_empty() {
+            summary = vec!["nothing was recorded".to_owned()];
+        } else if summary.is_empty() {
+            summary = vec![format!("no {} figures", figure_word(figure))];
+        }
+        let shows_names = !shown.drawn.is_empty() && figure.has_processes();
+        if shows_names {
+            summary.push(format!("with {}", shown.drawn.names().join(", ")));
+        }
+        if !shown.pauses.is_empty() {
+            summary.push(pauses::summary(&shown.pauses));
+        }
+        // The graph above has the load already.
+        let mac = mac.into_iter();
+        let mac = mac.filter(|(_, points)| !has_load && !points.is_empty());
         let own = shown.lines.iter().filter_map(|line| {
             let slot = shown.drawn.slot(&line.name)?;
             let whose = Whose::Process(line.name.clone(), slot);
             Some((whose, line.points.clone()))
         });
-        let lines: Vec<_> = mac.into_iter().chain(own).collect();
+        let lines: Vec<_> = mac.chain(own).collect();
         let averages = lines.iter().map(|(_, points)| highest(points, |v| v.avg));
         // Only a single line shows its peaks.
         let peak = match &lines[..] {
@@ -300,47 +453,23 @@ impl Curves {
             points,
         });
 
-        let of_figure = match figure {
-            Figure::Cpu => of(&|p| Some(p.cpu_pct)),
-            Figure::Gpu => of(&|p| p.gpu_pct),
-            Figure::Network => of(&|p| p.traffic),
-        };
-        let title = figure_title(figure);
-        let mut summary = if view.points.is_empty() {
-            "nothing was recorded".to_owned()
-        } else if of_figure.is_empty() {
-            format!("no {title} figures")
-        } else {
-            let sum: f64 = of_figure.iter().map(|p| p.value.avg).sum();
-            let text = |value| match figure {
-                Figure::Cpu => whole_percent(value),
-                _ => figure_text(figure, value),
-            };
-            let usual = text(sum / of_figure.len() as f64);
-            let most = text(highest(&of_figure, |v| v.max));
-            format!("{title} {usual} on average, at most {most}")
-        };
-        if !shown.drawn.is_empty() {
-            summary += &format!("; with {}", shown.drawn.names().join(", "));
-        }
-        let gap = |&(from, to): &(u64, u64)| (share(&range, from), share(&range, to));
         Self {
             parts: Parts {
-                load: figure == Figure::Cpu,
-                names: !shown.drawn.is_empty(),
-                lines: figure != Figure::Cpu || !shown.drawn.is_empty(),
-                power: !power.is_empty(),
+                load: has_load,
+                names: shows_names,
+                lines: !has_load || shows_names,
+                small: small.is_some(),
             },
-            gaps: view.gaps.iter().map(gap).collect(),
+            gaps: view.gaps.iter().map(|g| (g.from_ms, g.to_ms)).collect(),
+            pauses: shown.pauses.clone(),
             total: of_all(&|p| Some(p.cpu_pct), 100.),
             tiers: view.tiers.iter().enumerate().map(tier).collect(),
             pressure: of_all(&|p| p.pressure_pct, 100.),
             lines: lines.collect(),
             top,
-            power: Curve::new(&power, &range, watts),
-            watts,
+            small,
             is_empty: view.points.is_empty(),
-            summary,
+            summary: summary.join("; "),
             drawn: shown.drawn.clone(),
             figure,
             range,
@@ -349,19 +478,41 @@ impl Curves {
 
     /// Whether anything is known about this process in this time.
     pub fn knows(&self, name: &str) -> bool {
-        let line = self.lines.iter().find(|l| l.whose.name() == name);
+        let mut lines = self.lines.iter();
+        let line = lines.find(|l| l.whose.is_process() && l.whose.name() == name);
         line.is_none_or(|l| !l.points.is_empty())
+    }
+
+    /// Why there are no records at this time, if that is so.
+    pub fn pause_at(&self, time_ms: u64) -> Option<usize> {
+        let found = pause_at(&self.pauses, time_ms)?;
+        self.pauses.iter().position(|p| p == found)
+    }
+
+    /// Whether it lies between two records. A Mac that is asleep writes a few
+    /// now and then.
+    pub fn is_gap(&self, time_ms: u64) -> bool {
+        let is_there = |(from, to): &(u64, u64)| (*from..*to).contains(&time_ms);
+        self.gaps.iter().any(is_there)
     }
 
     /// Every line's figure at a time: the computer's, then the largest first.
     pub fn figures(&self, time_ms: u64, reach_ms: u64) -> Vec<(&Whose, f64)> {
+        // Points of whole minutes are further apart.
+        let reach_ms = if self.figure.is_by_the_minute() {
+            reach_ms.max(HALF_A_MINUTE_MS)
+        } else {
+            reach_ms
+        };
         let value = |l: &'_ DrawnLine| value_at(&l.points, time_ms, reach_ms);
         let known = self.lines.iter();
         let mut known: Vec<_> = known.filter_map(|l| Some((&l.whose, value(l)?))).collect();
-        let is_process = |whose: &Whose| *whose != Whose::Mac;
         known.sort_by(|(a, x), (b, y)| {
-            let first = is_process(a).cmp(&is_process(b));
-            first.then_with(|| y.total_cmp(x))
+            let first = a.is_process().cmp(&b.is_process());
+            first.then_with(|| match a.is_process() {
+                true => y.total_cmp(x),
+                false => std::cmp::Ordering::Equal,
+            })
         });
         known
     }
@@ -371,6 +522,8 @@ pub struct Graphs {
     model: Entity<Model>,
     pub curves: Option<Rc<Curves>>,
     pub marks: Rc<[GraphMarker]>,
+    /// The room that the choice of figures takes from the legend.
+    picker: f32,
     /// How often it was drawn.
     #[cfg(test)]
     pub drawn: usize,
@@ -382,12 +535,18 @@ impl Graphs {
             if *read == Read::Graphs {
                 this.take(&history, cx);
             }
+            // Only the strip knows whether there is a battery to choose.
+            let picker = picker_width(history.read(cx));
+            if std::mem::replace(&mut this.picker, picker) != picker {
+                cx.notify();
+            }
         })
         .detach();
         let mut graphs = Self {
             model,
             curves: None,
             marks: Rc::new([]),
+            picker: picker_width(history.read(cx)),
             #[cfg(test)]
             drawn: 0,
         };
@@ -420,8 +579,28 @@ fn sample(color: Hsla, dash: &'static [Pixels]) -> Canvas<()> {
     crate::draw::lines(vec![line]).w(px(14.)).h(px(2.))
 }
 
-/// `width` is how wide the graphs are with their labels.
-fn legend(place: Div, curves: &Curves, width: f32, window: &Window, cx: &App) -> Div {
+/// How wide a figure's name is among the choices.
+pub fn choice_width(figure: Figure) -> f32 {
+    match figure {
+        Figure::Cpu | Figure::Gpu | Figure::Disk | Figure::Heat => 38.,
+        Figure::Memory | Figure::Network => 58.,
+        Figure::Battery => 53.,
+    }
+}
+
+fn picker_width(history: &History) -> f32 {
+    history.figures().into_iter().map(choice_width).sum()
+}
+
+/// `width` is how wide the graphs are with their labels, `picker` what stands
+/// in front of the legend.
+fn legend(
+    place: Div,
+    curves: &Curves,
+    (width, picker): (f32, f32),
+    window: &Window,
+    cx: &App,
+) -> Div {
     let ink = cx.theme().foreground;
     let mut items: Vec<(&str, Hsla, &[Pixels])> = vec![];
     if curves.parts.load {
@@ -432,14 +611,16 @@ fn legend(place: Div, curves: &Curves, width: f32, window: &Window, cx: &App) ->
             items.push(("Memory pressure", Ink::Purple.of(cx), DOTTED));
         }
     } else {
-        items.push((Whose::Mac.name(), ink, &[]));
+        let mac = curves.lines.iter().map(|l| &l.whose);
+        let mac = mac.filter(|whose| !whose.is_process());
+        items.extend(mac.map(|whose| (whose.name(), whose.ink(cx), whose.dash())));
     }
-    if curves.parts.power {
-        items.push(("Chip power", Ink::Orange.of(cx), &[]));
+    if let Some(small) = &curves.small {
+        items.push((small.name, small.ink.of(cx), &[]));
     }
     let wide = |text: &str| text_width(text, 10., FontWeight::NORMAL, window, cx);
     let names: f32 = items.iter().map(|(n, ..)| wide(n) + 18. + BETWEEN).sum();
-    let room = width - PICKER - BETWEEN - names;
+    let room = width - picker - BETWEEN - names;
     let hint = HINTS.into_iter().find(|hint| wide(hint) <= room);
     let items = items.into_iter().map(|(name, color, dash)| {
         div()
@@ -459,7 +640,7 @@ fn legend(place: Div, curves: &Curves, width: f32, window: &Window, cx: &App) ->
             .says_itself(hint)
     });
     place
-        .pl(px(PICKER + BETWEEN))
+        .pl(px(picker + BETWEEN))
         .flex()
         .items_center()
         .gap(px(BETWEEN))
@@ -550,14 +731,14 @@ fn paint_lines(curves: &Rc<Curves>, cx: &App) -> Paint {
     Box::new(move |bounds, window| {
         // One line has room for its peaks, several would hide each other.
         if let ([line], [ink]) = (&of.lines[..], &inks[..])
-            && line.whose != Whose::Mac
+            && line.whose.is_process()
         {
             line.curve.paint_peaks(ink.opacity(0.2), bounds, window);
         }
         for (line, ink) in of.lines.iter().zip(&inks) {
-            let width = if line.whose == Whose::Mac { 1.5 } else { 2. };
             let look = Line {
-                width,
+                width: if line.whose.is_process() { 2. } else { 1.5 },
+                dash: line.whose.dash(),
                 ..Line::new(vec![], *ink)
             };
             line.curve.paint(&look, bounds, window);
@@ -565,13 +746,32 @@ fn paint_lines(curves: &Rc<Curves>, cx: &App) -> Paint {
     })
 }
 
-fn paint_power(curves: &Rc<Curves>, cx: &App) -> Paint {
-    let orange = Ink::Orange.of(cx);
-    let of = Rc::clone(curves);
-    Box::new(move |bounds, window| {
-        of.power.paint_peaks(orange.opacity(0.18), bounds, window);
-        of.power.paint(&Line::new(vec![], orange), bounds, window);
-    })
+/// Why nothing was recorded, in the middle of each pause that has room for it.
+fn words(curves: &Curves, plot_width: f32, window: &Window, cx: &App) -> Vec<Div> {
+    if curves.is_empty {
+        return vec![];
+    }
+    let words = curves.pauses.iter().filter_map(|pause| {
+        let from = share(&curves.range, pause.from_ms) * plot_width;
+        let to = share(&curves.range, pause.to_ms) * plot_width;
+        let wide = text_width(pause.word(), 10., FontWeight::NORMAL, window, cx);
+        (to - from >= wide + 8.).then(|| {
+            div()
+                .absolute()
+                // Just below the line at half the height.
+                .top(relative(0.5))
+                .mt(px(3.))
+                .left(px(from))
+                .w(px(to - from))
+                .flex()
+                .justify_center()
+                .text_size(px(10.))
+                .text_color(cx.theme().muted_foreground)
+                .whitespace_nowrap()
+                .child(pause.word())
+        })
+    });
+    words.collect()
 }
 
 impl Render for Graphs {
@@ -610,7 +810,7 @@ impl Render for Graphs {
             // The lines across, with what they stand for; then the curves.
             let of = |value: f64| figure_label(curves.figure, value);
             let (labels, paint) = match part {
-                Part::Legend => return legend(place, &curves, width, window, cx),
+                Part::Legend => return legend(place, &curves, (width, self.picker), window, cx),
                 Part::Names => return place,
                 Part::Load => {
                     let labels = vec![(1., "100%".to_owned()), (0.5, "50%".to_owned())];
@@ -620,18 +820,20 @@ impl Render for Graphs {
                     let labels = vec![(1., of(curves.top)), (0.5, of(curves.top / 2.))];
                     (labels, paint_lines(&curves, cx))
                 }
-                Part::Power => {
-                    let labels = vec![(1., format!("{:.0} W", curves.watts))];
-                    (labels, paint_power(&curves, cx))
+                Part::Small => {
+                    let labels = curves.small.as_ref().map(|s| s.labels.clone());
+                    (labels.unwrap_or_default(), Small::paint(&curves, cx))
                 }
             };
             let heights: Vec<f32> = labels.iter().map(|(share, _)| *share).collect();
-            let (all, at) = (Rc::clone(&curves), Rc::clone(&times));
+            let gaps = curves.gaps.iter();
+            let gaps = gaps.map(|&(from, to)| (share(&range, from), share(&range, to)));
+            let (gaps, at) = (gaps.collect::<Vec<_>>(), Rc::clone(&times));
             let plot = canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
                     paint_grid(&heights, &at, rule, bounds, window);
-                    paint_gaps(&all.gaps, gap, bounds, window);
+                    paint_gaps(&gaps, gap, bounds, window);
                     paint(bounds, window);
                 },
             );
@@ -645,7 +847,7 @@ impl Render for Graphs {
                 && !curves.is_empty
                 && curves.lines.iter().all(|l| l.points.is_empty());
             let nothing = nothing.then(|| {
-                let text = format!("No {} figures in this time", figure_title(curves.figure));
+                let text = format!("No {} figures in this time", figure_word(curves.figure));
                 let whole = div().absolute().inset_0().flex().text_size(px(12.));
                 let text = div().child(text.clone()).says_itself(text);
                 let whole = whole.items_center().justify_center();
@@ -653,6 +855,13 @@ impl Render for Graphs {
             });
             // Beside its line, and only where all of it has room.
             let plot_width = width - LABELS;
+            // In the uppermost plot only.
+            let is_first = part == Part::Load || part == Part::Lines && !parts.load;
+            let words = is_first.then(|| {
+                let words = words(&curves, plot_width, window, cx);
+                let room = div().absolute().top_0().left_0().bottom(px(below));
+                room.w(px(plot_width)).children(words)
+            });
             let times = axis.iter().filter_map(|(x, text)| {
                 let left = x * plot_width + 4.;
                 let fits = below > 0. && left + 50. <= plot_width + LABELS / 2.;
@@ -662,16 +871,23 @@ impl Render for Graphs {
             place
                 .child(plot.bottom(px(below)))
                 .child(scale.bottom(px(below)).children(labels))
+                .children(words)
                 .children(nothing)
                 .children(times)
         });
         let what = match curves.figure {
             Figure::Cpu => "CPU, tier load, memory pressure",
-            figure => figure_title(figure),
+            Figure::Heat => "temperatures",
+            figure => figure_word(figure),
+        };
+        let small = match (&curves.small, curves.figure) {
+            (None, _) => String::new(),
+            (Some(_), Figure::Battery) => " and its power".to_owned(),
+            (Some(small), _) => format!(" and {}", small.name.to_lowercase()),
         };
         root.child(stack)
             .role(Role::Image)
-            .aria_label(format!("Recorded {what} and chip power"))
+            .aria_label(format!("Recorded {what}{small}"))
             .aria_value(curves.summary.clone())
     }
 }

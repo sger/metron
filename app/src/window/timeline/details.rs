@@ -7,13 +7,13 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use metron_model::Event;
-use metron_model::history::{Figure, Moment, Stretch};
-use metron_view::TotalsColumn;
+use metron_model::history::{AwayKind, Figure, Moment, Stretch};
 use metron_view::drawn::DrawnNames;
 use metron_view::happened::{self, Happened};
 use metron_view::moment::{self, MomentColumn, MomentProcess};
+use metron_view::pauses::Pause;
+use metron_view::{Clock, TotalsColumn};
 
-use super::graphs::PICKER;
 use super::{OnClick, SIDE, Segment, arrow, segments};
 use crate::draw::{Ink, MEDIUM, even_digits, text_width};
 use crate::history::{self, Below, History, Selection};
@@ -39,7 +39,6 @@ const EVENTS: f32 = 88.;
 const MINUTE: &str = "average of this minute; the 2-second records are already deleted";
 const PARTLY: &str = "A minute the recorder didn't finish, and every CSV recording, only list the \
                       busiest processes of each record.";
-const GAP: &str = "Nothing was recorded then";
 const UNRECORDED: &str = "Nothing was recorded in this time";
 /// In what happened: when, how long, what, how much. The program has the rest.
 const WHEN: [f32; 4] = [262., 96., 118., 142.];
@@ -54,6 +53,7 @@ struct Seen {
     selection: Selection,
     below: Below,
     details: Option<*const history::Details>,
+    pause: Option<Pause>,
     drawn: DrawnNames,
     figure: Figure,
 }
@@ -99,6 +99,7 @@ impl Details {
             selection: Selection::Nothing,
             below: Below::Totals,
             details: None,
+            pause: None,
             drawn: DrawnNames::default(),
             figure: Figure::Cpu,
         };
@@ -132,6 +133,7 @@ impl Details {
             selection: history.selection(),
             below: history.below(),
             details: details.as_ref().map(Rc::as_ptr),
+            pause: history.pause().copied(),
             drawn: history.drawn().clone(),
             figure: history.figure(),
         };
@@ -266,6 +268,7 @@ impl Details {
         let now = self.history.read(cx).below();
         let choice = |name, below| Segment {
             name,
+            width: 96.,
             is_chosen: now == below,
             press: Box::new(Self::on(cx, move |h, cx| h.show_below(below, cx))),
         };
@@ -273,7 +276,7 @@ impl Details {
             choice("Totals", Below::Totals),
             choice("What happened", Below::Happened),
         ];
-        segments("Below the graphs", (PICKER, 20.), all, cx)
+        segments("Below the graphs", 20., all, cx)
             .text_size(px(11.))
             .tip(|_| Some(happened::RULES.into()))
     }
@@ -673,25 +676,39 @@ fn happened_row(ix: usize, text: Happened, widths: [f32; 4], cx: &App) -> Statef
 }
 
 /// The moment is in a gap.
-fn nothing(cx: &App) -> Div {
+fn nothing(pause: Option<&Pause>, clock: &Clock, now_ms: u64, cx: &App) -> Div {
     let grey = cx.theme().muted_foreground;
+    let picture = match pause.and_then(|p| p.why) {
+        Some(AwayKind::Asleep) => "asleep",
+        Some(AwayKind::Off) => "power",
+        Some(AwayKind::Stopped) | None => "not-recording",
+    };
+    let title = pause.map_or("Nothing was recorded then", Pause::title);
+    let more = pause.map(|p| [p.when(clock, now_ms), p.how_long()]);
+    let more = more.into_iter().flatten().map(|text| {
+        let line = div().text_size(px(13.)).font_features(even_digits());
+        line.child(text.clone()).says_itself(text)
+    });
+    let more: Vec<_> = more.collect();
     div()
         .size_full()
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
+        .gap(px(4.))
         .text_color(grey)
-        .child(icon("asleep", 49., grey.opacity(0.6)))
+        .child(icon(picture, 49., grey.opacity(0.6)))
         .child(
             div()
-                .mt(px(20.))
+                .mt(px(12.))
                 .text_size(px(15.))
                 .line_height(px(20.))
                 .font_weight(FontWeight::BOLD)
-                .child(GAP)
-                .says_itself(GAP),
+                .child(title)
+                .says_itself(title),
         )
+        .children(more)
 }
 
 impl Render for Details {
@@ -704,7 +721,11 @@ impl Render for Details {
         let details = self.history.read(cx).details().cloned();
         let content = match details.as_deref() {
             None => div().into_any_element(),
-            Some(history::Details::Moment(None)) => nothing(cx).into_any_element(),
+            Some(history::Details::Moment(None)) => {
+                let history = self.history.read(cx);
+                let clock = &self.model.read(cx).clock;
+                nothing(history.pause(), clock, history.now(), cx).into_any_element()
+            }
             Some(history::Details::Moment(Some(moment))) => {
                 self.moment(moment, window, cx).into_any_element()
             }

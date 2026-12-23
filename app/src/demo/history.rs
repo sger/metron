@@ -3,7 +3,8 @@
 //! is that of the pictures.
 //!
 //! The computer sleeps from 02:00 to 06:00, builds at 09:35 every day, and
-//! wasn't recorded from 09:12 to 09:18 today. syncd spikes at 09:28:30 and an
+//! wasn't recorded from 09:12 to 09:18 today. Last night it woke up for a
+//! minute at 03:30, and the night before it was off. syncd spikes at 09:28:30 and an
 //! alert fires at 09:38. On the days before there are a long build that got
 //! hot, a stuck syncd, a video that kept the GPU busy, and too little memory.
 
@@ -83,7 +84,8 @@ fn files() -> BTreeMap<String, String> {
         let file = files.entry(name).or_insert_with(|| format!("{header}\n"));
         *file += &format!("{line}\n");
     };
-    for t in (NOW - 7 * DAY..NOW).step_by(60).filter(is_recorded) {
+    let minutes = (NOW - 7 * DAY..NOW).step_by(60);
+    for t in minutes.filter(|t| is_recorded(&(t + 30))) {
         add(format!("minutes-{}.ndjson", day(t)), minute(t));
     }
     for t in (NOW - 3600 + 2..NOW).step_by(2).filter(is_recorded) {
@@ -135,6 +137,8 @@ struct Process {
     /// Bytes per second.
     received: i64,
     sent: i64,
+    read: i64,
+    written: i64,
 }
 
 struct Load {
@@ -144,6 +148,13 @@ struct Load {
     watts: f64,
     pressure: f64,
     celsius: f64,
+    gpu_celsius: f64,
+    rpm: f64,
+    /// MiB.
+    memory: f64,
+    swap: f64,
+    /// Charge, and watts into the battery.
+    battery: (f64, f64),
 }
 
 fn round(v: f64) -> f64 {
@@ -153,7 +164,34 @@ fn round(v: f64) -> f64 {
 fn is_recorded(t: &i64) -> bool {
     let hour = t % DAY / 3600;
     let away = NOW - t;
-    !(2..6).contains(&hour) && !(42 * 60..48 * 60).contains(&away)
+    let is_night = (2..6).contains(&hour) && !is_awake_at_night(*t);
+    !is_night && !(42 * 60..48 * 60).contains(&away)
+}
+
+/// A minute last night.
+fn is_awake_at_night(t: i64) -> bool {
+    t / DAY == NOW / DAY && t % DAY / 60 == 210
+}
+
+/// Why nothing was recorded right before `t`, as the recorder notes it. Not
+/// for the nights a week ago: that recorder was older.
+fn away(t: i64, seconds: i64) -> Vec<Value> {
+    let (today, minute) = (t - t % DAY, t % DAY / 60);
+    let days = (NOW - t) / DAY;
+    let is_first = t % 60 < seconds;
+    let (why, from) = match minute {
+        360 if days == 0 => ("asleep", 211),
+        210 if days == 0 => ("asleep", 120),
+        360 if days == 1 => ("off", 120),
+        360 if days < 5 => ("asleep", 120),
+        558 if days == 0 => ("stopped", 552),
+        _ => return vec![],
+    };
+    if !is_first {
+        return vec![];
+    }
+    let (from, to) = (today + from * 60, today + minute * 60);
+    vec![json!({"why": why, "from": from * 1000, "to": to * 1000})]
 }
 
 fn is_building(t: i64) -> bool {
@@ -194,6 +232,8 @@ fn processes(t: i64) -> Vec<Process> {
         gpu: 0.,
         received: 0,
         sent: 0,
+        read: 0,
+        written: 0,
     };
     let helper = "Quill Helper (Renderer)";
     let syncd = if spikes {
@@ -226,6 +266,7 @@ fn processes(t: i64) -> Vec<Process> {
             gpu: round(2. * day),
             received: 24_000,
             sent: 3000,
+            written: (60_000. * wave * day) as i64,
             ..process(2101, "Quill", 12. * wave * day, 0.8, 215, "user_initiated")
         },
         Process {
@@ -240,26 +281,35 @@ fn processes(t: i64) -> Vec<Process> {
             } else {
                 900
             },
+            read: if is_syncing { 3_100_000 } else { 9000 },
             ..process(940, "syncd", syncd.0, syncd.1, 22, "background")
         },
     ];
     if is_building(t) {
         all.extend((0..6).map(|i| {
             let cpu = 88. + 9. * ((t + i) as f64 / 5.).sin();
-            process(
-                3311 + i as i32,
-                "compiler",
-                cpu,
-                0.55,
-                340 + 21 * i,
-                "utility",
-            )
+            Process {
+                read: (900_000. * wave) as i64,
+                written: (2_300_000. * wave) as i64,
+                ..process(
+                    3311 + i as i32,
+                    "compiler",
+                    cpu,
+                    0.55,
+                    340 + 21 * i,
+                    "utility",
+                )
+            }
         }));
     }
     if is_in(&LONG_BUILD, t) {
         all.extend((0..14).map(|i| {
             let cpu = 86. + 9. * ((t + i) as f64 / 5.).sin();
-            process(3411 + i as i32, "compiler", cpu, 0.3, 280, "utility")
+            Process {
+                read: 700_000,
+                written: (1_400_000. * wave) as i64,
+                ..process(3411 + i as i32, "compiler", cpu, 0.3, 280, "utility")
+            }
         }));
     }
     all.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
@@ -287,6 +337,32 @@ fn load(t: i64, all: &[Process]) -> Load {
         } else {
             round(44. + cpu * 0.4)
         },
+        gpu_celsius: round(41. + all.iter().map(|p| p.gpu).sum::<f64>() * 0.3),
+        rpm: if is_in(&HOT, t) {
+            4300.
+        } else {
+            (1200. + cpu * 12.).round()
+        },
+        memory: 17_800. + all.iter().map(|p| p.megabytes).sum::<i64>() as f64,
+        swap: if is_in(&TIGHT, t) { 3400. } else { 512. },
+        battery: battery(t, 1.1 + cpu * 0.6 + 6.),
+    }
+}
+
+/// Used up in the morning and in the afternoon, and charged in between.
+fn battery(t: i64, watts: f64) -> (f64, f64) {
+    let hour = (t % DAY) as f64 / 3600.;
+    let between = |(from, a): (f64, f64), (to, b): (f64, f64)| {
+        round(a + (b - a) * ((hour - from) / (to - from)).clamp(0., 1.))
+    };
+    match hour {
+        h if h < 7.5 => (100., 0.),
+        h if h < 9.4 => (between((7.5, 100.), (9.4, 46.)), -round(watts)),
+        h if h < 11. => (between((9.4, 46.), (11., 100.)), 38.),
+        h if h < 14. => (100., 0.),
+        h if h < 18. => (between((14., 100.), (18., 21.)), -round(watts)),
+        h if h < 20.5 => (between((18., 21.), (20.5, 100.)), 34.),
+        _ => (100., 0.),
     }
 }
 
@@ -306,9 +382,12 @@ fn events(from: i64, to: i64) -> Vec<Value> {
     found.map(event).collect()
 }
 
-fn with_events(mut record: Value, events: Vec<Value>) -> Value {
+fn with_notes(mut record: Value, events: Vec<Value>, away: Vec<Value>) -> Value {
     if !events.is_empty() {
         record["events"] = events.into();
+    }
+    if !away.is_empty() {
+        record["away"] = away.into();
     }
     record
 }
@@ -331,6 +410,8 @@ fn sample(t: i64) -> Value {
     });
     let received: i64 = all.iter().map(|p| p.received).sum();
     let sent: i64 = all.iter().map(|p| p.sent).sum();
+    let read: i64 = all.iter().map(|p| p.read).sum();
+    let written: i64 = all.iter().map(|p| p.written).sum();
     let mut record = json!({
         "t": t * 1000, "dt": 2000, "cpu": l.cpu, "user": l.cpu,
         "tiers": [
@@ -344,15 +425,18 @@ fn sample(t: i64) -> Value {
         },
         "gpu": round(all.iter().fold(3., |sum, p| sum + p.gpu)),
         "net": {"in": received, "out": sent},
-        "cpu_c": l.celsius, "rpm": [1200],
-        "mem": {"used": 19_660, "swap": 0, "press": l.pressure as i64},
+        "disk": {"r": read, "w": written},
+        "cpu_c": l.celsius, "gpu_c": l.gpu_celsius, "rpm": [l.rpm as i64],
+        "mem": {"used": l.memory as i64, "swap": l.swap as i64, "press": l.pressure as i64},
+        "bat": {"pct": l.battery.0, "w": l.battery.1},
         "thermal": "nominal",
         "procs": listed.collect::<Vec<_>>(),
     });
     if is_read {
         (record["gdt"], record["ndt"]) = (10_000.into(), 10_000.into());
     }
-    with_events(record, events(t - 1, t))
+    // A sample covers the two seconds before it.
+    with_notes(record, events(t - 1, t), away(t - 2, 2))
 }
 
 /// The average and the most.
@@ -371,6 +455,8 @@ fn minute(t: i64) -> Value {
         gpu: f64,
         received: i64,
         sent: i64,
+        read: i64,
+        written: i64,
         megabytes: i64,
     }
     let times = (t..t + 60).step_by(2).map(|t| {
@@ -395,6 +481,8 @@ fn minute(t: i64) -> Value {
             total.gpu += p.gpu / 50.;
             total.received += p.received * 2;
             total.sent += p.sent * 2;
+            total.read += p.read * 2;
+            total.written += p.written * 2;
             total.megabytes += p.megabytes;
         }
         for (name, cpu) in now {
@@ -408,6 +496,7 @@ fn minute(t: i64) -> Value {
         let mut row = json!({
             "name": name, "s": round(total.seconds), "peak": total.peak,
             "gpu_s": round(total.gpu), "in": total.received, "out": total.sent,
+            "rd": total.read / 1024, "wr": total.written / 1024,
             "mem": mean([(total.megabytes / times.len() as i64) as f64].into_iter()),
         });
         if spikes && *name == "syncd" {
@@ -419,10 +508,13 @@ fn minute(t: i64) -> Value {
         "t": t * 1000, "dt": 60_000, "cpu": of(|l| l.cpu),
         "tiers": [{"load": of(|l| l.top)}, {"load": of(|l| l.rest)}],
         "cpu_w": of(|l| l.watts), "chip_w": of(|l| l.watts + 0.7), "press": of(|l| l.pressure),
-        "cpu_c": of(|l| l.celsius),
+        "cpu_c": of(|l| l.celsius), "gpu_c": of(|l| l.gpu_celsius), "rpm": [of(|l| l.rpm)],
+        "mem": of(|l| l.memory), "swap": of(|l| l.swap),
+        "disk_r": sum(|p| p.read as f64), "disk_w": sum(|p| p.written as f64),
+        "bat": of(|l| l.battery.0), "bat_w": of(|l| l.battery.1),
         "gpu": sum(|p| p.gpu), "net_in": sum(|p| p.received as f64),
         "net_out": sum(|p| p.sent as f64), "thermal": "nominal",
         "procs": listed.collect::<Vec<_>>(),
     });
-    with_events(record, events(t, t + 59))
+    with_notes(record, events(t, t + 59), away(t, 60))
 }

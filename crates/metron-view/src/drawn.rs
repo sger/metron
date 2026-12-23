@@ -4,6 +4,9 @@ use metron_model::history::{Figure, LinePoint};
 
 use crate::format;
 
+const KB: f64 = 1024.0;
+const GB: f64 = 1_073_741_824.0;
+
 /// More lines than this can't be told apart.
 pub const MOST: usize = 5;
 
@@ -93,13 +96,39 @@ fn has<S: AsRef<str>>(names: &[S], name: &str) -> bool {
     names.iter().any(|n| n.as_ref() == name)
 }
 
-pub const FIGURES: [Figure; 3] = [Figure::Cpu, Figure::Gpu, Figure::Network];
+/// The battery comes last: not every computer has one.
+pub const FIGURES: [Figure; 7] = [
+    Figure::Cpu,
+    Figure::Gpu,
+    Figure::Memory,
+    Figure::Network,
+    Figure::Disk,
+    Figure::Heat,
+    Figure::Battery,
+];
 
 pub fn figure_title(figure: Figure) -> &'static str {
     match figure {
         Figure::Cpu => "CPU",
         Figure::Gpu => "GPU",
+        Figure::Memory => "Memory",
         Figure::Network => "Network",
+        Figure::Disk => "Disk",
+        Figure::Heat => "Heat",
+        Figure::Battery => "Battery",
+    }
+}
+
+/// The same inside a sentence: "no memory figures".
+pub fn figure_word(figure: Figure) -> &'static str {
+    match figure {
+        Figure::Cpu => "CPU",
+        Figure::Gpu => "GPU",
+        Figure::Memory => "memory",
+        Figure::Network => "network",
+        Figure::Disk => "disk",
+        Figure::Heat => "temperature",
+        Figure::Battery => "battery",
     }
 }
 
@@ -107,8 +136,10 @@ pub fn figure_title(figure: Figure) -> &'static str {
 pub fn figure_text(figure: Figure, value: f64) -> String {
     match figure {
         Figure::Cpu | Figure::Gpu if value < 9.95 => format!("{value:.1}%"),
-        Figure::Cpu | Figure::Gpu => format::whole_percent(value),
-        Figure::Network => format::rate(value),
+        Figure::Cpu | Figure::Gpu | Figure::Battery => format::whole_percent(value),
+        Figure::Network | Figure::Disk => format::rate(value),
+        Figure::Memory => format::bytes(value.max(0.0) as u64),
+        Figure::Heat => format::degrees(value),
     }
 }
 
@@ -117,11 +148,12 @@ pub fn figure_text(figure: Figure, value: f64) -> String {
 pub fn figure_top(figure: Figure, peak: f64) -> f64 {
     match figure {
         Figure::Cpu => round_up(peak, 10.0),
-        Figure::Gpu => 100.0,
-        Figure::Network => {
+        Figure::Gpu | Figure::Battery => 100.0,
+        // Chips stay below it, but nobody promised that.
+        Figure::Heat => round_up(peak, 100.0),
+        Figure::Memory => round_up(peak / GB, 1.0) * GB,
+        Figure::Network | Figure::Disk => {
             // 100 KB, …, 1 MB, 2 MB, …: round in the units it is shown in.
-            const KB: f64 = 1024.0;
-            const GB: f64 = 1_073_741_824.0;
             let mut unit = KB;
             while peak > 500.0 * unit && unit < GB {
                 unit *= 1024.0;
@@ -135,8 +167,10 @@ pub fn figure_top(figure: Figure, peak: f64) -> f64 {
 /// At the graph's edge, where "/s" has no room.
 pub fn figure_label(figure: Figure, value: f64) -> String {
     let text = match figure {
+        // The axis has round figures: "20 GB", not "20.0 GB".
+        Figure::Memory => return figure_text(figure, value).replace(".0 ", " "),
         Figure::Cpu | Figure::Gpu => format::whole_percent(value),
-        Figure::Network => format::rate(value),
+        _ => figure_text(figure, value),
     };
     text.trim_end_matches("/s").to_owned()
 }
@@ -146,7 +180,10 @@ pub fn figure_note(figure: Figure) -> &'static str {
     match figure {
         Figure::Cpu => "100% is one core",
         Figure::Gpu => "Share of the GPU's time",
+        Figure::Memory => "Known by the minute",
         Figure::Network => "Per second, received and sent together",
+        Figure::Disk => "Per second, read and written together",
+        Figure::Heat | Figure::Battery => "",
     }
 }
 
@@ -160,8 +197,8 @@ pub fn value_at(points: &[LinePoint], time_ms: u64, reach_ms: u64) -> Option<f64
     Some(near.value.avg)
 }
 
-/// 1, 2, 5, 10, 20, 50, …
-fn round_up(value: f64, least: f64) -> f64 {
+/// 1, 2, 5, 10, 20, 50, … times `least`, but not below `value`.
+pub fn round_up(value: f64, least: f64) -> f64 {
     let mut top = least;
     let mut factors = [2.0, 2.5, 2.0].into_iter().cycle();
     while top < value {

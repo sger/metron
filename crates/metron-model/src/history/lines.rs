@@ -13,6 +13,8 @@ use super::record::{
 use super::timeline::Buckets;
 use super::{GAP_MS, Minute, Sample};
 
+const MIB: f64 = 1_048_576.0;
+
 /// What a line shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Figure {
@@ -20,16 +22,37 @@ pub enum Figure {
     Cpu,
     /// Share of the time the GPU worked for it, 0–100.
     Gpu,
+    /// Bytes.
+    Memory,
     /// Bytes per second, received and sent together.
     Network,
+    /// Bytes per second, read and written together.
+    Disk,
+    /// Degrees Celsius. Only of the whole Mac, like the battery.
+    Heat,
+    /// Charge, 0–100.
+    Battery,
 }
 
 impl Figure {
+    /// Whether there is such a figure for a single process.
+    pub fn has_processes(self) -> bool {
+        !matches!(self, Self::Heat | Self::Battery)
+    }
+
+    /// Whether it is only known by the minute. A sample lists too few
+    /// processes to follow one that holds much memory and does little.
+    pub fn is_by_the_minute(self) -> bool {
+        matches!(self, Self::Memory | Self::Disk)
+    }
+
     /// A process that can't have used more than this counts as idle.
     fn negligible(self) -> f64 {
         match self {
             Self::Cpu | Self::Gpu => 1.0,
-            Self::Network => 10_000.0,
+            Self::Network | Self::Disk => 10_000.0,
+            // One that isn't listed can still hold some.
+            Self::Memory | Self::Heat | Self::Battery => 0.0,
         }
     }
 }
@@ -90,7 +113,8 @@ impl<'a> Lines<'a> {
     pub(super) fn add_sample(&mut self, s: &Sample) {
         // GPU and network are read less often and then cover more time.
         let span = match self.figure {
-            Figure::Cpu => Some(s.interval_ms),
+            Figure::Cpu | Figure::Memory => Some(s.interval_ms),
+            Figure::Disk | Figure::Heat | Figure::Battery => None,
             Figure::Gpu => s.gpu_span_ms,
             Figure::Network => s.net_span_ms,
         };
@@ -102,6 +126,8 @@ impl<'a> Lines<'a> {
                 Figure::Cpu => p.cpu_pct,
                 Figure::Gpu => p.gpu_pct,
                 Figure::Network => p.traffic.map(|t| (t.received + t.sent) as f64),
+                Figure::Memory => p.memory_mib.map(|m| m as f64 * MIB),
+                Figure::Disk | Figure::Heat | Figure::Battery => None,
             };
             if let Some(v) = figure {
                 *used.entry(&p.name).or_default() += v;
@@ -128,13 +154,14 @@ impl<'a> Lines<'a> {
             return match self.figure {
                 Figure::Cpu => Known::AtMost(least),
                 // A CSV file chooses its processes by CPU alone.
-                Figure::Gpu | Figure::Network => Known::Nothing,
+                _ => Known::Nothing,
             };
         }
         let (count, least) = match self.figure {
             Figure::Cpu => (TOP_PROCESSES, MIN_CPU_PCT),
             Figure::Gpu => (TOP_OTHERS, MIN_GPU_PCT),
             Figure::Network => (TOP_OTHERS, MIN_BYTES_PER_S),
+            _ => return Known::Nothing,
         };
         figures.sort_by(|a, b| b.total_cmp(a));
         // Full up to here, so the next one used no more than the last.
@@ -151,7 +178,10 @@ impl<'a> Lines<'a> {
     ) {
         let ms = m.covered_ms.max(1) as f64;
         let mut listed = vec![None; self.lines.len()];
+        // Something always writes, unless the recorder didn't note it yet.
+        let mut knows_disk = false;
         for p in parts {
+            knows_disk |= p.read_kib + p.written_kib > 0;
             for ((name, _), listed) in self.lines.iter().zip(&mut listed) {
                 if *name == p.name {
                     *listed = Some(p);
@@ -160,18 +190,27 @@ impl<'a> Lines<'a> {
         }
         for ((_, line), listed) in self.lines.iter_mut().zip(listed) {
             let known = match listed {
+                _ if self.figure == Figure::Disk && !knows_disk => Known::Nothing,
+                Some(p) if self.figure == Figure::Memory => {
+                    let bytes = |m: Mean| Mean {
+                        avg: m.avg * MIB,
+                        max: m.max * MIB,
+                    };
+                    p.memory_mib
+                        .map_or(Known::Nothing, |m| Known::Used(bytes(m)))
+                }
                 Some(p) => {
+                    let per_second = |bytes: u64| bytes as f64 * 1000.0 / ms;
                     let (avg, max) = match self.figure {
                         Figure::Cpu => (p.cpu_seconds * 1e5 / ms, Some(p.peak_cpu_pct)),
                         Figure::Gpu => (p.gpu_seconds * 1e5 / ms, None),
-                        Figure::Network => {
-                            let bytes = (p.received_bytes + p.sent_bytes) as f64;
-                            (bytes * 1000.0 / ms, None)
-                        }
+                        Figure::Network => (per_second(p.received_bytes + p.sent_bytes), None),
+                        _ => (per_second((p.read_kib + p.written_kib) * 1024), None),
                     };
                     let max = max.map_or(avg, |m| m.max(avg));
                     Known::Used(Mean { avg, max })
                 }
+                None if self.figure == Figure::Memory => Known::Nothing,
                 // A minute lists everyone, unless it was put together from
                 // samples.
                 None if !m.rebuilt => Known::AtMost(0.0),

@@ -225,7 +225,8 @@ fn sleep_and_a_stopped_recorder_are_gaps() {
     let view = Timeline::open(&dir.0)
         .view(ms(TEN - 2), ms(TEN + 602), 10)
         .unwrap();
-    assert_eq!(view.gaps, [(ms(TEN + 2), ms(TEN + 598))]);
+    let gap = &view.gaps[..];
+    assert!(matches!(gap, [g] if (g.from_ms, g.to_ms) == (ms(TEN + 2), ms(TEN + 598))));
     // Nothing is made up for the minutes in between.
     let minutes = dir.reader().minutes(0, u64::MAX).unwrap().records;
     let times: Vec<u64> = minutes.iter().map(|m| m.time_ms).collect();

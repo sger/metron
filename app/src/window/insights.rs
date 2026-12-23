@@ -28,7 +28,7 @@ pub struct Insights {
 }
 
 impl Insights {
-    pub const SIZE: Size<Pixels> = size(px(760.), px(460. + bar::HEIGHT));
+    pub const SIZE: Size<Pixels> = size(px(900.), px(460. + bar::HEIGHT));
     pub const LEAST: Size<Pixels> = size(px(560.), px(300. + bar::HEIGHT));
 
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {

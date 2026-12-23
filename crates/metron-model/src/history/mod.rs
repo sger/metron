@@ -40,7 +40,7 @@ pub use record::{
 };
 pub use store::{LOCK_FILE, Limits, Writer, delete_history, is_locked, lock};
 pub use stretches::{Behind, Stretch, StretchKind};
-pub use timeline::{Moment, Timeline, Totals, View, ViewPoint};
+pub use timeline::{Gap, Moment, Timeline, Totals, View, ViewPoint};
 
 /// Time that no record covers is a gap when it is longer than this: the Mac
 /// slept, or nothing was recording.

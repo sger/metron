@@ -62,13 +62,28 @@ Press ⇧⌘T to see what happened while you weren't looking. The Timeline shows
 
 - **Click a moment** to see which processes were running.
 - **Drag across a stretch** to see the totals for each program.
-- **Click up to five names** in the table to draw their CPU, GPU or network use as lines.
+- **Choose what the graph shows** above it (see the table below).
+- **Click up to five names** in the table to draw them as lines.
 - **Zoom** with ⌘-scroll or a pinch.
 - **Use the strip below the graphs** to move around. It shows the CPU load of up to 30 days, with a window over the part you see. Drag the window, drag its edges, or click somewhere else to jump there.
 
 "Show in Timeline" in the process list, the inspector, Insights and the event log takes you there too. So does a click on a spike, an alert or a notification.
 
-**What a gap in a line means.** Views of up to 3 hours use records that list the ten busiest processes. If a process wasn't among them and may have used more than 1% of a core, its line has a gap instead of a 0. Longer views use the summary of each minute, which lists every process that used at least 0.01 seconds of CPU time. Views of more than 8 days use a summary of each hour. They mark alerts and heat, but not every CPU spike.
+| Graph | Shows | Small graph below | Lines of programs |
+|---|---|---|---|
+| CPU | load of the Mac and of each tier, memory pressure | chip power | yes |
+| GPU | how busy the GPU was | chip power | yes |
+| Memory | used memory and swap | memory pressure | yes |
+| Network | received and sent together | chip power | yes |
+| Disk | read and written | chip power | yes, read and written together |
+| Heat | temperature of the CPU and the GPU | the fastest fan, or chip power without fans | no |
+| Battery | charge | watts: charging above the middle, using it up below | no |
+
+Battery is only there if the history has one. The lines for Memory and Disk have one point per minute. macOS doesn't tell what its own programs and those of other users read and write.
+
+**Grey areas** are times without records. Point at one or click it to see why: the Mac was asleep, it was off, or Metron wasn't recording. A sleeping Mac wakes up for a moment every now and then, so a night counts as one pause. Metron notes the reason since 0.4.0. Older pauses just say "No records".
+
+**What a gap in a line means.** Views of up to 3 hours use records that list the ten busiest processes. If a process wasn't among them and may have used more than 1% of a core, its line has a gap instead of a 0. Longer views use the summary of each minute, which lists every process that used at least 0.01 seconds of CPU time. The same goes for any time more than 7 days ago, because the 2-second records are deleted after a week. Views of more than 8 days use a summary of each hour. They mark alerts and heat, but not every CPU spike.
 
 ### What happened
 
@@ -87,7 +102,7 @@ Pauses of up to 2 minutes don't split a stretch. "Mostly processes Metron can't 
 ## Events, Insights and alerts
 
 - **The event log** lists process starts and exits, CPU spikes, alerts, thermal changes and switches of the frontmost app. A spike means that a process reached 80% CPU after a quiet minute. When a build starts dozens of processes per second, they are summarized in one line.
-- **Insights** (⇧⌘I) shows the CPU time, highest CPU use, spikes, starts and exits of each program since you opened Metron.
+- **Insights** (⇧⌘I) shows the CPU time, highest CPU use, memory, disk use, spikes, starts and exits of each program since you opened Metron.
 - **Alerts** (in Settings) watch for rules such as "processes named `cargo*` above 300% for 10 seconds". An alert adds an event, marks the graph and can send a notification. It never does anything to the process.
 - **The Record button** writes CSV files to `~/Documents/Metron`, in the same format as [`metron record --procs`](cli.md#record-a-session).
 

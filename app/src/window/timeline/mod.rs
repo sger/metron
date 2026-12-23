@@ -383,13 +383,14 @@ impl Timeline {
 
     fn spans(&self, is_small: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let shown = self.history.read(cx).range().span();
+        let width = if is_small { 248. } else { 276. };
         let choice = |span: Span| Segment {
             name: span.name(),
+            width: width / Span::ALL.len() as f32,
             is_chosen: shown == Some(span),
             press: Box::new(Self::on(cx, move |h, cx| h.show(span, cx))),
         };
-        let width = if is_small { 248. } else { 276. };
-        segments("Range", (width, 24.), Span::ALL.map(choice).into(), cx)
+        segments("Range", 24., Span::ALL.map(choice).into(), cx)
     }
 
     /// The name of the recording, and the way back to the history.
@@ -631,8 +632,23 @@ impl Timeline {
     /// There is a history, but not of this time.
     fn gap(&self, cx: &mut Context<Self>) -> Option<Div> {
         let history = self.history.read(cx);
-        let is_gap = history.shown()?.view.points.is_empty();
+        let shown = history.shown()?;
+        let is_gap = shown.view.points.is_empty();
         let press = Self::on(cx, |h, cx| h.show_last(cx));
+        // One reason for all of it, or none.
+        let why = match &shown.pauses[..] {
+            [pause] if pause.why.is_some() => Some(pause),
+            _ => None,
+        };
+        let clock = &self.model.read(cx).clock;
+        let when = why.map(|p| {
+            let text = format!("{} · {}", p.when(clock, history.now()), p.how_long());
+            div()
+                .text_size(px(11.))
+                .child(text.clone())
+                .says_itself(text)
+        });
+        let text = why.map_or(GAP, |p| p.title());
         is_gap.then(|| {
             div()
                 .absolute()
@@ -645,8 +661,11 @@ impl Timeline {
                 .child(
                     div()
                         .text_color(cx.theme().muted_foreground)
-                        .child(GAP)
-                        .says_itself(GAP),
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(div().child(text).says_itself(text))
+                        .children(when),
                 )
                 .child(
                     // The gap below it is as grey as a button. It must not
@@ -777,19 +796,15 @@ type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// One of several choices beside each other.
 struct Segment {
     name: &'static str,
+    width: f32,
     is_chosen: bool,
     press: OnClick,
 }
 
-fn segments(
-    name: &'static str,
-    (width, height): (f32, f32),
-    all: Vec<Segment>,
-    cx: &App,
-) -> Stateful<Div> {
+fn segments(name: &'static str, height: f32, all: Vec<Segment>, cx: &App) -> Stateful<Div> {
     let [ground, chosen, rule] = look::segments(cx);
     let now = all.iter().position(|s| s.is_chosen);
-    let each = width / all.len() as f32;
+    let width: f32 = all.iter().map(|s| s.width).sum();
     let inset = if height < 24. { 4. } else { 5. };
     let all = all.into_iter().enumerate().map(|(i, segment)| {
         let name = segment.name;
@@ -799,7 +814,7 @@ fn segments(
             .id(name)
             .debug_selector(|| name.into())
             .relative()
-            .w(px(each))
+            .w(px(segment.width))
             .h_full()
             .rounded(px(6.))
             .flex()

@@ -2,6 +2,7 @@
 
 mod actions;
 mod events;
+mod figures;
 mod insights;
 mod inspector;
 mod menu_bar;

@@ -99,7 +99,8 @@ fn nobody_is_blamed_without_proof() {
 #[test]
 fn a_line_shows_the_figure_it_is_about() {
     assert_eq!(figure(StretchKind::Gpu), Figure::Gpu);
-    assert_eq!(figure(StretchKind::Heat), Figure::Cpu);
+    assert_eq!(figure(StretchKind::Heat), Figure::Heat);
+    assert_eq!(figure(StretchKind::Memory), Figure::Memory);
     assert_eq!(count(1), "1 long stretch");
     assert_eq!(count(12), "12 long stretches, newest first");
 }

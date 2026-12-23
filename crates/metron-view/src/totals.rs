@@ -14,7 +14,9 @@ pub enum TotalsColumn {
     Name,
     CpuTime,
     PeakCpu,
+    Memory,
     GpuTime,
+    Disk,
     Network,
     Spikes,
     LastSpike,
@@ -29,17 +31,23 @@ fn network(row: &InsightRow) -> u64 {
     row.received_bytes + row.sent_bytes
 }
 
+fn disk(row: &InsightRow) -> u64 {
+    row.read_bytes + row.written_bytes
+}
+
 fn time(seconds: f64) -> String {
     format::cpu_time((seconds * 1e9) as u64)
 }
 
 impl TotalsColumn {
     /// From left to right.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Name,
         Self::CpuTime,
         Self::PeakCpu,
+        Self::Memory,
         Self::GpuTime,
+        Self::Disk,
         Self::Network,
         Self::Spikes,
         Self::LastSpike,
@@ -59,7 +67,9 @@ impl TotalsColumn {
             Self::Name => "Name",
             Self::CpuTime => "CPU time",
             Self::PeakCpu => "Peak CPU %",
+            Self::Memory => "Memory",
             Self::GpuTime => "GPU time",
+            Self::Disk => "Disk",
             Self::Network => "Network",
             Self::Spikes => "Spikes",
             Self::LastSpike => "Last spike",
@@ -87,6 +97,12 @@ impl TotalsColumn {
             Self::PeakCpu => format::percent(row.peak_cpu_pct),
             Self::GpuTime if row.gpu_seconds < LEAST_GPU_S => String::new(),
             Self::GpuTime => time(row.gpu_seconds),
+            Self::Memory => {
+                let average = row.memory_bytes.map(|m| format::bytes(m.avg as u64));
+                average.unwrap_or_default()
+            }
+            Self::Disk if disk(row) == 0 => String::new(),
+            Self::Disk => format::bytes(disk(row)),
             Self::Network if network(row) == 0 => String::new(),
             Self::Network => format::bytes(network(row)),
             Self::Spikes => count(row.spikes),
@@ -114,6 +130,15 @@ impl TotalsColumn {
                     false => format!("at {time}"),
                 })
             }
+            Self::Memory => {
+                let most = format::bytes(row.memory_bytes?.max as u64);
+                Some(format!("On average while it ran, at most {most}"))
+            }
+            Self::Disk if disk(row) > 0 => {
+                let (read, written) = (row.read_bytes, row.written_bytes);
+                let (read, written) = (format::bytes(read), format::bytes(written));
+                Some(format!("Read {read}, wrote {written}"))
+            }
             Self::Network if network(row) > 0 => {
                 let (received, sent) = (row.received_bytes, row.sent_bytes);
                 let (received, sent) = (format::bytes(received), format::bytes(sent));
@@ -130,6 +155,11 @@ impl TotalsColumn {
             Self::CpuTime => a.cpu_seconds.total_cmp(&b.cpu_seconds),
             Self::PeakCpu => a.peak_cpu_pct.total_cmp(&b.peak_cpu_pct),
             Self::GpuTime => a.gpu_seconds.total_cmp(&b.gpu_seconds),
+            Self::Memory => {
+                let of = |r: &InsightRow| r.memory_bytes.map_or(-1.0, |m| m.avg);
+                of(a).total_cmp(&of(b))
+            }
+            Self::Disk => disk(a).cmp(&disk(b)),
             Self::Network => network(a).cmp(&network(b)),
             Self::Spikes => a.spikes.cmp(&b.spikes),
             // One that never spiked counts as the oldest.
@@ -156,10 +186,13 @@ impl Default for TotalsOrder {
 }
 
 impl TotalsOrder {
-    /// Who used most of what a graph shows.
+    /// Who used most of what a graph shows. Heat comes from work, and so does
+    /// what a battery loses.
     pub fn by(figure: Figure) -> Self {
         let column = match figure {
-            Figure::Cpu => TotalsColumn::CpuTime,
+            Figure::Cpu | Figure::Heat | Figure::Battery => TotalsColumn::CpuTime,
+            Figure::Memory => TotalsColumn::Memory,
+            Figure::Disk => TotalsColumn::Disk,
             Figure::Gpu => TotalsColumn::GpuTime,
             Figure::Network => TotalsColumn::Network,
         };

@@ -24,6 +24,7 @@ pub mod linger;
 pub mod list;
 pub mod moment;
 pub mod pace;
+pub mod pauses;
 pub mod sources;
 pub mod text;
 pub mod tiles;

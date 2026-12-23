@@ -11,7 +11,7 @@ use metron_model::{Event, EventKind};
 
 use super::click;
 use super::spoken::{nodes, redraw};
-use super::timeline::{DAY, MINUTE, NOW, at, drawn, open, range};
+use super::timeline::{DAY, MINUTE, NOW, at, drawn, open, place, range};
 use super::windows::{pass, start};
 use crate::demo;
 use crate::history::{Details, History, Selection, Source, Subject};
@@ -21,12 +21,7 @@ use crate::windows::{self, ShowInTimeline, Windows};
 
 const SPIKE: u64 = NOW - 31 * MINUTE - 30_000;
 
-/// A point of the load graph at this time of the last hour.
-fn place(time_ms: u64) -> f32 {
-    12. + 972. * (time_ms - at(0)) as f32 / (60 * MINUTE) as f32
-}
-
-fn click_graph(x: f32, cx: &mut VisualTestContext) {
+pub fn click_graph(x: f32, cx: &mut VisualTestContext) {
     cx.simulate_click(point(px(x), px(120.)), Modifiers::none());
     cx.run_until_parked();
 }
@@ -65,7 +60,7 @@ fn totals(history: &Entity<History>, cx: &VisualTestContext) -> (Vec<String>, Op
     })
 }
 
-fn names(history: &Entity<History>, cx: &VisualTestContext) -> Vec<String> {
+pub fn names(history: &Entity<History>, cx: &VisualTestContext) -> Vec<String> {
     history.read_with(cx, |h, _| {
         let shown = h.shown().expect("the graphs");
         // Everything that was asked for has been read.
@@ -210,17 +205,21 @@ fn the_pointer_draws_only_what_follows_it(cx: &mut TestAppContext) {
     };
     let before = (drawn(cx), details(cx));
     let mut lefts = vec![];
-    for x in [300., 320.] {
+    for x in [600., 620.] {
         cx.simulate_mouse_move(point(px(x), px(200.)), None, Modifiers::none());
         cx.run_until_parked();
         lefts.push(cx.debug_bounds("bubble").expect("its figures").left());
     }
     assert_eq!(f32::from(lefts[1] - lefts[0]), 20.);
-    // In the gap there is nothing to say.
-    let gap = place(at(15));
-    cx.simulate_mouse_move(point(px(gap), px(200.)), None, Modifiers::none());
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("bubble").is_none());
+    // In the gap it says why, and stays where it is.
+    let mut lefts = vec![];
+    for minute in [14, 16] {
+        let gap = point(px(place(at(minute))), px(200.));
+        cx.simulate_mouse_move(gap, None, Modifiers::none());
+        cx.run_until_parked();
+        lefts.push(cx.debug_bounds("bubble").expect("the reason").left());
+    }
+    assert_eq!(lefts[0], lefts[1]);
     assert_eq!((drawn(cx), details(cx)), before);
 }
 

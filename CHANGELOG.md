@@ -5,10 +5,12 @@
 ### New
 
 - The Timeline shows up to 30 days.
+- New graphs in the Timeline: memory and swap, disk, temperatures with fans, and the battery. Memory and disk can also be drawn for single programs.
+- Grey areas in the Timeline say why there are no records: the Mac was asleep, it was off, or Metron wasn't recording. This works for pauses from 0.4.0 on.
+- The totals in the Timeline and in Insights show the memory and disk use of each program. A selected moment also shows swap, network, disk, battery and the GPU's temperature.
 - "What happened" in the Timeline lists long stretches of high CPU, high GPU, heat and low memory, and programs that kept a core busy, each with the program behind it. Click one to see it in the graph.
 - The recorder keeps 30 days of minute summaries (before: 7), in much less space: finished files are compressed to about a seventh. The 2-second records stay 7 days, and the limit is still 500 MB. An existing history is compressed bit by bit, one file a minute.
-- Every minute also records the memory, disk use and number of processes of each program, fans, the GPU's temperature, swap and the battery's power.
-- After a pause the recorder notes why there are no records: the Mac was asleep, it was off, or Metron wasn't recording.
+- Every minute also records the memory, disk use and number of processes of each program, fans, the GPU's temperature, swap and the battery's power, and after a pause the reason for it.
 - Finished days get a summary by the hour ([docs/json.md](docs/json.md)).
 
 **Going back to 0.3.1:** it can't read compressed files. They stay on the disk and are there again with 0.4.0.

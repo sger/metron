@@ -13,10 +13,11 @@ use gpui_kit::{AppContext, AsyncApp, Context, EventEmitter, Task};
 use metron_model::InsightRow;
 use metron_model::history::{Figure, Moment, ProcessLine, Stretch, Timeline, View};
 use metron_view::TimelineRange;
-use metron_view::drawn::DrawnNames;
+use metron_view::drawn::{DrawnNames, FIGURES};
 use metron_view::events::GraphMarker;
 use metron_view::happened;
 use metron_view::moment::covered;
+use metron_view::pauses::{Pause, pause_at, pauses};
 use metron_view::timeline::{Bounds, Grip, Span, strip_top};
 
 /// Points of the graphs and of the strip.
@@ -82,6 +83,8 @@ pub enum Below {
 pub struct Shown {
     pub range: TimelineRange,
     pub view: View,
+    /// Its gaps, those that belong together as one.
+    pub pauses: Vec<Pause>,
     pub figure: Figure,
     /// Whose lines are among them.
     pub drawn: DrawnNames,
@@ -110,6 +113,8 @@ pub struct Overview {
     pub view: View,
     /// The CPU % at its upper edge.
     pub top: f64,
+    /// Whether this computer has a battery.
+    has_battery: bool,
 }
 
 /// A CSV file instead of the history.
@@ -201,6 +206,7 @@ impl Question {
                 let is_empty = view.points.is_empty() && timeline.extent()?.is_none();
                 let shown = Shown {
                     range,
+                    pauses: pauses(&view.gaps),
                     view,
                     figure,
                     drawn,
@@ -259,6 +265,7 @@ impl Overview {
             from_ms,
             to_ms,
             top: strip_top(peaks.fold(0., f64::max)),
+            has_battery: view.points.iter().any(|p| p.battery_pct.is_some()),
             view,
         })
     }
@@ -297,6 +304,8 @@ pub struct History {
     overview: Option<Rc<Overview>>,
     /// Nothing has ever been recorded.
     is_empty: bool,
+    /// Why nothing was recorded at the selected moment.
+    pause: Option<Pause>,
     error: Option<String>,
     wanted: Wanted,
     is_reading: bool,
@@ -333,6 +342,7 @@ impl History {
             details: None,
             overview: None,
             is_empty: false,
+            pause: None,
             error: None,
             wanted: Wanted::default(),
             is_reading: false,
@@ -362,9 +372,16 @@ impl History {
         self.recording.as_ref()
     }
 
-    /// What the graphs show of the processes.
+    /// What the graphs show.
     pub fn figure(&self) -> Figure {
         self.figure
+    }
+
+    /// What there is to choose from: the battery only if there is one.
+    pub fn figures(&self) -> Vec<Figure> {
+        let has_battery = self.overview.as_ref().is_some_and(|o| o.has_battery);
+        let is_there = |f: &Figure| *f != Figure::Battery || has_battery || self.figure == *f;
+        FIGURES.into_iter().filter(is_there).collect()
     }
 
     pub fn drawn(&self) -> &DrawnNames {
@@ -402,6 +419,11 @@ impl History {
             },
             _ => None,
         }
+    }
+
+    /// What the selected moment lies in when nothing was recorded then.
+    pub fn pause(&self) -> Option<&Pause> {
+        self.pause.as_ref()
     }
 
     /// The selected moment: its record's time, as soon as that is known.
@@ -631,9 +653,15 @@ impl History {
 
     // MARK: Lines of processes
 
-    /// Draws this name, or takes it away.
+    /// Draws this name, or takes it away. Processes have no temperature and no
+    /// battery, so their lines are drawn with the CPU instead.
     pub fn toggle(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.drawn.toggle(name);
+        if self.figure.has_processes() {
+            self.drawn.toggle(name);
+        } else {
+            self.figure = Figure::Cpu;
+            self.drawn.draw(&[name]);
+        }
         self.lines_changed(cx);
     }
 
@@ -667,6 +695,9 @@ impl History {
         match subject {
             Subject::Processes(names) => {
                 self.drawn.draw(&names);
+                if !self.figure.has_processes() {
+                    self.figure = Figure::Cpu;
+                }
                 self.lines_changed(cx);
             }
             Subject::Moment(time, names) => {
@@ -709,6 +740,10 @@ impl History {
         (self.recording, self.range) = (recording, range);
         (self.selection, self.drawn) = (Selection::Nothing, DrawnNames::default());
         (self.overview, self.error) = (None, None);
+        if self.figure == Figure::Battery {
+            // It may not have one.
+            self.figure = Figure::Cpu;
+        }
         self.wanted = Wanted {
             graphs: true,
             details: true,
@@ -843,6 +878,19 @@ impl History {
         .detach();
     }
 
+    /// Finds out why the selected moment has no record. Either the graphs
+    /// around it or the moment itself may be read first.
+    fn explain(&mut self) {
+        let (Some((of, details)), Some(shown)) = (&self.details, &self.shown) else {
+            return;
+        };
+        if let (Selection::Moment(time), Details::Moment(None)) = (of.0, &**details)
+            && let Some(pause) = pause_at(&shown.pauses, time)
+        {
+            self.pause = Some(*pause);
+        }
+    }
+
     fn take(&mut self, answer: io::Result<Answer>, cx: &mut Context<Self>) {
         match answer {
             Ok(Answer::Open(path, opened)) => self.take_file(&path, opened, cx),
@@ -861,12 +909,15 @@ impl History {
             Ok(Answer::Graphs { shown, is_empty }) => {
                 self.shown = Some(Rc::new(shown));
                 self.is_empty = is_empty;
+                self.explain();
                 cx.emit(Read::Graphs);
             }
             Ok(Answer::Details(of, details)) => {
                 // Something else may be selected by now; that comes next.
                 if of == self.part() {
+                    self.pause = None;
                     self.details = Some((of, Rc::new(details)));
+                    self.explain();
                     cx.emit(Read::Details);
                 }
             }

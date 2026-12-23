@@ -100,7 +100,7 @@ impl Render for Strip {
             .view
             .gaps
             .iter()
-            .map(|&(from, to)| (place.x(from) as f32, place.x(to) as f32))
+            .map(|gap| (place.x(gap.from_ms) as f32, place.x(gap.to_ms) as f32))
             .collect();
         let peaks = areas(overview, place, |cpu| cpu.max);
         let load = areas(overview, place, |cpu| cpu.avg);
