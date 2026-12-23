@@ -17,6 +17,7 @@ mod menu_bar;
 mod menus;
 pub mod model;
 mod notices;
+mod old_settings;
 pub mod reads;
 pub mod recorder;
 mod sampling;
@@ -39,11 +40,12 @@ use model::Model;
 use reads::Reads;
 use recorder::Recorder;
 use sampling::{Sampling, Shelf, Viewer, now_ms};
-use settings::SettingsFile;
+use settings::{Settings, SettingsFile};
 use windows::{Place, Windows};
 
-/// Until it replaces the Swift app, it can run beside it.
-pub const NAME: &str = "Metron Next";
+pub const NAME: &str = "Metron";
+/// The bundle's, and where 0.2.0 kept its settings.
+const ID: &str = "com.spirosgerokostas.metron";
 const HOME: &str = "https://github.com/sger/metron";
 
 /// `-demo` shows made-up data and keeps no settings, and `-settings <file>`
@@ -60,7 +62,7 @@ struct Options {
     records: Option<PathBuf>,
     history: Option<PathBuf>,
     settings: Option<PathBuf>,
-    opens: Option<Place>,
+    opens: Vec<Place>,
     closed: bool,
     panel: bool,
     draws: Vec<String>,
@@ -75,6 +77,12 @@ impl Options {
             let at = args.iter().position(|a| a == name)?;
             args.get(at + 1).map(PathBuf::from)
         };
+        let words = |name: &str| -> Vec<String> {
+            let words = place(name);
+            let words = words.as_ref().and_then(|w| w.to_str()).unwrap_or_default();
+            let words = words.split(',').filter(|w| !w.is_empty());
+            words.map(str::to_owned).collect()
+        };
         let usual = || (!demo).then(SettingsFile::usual_place).flatten();
         Self {
             demo,
@@ -85,12 +93,18 @@ impl Options {
             settings: place("-settings").or_else(usual),
             closed: has("-closed"),
             panel: has("-panel"),
-            draws: place("-draw")
-                .and_then(|names| Some(names.to_str()?.split(',').map(str::to_owned).collect()))
-                .unwrap_or_default(),
-            opens: place("-open").and_then(|name| Place::named(name.to_str()?)),
+            draws: words("-draw"),
+            opens: words("-open")
+                .iter()
+                .filter_map(|w| Place::named(w))
+                .collect(),
         }
     }
+}
+
+/// For the first start of this app.
+fn first_settings() -> Settings {
+    sys::old_settings().map_or_else(Settings::default, |old| old_settings::taken_over(&old))
 }
 
 /// Notes whenever another app comes to the front.
@@ -140,7 +154,11 @@ pub fn run() {
         gpui_kit::init(cx);
         menus::init(cx);
 
-        let (file, settings) = SettingsFile::open(options.settings);
+        let is_usual = options.settings == SettingsFile::usual_place();
+        let (mut file, settings) = SettingsFile::open(options.settings, first_settings);
+        if is_usual && !options.demo {
+            file.share_rules();
+        }
         look::choose(settings.theme, cx);
         let mut shown = Model::new(file, settings);
         shown.reads = if options.demo {
@@ -156,6 +174,8 @@ pub fn run() {
         if options.inspects {
             shown.select(i32::try_from(std::process::id()).ok());
         }
+        // Also after a start with an older app's settings.
+        shown.save();
         let model = cx.new(|_| shown);
         let mut shelf = Shelf::usual(options.demo);
         let records = options.records.is_some();
@@ -204,7 +224,7 @@ pub fn run() {
             return;
         }
         windows::show(Place::Main, cx);
-        if let Some(place) = options.opens {
+        for place in options.opens {
             windows::show(place, cx);
         }
         if !options.draws.is_empty() {

@@ -20,18 +20,13 @@ case "${1:-}" in
     *) echo "unknown option: $1" >&2; exit 2 ;;
 esac
 
-# xcodebuild needs full Xcode, not the Command Line Tools.
-if [[ -z "${DEVELOPER_DIR:-}" ]] && [[ "$(xcode-select -p 2>/dev/null)" == *CommandLineTools* ]]; then
-    export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
-fi
-
 cd "$ROOT"
 
 # One version for the crates and the app.
 VERSION="$(awk '/^\[workspace.package\]/{p=1} p && /^version *=/{gsub(/[" ]/,""); split($0,a,"="); print a[2]; exit}' Cargo.toml)"
-APP_VERSION="$(awk -F'"' '/MARKETING_VERSION:/{print $2; exit}' apple/project.yml)"
+APP_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -1)"
 if [[ -z "$VERSION" || "$VERSION" != "$APP_VERSION" ]]; then
-    echo "error: Cargo.toml version ($VERSION) and MARKETING_VERSION in apple/project.yml ($APP_VERSION) differ" >&2
+    echo "error: Cargo.toml version ($VERSION) and app/Cargo.toml's ($APP_VERSION) differ" >&2
     exit 1
 fi
 if ! grep -q "^## $VERSION " CHANGELOG.md; then
@@ -48,21 +43,13 @@ APP="$BUILD/Metron.app"
 DMG="$DIST/Metron-$VERSION.dmg"
 
 echo "==> Metron $VERSION"
-scripts/build-xcframework.sh
-(cd apple && xcodegen -q)
-
-echo "==> xcodebuild (Release)"
+echo "==> build"
 rm -rf "$BUILD"
 mkdir -p "$BUILD" "$DIST"
-xcodebuild -project apple/Metron.xcodeproj -scheme Metron -configuration Release \
-    -destination 'generic/platform=macOS' -derivedDataPath "$ROOT/build/DerivedData" build -quiet
-ditto "$ROOT/build/DerivedData/Build/Products/Release/Metron.app" "$APP"
+ditto "$(scripts/app-build.sh | tail -1)" "$APP"
 
-echo "==> codesign (ad hoc, hardened runtime)"
-# From the inside out: the app's signature covers the bundled command's.
+echo "==> signature (ad hoc, hardened runtime)"
 CLI="$APP/Contents/Helpers/metron"
-codesign --force --options runtime --identifier com.spirosgerokostas.metron.cli --sign - "$CLI"
-codesign --force --options runtime --sign - "$APP"
 codesign --verify --deep --strict --verbose=1 "$APP"
 for signed in "$APP" "$CLI"; do
     SIGNATURE="$(codesign --display --verbose=2 "$signed" 2>&1)"
@@ -73,6 +60,15 @@ for signed in "$APP" "$CLI"; do
 done
 if [[ "$("$CLI" --version)" != "metron $VERSION" ]]; then
     echo "error: the bundled command is $("$CLI" --version), not $VERSION" >&2
+    exit 1
+fi
+
+if [[ ! -s "$APP/Contents/Resources/Third-Party Licenses.txt" ]]; then
+    echo "error: the license notices are missing" >&2
+    exit 1
+fi
+if grep -rqaF "$HOME" "$APP"; then
+    echo "error: the app names a folder of this Mac" >&2
     exit 1
 fi
 

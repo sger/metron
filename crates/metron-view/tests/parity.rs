@@ -1,8 +1,8 @@
-//! The same results as the Swift code this crate replaces.
+//! The same results as the Swift code this crate replaced in 0.3.0.
 //!
-//! `apple/MetronKit/Tests/MetronKitTests/ParityTests.swift` wrote
-//! `fixtures/swift.json`: invented processes, and everything MetronKit made
-//! of them.
+//! That code wrote `fixtures/swift.json`: invented processes, and everything
+//! it made of them. It is gone, so after an intended change the file is
+//! changed by hand.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Debug;

@@ -1,11 +1,13 @@
 # Changelog
 
-## 0.3.0 — 2026-12-21
+## 0.3.0 — 2026-12-23
 
-A task manager for the Mac: pause a process, keep it off the fastest cores, and see who signed it and which files it has open.
+A task manager for the Mac: pause a process, keep it off the fastest cores, and see who signed it and which files it has open. The app is rewritten and needs about half the CPU.
 
 ### New
 
+- The app is now written in Rust with GPUI, like everything else in Metron. It looks and works as before, and the same interface can come to Windows and Linux. At its first start it takes over your settings from 0.2.0: pins, columns, tiles, sorting, alerts and the menu-bar item. Your recorded history stays where it is.
+- Light or dark, independent of macOS (Settings › General).
 - Pause and Resume for your own processes, from a right-click, the inspector or the Process menu. An app is paused together with its helpers. The list and the status bar show what is paused, Resume All continues it, and Metron resumes what it paused when you quit it. macOS's own services can't be paused.
 - Background Mode for your own processes: macOS then keeps a process, and everything it started, off the fastest cores and slows its disk and network use. The same menu item turns it off again.
 - Signature in the inspector: whether a program comes from Apple, the App Store or a developer with a Developer ID, and whether it uses the hardened runtime and a sandbox. Check All Files compares the whole program with its signature. Nothing goes over the network.
@@ -19,11 +21,14 @@ A task manager for the Mac: pause a process, keep it off the fastest cores, and 
 - Metron can now change more than Quit did, but still only what you click and only your own processes. The command line tool, the background recorder and alerts can't change anything. Quit and Force Quit ask first. Pause and Background Mode don't, because the same menu item undoes them.
 - The process list has taller rows and no stripes. The number of processes in a group is a badge, zeros and missing figures are grey, and names, totals and figures end at the same edge.
 - The Demoted column is now called Background. In JSON and CSV the field is still `demoted`.
-- With the same data, a tick of the process list takes about 15% fewer instructions.
+- On a Mac mini M5 Pro the app uses 2–3% of one core with its window open (0.2.0: 5–7%) and about 150 MB of memory (240 MB). With only the menu-bar item it is about 0.5% and 35 MB.
 - With only the menu-bar item, Metron samples every 3 seconds instead of every 2.
+- VoiceOver reads the process list, the Timeline and the menu-bar panel with names for everything you can click.
+- Building the app no longer needs Xcode.
 
 ### Fixed
 
+- The window could hang at 100% CPU and take more and more memory.
 - `demoted` was always "no", in the app, JSON and CSV. It now shows which processes macOS runs in the background.
 
 ## 0.2.0 — 2026-12-21

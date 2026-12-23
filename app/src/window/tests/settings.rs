@@ -147,31 +147,6 @@ fn the_recorder_goes_off_and_on_and_loses_its_history(cx: &mut TestAppContext) {
 
 /// Until the app replaces the other one, that one's recorder is its own.
 #[gpui_kit::test]
-fn a_recorder_of_another_app_is_only_shown(cx: &mut TestAppContext) {
-    let asked = Asked::default();
-    let status = AgentStatus {
-        state: AgentState::Stopped,
-        version: Some("0.1.0".into()),
-        ..demo::recorder_status()
-    };
-    let mut recorder = demo::recorder_noting(status, Arc::clone(&asked));
-    recorder.can_change = false;
-    let (_, recorder, cx) = open(SettingsTab::Recording, recorder, cx);
-    click("Record in the background", cx);
-    click("Delete History…", cx);
-    assert!(cx.debug_bounds("Start").is_none());
-    // Nor any other way.
-    recorder.update(cx, |r, cx| {
-        r.turn_on(cx);
-        r.turn_off(cx);
-        r.delete_history(cx);
-        assert!(!r.is_busy);
-    });
-    cx.run_until_parked();
-    assert_eq!(*asked.lock().unwrap(), Vec::<String>::new());
-}
-
-#[gpui_kit::test]
 fn its_state_is_read_only_while_somebody_looks(cx: &mut TestAppContext) {
     let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let reads = Arc::clone(&count);
@@ -180,7 +155,7 @@ fn its_state_is_read_only_while_somebody_looks(cx: &mut TestAppContext) {
         Err("no such file".to_owned())
     };
     let permanent = metron_view::agent::AppLocation::Permanent;
-    let recorder = Recorder::new(Arc::new(run), permanent, true);
+    let recorder = Recorder::new(Arc::new(run), permanent);
     let (_, recorder, cx) = open(SettingsTab::General, recorder, cx);
     let taken = || count.swap(0, std::sync::atomic::Ordering::Relaxed);
     let pass = |cx: &mut VisualTestContext| {

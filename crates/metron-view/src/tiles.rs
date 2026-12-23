@@ -14,7 +14,7 @@ use crate::list::{disk_per_s, network_per_s};
 use crate::sources::power_unavailable_reason;
 
 /// The kinds of tiles the user can show or hide, from left to right. They
-/// are saved under the names the Swift app used.
+/// are saved under the names of 0.2.0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TileKind {

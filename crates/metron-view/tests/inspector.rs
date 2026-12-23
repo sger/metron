@@ -10,7 +10,7 @@ use metron_view::events::recorded;
 use metron_view::inspector::{ancestors, busiest_of_app, figures, qos_shares, started};
 use metron_view::list::{Layout, Query, app_row_id};
 
-/// The figures of the Swift app's picture.
+/// The figures of the app's picture.
 fn renderer() -> ProcessRow {
     ProcessRow {
         ppid: Some(2101),

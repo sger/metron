@@ -2,7 +2,7 @@
 //!
 //! `macmon::Sampler` holds raw CoreFoundation/IOKit pointers and is not
 //! `Send`, so it lives on its own thread and answers one request per tick
-//! over a channel. That keeps Metron's `Sampler` `Send` (UniFFI needs it) and
+//! over a channel. That keeps Metron's `Sampler` `Send` (the app needs it) and
 //! isolates the private API: if it fails or panics, readings become
 //! `Unavailable` and everything else keeps working.
 

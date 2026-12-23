@@ -1,36 +1,31 @@
 #!/usr/bin/env python3
-"""What the GPUI app and the Swift app cost, side by side.
+"""What Metron.app costs while it runs.
 
 Usage: scripts/app-cost.sh [-s visible|hidden|icon] [-t seconds] [-w seconds] [-e yes] [-i yes] [-r yes] [-o insights|sources|timeline] [-l folder] [-d name,name] <app> [<other app> ...]
 
-Starts all of them together, once in the given order and once reversed, and
-prints for each: CPU (% of one core), instructions, CPU energy, GPU time and
-memory. All show the same: 1280 x 772 points, the same columns, active processes
-as a tree, sorted by CPU. `-w 310` lets the graphs fill first and then measures
-in one order only. `-e yes` opens the events in all of them; only in the GPUI
-app, `-i yes` opens the inspector, `-r yes` records and `-o insights` opens
-that window too; `-l <folder>` shows another history in the Timeline, such as
-one from the example `fake-history` that goes on past now, and `-d <name,name>`
-opens it with the lines of these processes. `-s icon` measures
-the GPUI app with only its icon in the menu bar, no window. Hidden, GPU must be
-0.00. GPU 0.00 in a visible window means that it was covered: leave the windows
-alone meanwhile. GPU time leaves out what macOS's own window
-server does for the app.
+Prints CPU (% of one core), instructions, CPU energy, GPU time and memory.
+Several copies, such as an older build, run at the same time, once in the given
+order and once reversed. All show the same: 1280 x 772 points, the same
+columns, active processes as a tree, sorted by CPU. `-w 310` lets the graph
+fill first and then measures in one order only.
 
-Ends only what it started. The Swift app's settings are put back; the GPUI
-app gets a file of its own for the measurement.
+`-e yes` opens the events, `-i yes` the inspector, `-r yes` records, and
+`-o insights` opens that window too. `-l <folder>` shows another history in the
+Timeline, such as one from the example `fake-history` that goes on past now,
+and `-d <name,name>` opens it with the lines of these processes. `-s icon` has
+only the icon in the menu bar, no window. Hidden, GPU must be 0.00. GPU 0.00 in
+a visible window means that it was covered: leave the windows alone meanwhile.
+GPU time leaves out what macOS's own window server does for the app.
+
+Ends only what it started. The copies get settings of their own, so yours stay
+as they are.
 """
 import ctypes, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 
 lib = ctypes.CDLL("/usr/lib/libproc.dylib")
 TICK = 125 / 3 / 1e9  # seconds per Mach unit on Apple Silicon
-DOMAIN = "com.spirosgerokostas.metron"
-METRON = ["-welcomed", "YES", "-showMenuBarItem", "NO", "-showInspector", "NO", "-showEvents", "NO",
-          "-processScope", "active", "-processLayout", "tree", "-processSort", "cpu", "-processAscending", "NO",
-          "-ApplePersistenceIgnoreState", "YES", "-pinnedNames", "()", "-hiddenTiles", "()"]
-NEXT = {"scope": "active", "layout": "tree", "sort": "cpu", "ascending": False, "showsGraph": True, "graphHeight": 190,
+SETTINGS = {"scope": "active", "layout": "tree", "sort": "cpu", "ascending": False, "showsGraph": True, "graphHeight": 190,
         "welcomed": True, "window": {"screen": None, "x": 0, "y": 0, "width": 1280, "height": 772}}
-COLUMNS = ["NSTableView Columns v3 ProcessGrid.v3", "ProcessGrid.widths", "ProcessGrid.knownColumns"]
 
 
 def gpu(pid):
@@ -86,39 +81,27 @@ while args and args[0].startswith("-"):
 if not args or state not in ("visible", "hidden", "icon"): raise SystemExit(__doc__)
 apps = [os.path.abspath(a) for a in args]
 if subprocess.run(["pgrep", "-xq", "Metron"]).returncode == 0: raise SystemExit("Quit Metron first.")
-if any(running(executable(a)) for a in apps): raise SystemExit("One of them runs already.")
 
 folder = tempfile.mkdtemp()
-saved, settings = os.path.join(folder, "metron.plist"), os.path.join(folder, "settings.json")
-subprocess.check_call(["defaults", "export", DOMAIN, saved])
+settings = os.path.join(folder, "settings.json")
 total, memory, wall, awake = {a: [0.0] * 4 for a in apps}, {a: 0.0 for a in apps}, 0.0, None
-if "-e" in opens:
-    METRON[METRON.index("-showEvents") + 1] = "YES"
-    NEXT["showsEvents"] = True
-if state == "icon": NEXT["showsMenuBar"] = True
+if "-e" in opens: SETTINGS["showsEvents"] = True
+if state == "icon": SETTINGS["showsMenuBar"] = True
 orders = [apps, apps[::-1]] if len(apps) > 1 and wait < 60 else [apps]
 try:
     awake = subprocess.Popen(["caffeinate", "-d"])
-    for key in COLUMNS:  # the standard columns; the import below brings the user's back
-        subprocess.run(["defaults", "delete", DOMAIN, key], stderr=subprocess.DEVNULL)
-    # Side by side at the bottom of the screen, Metron on the left. A window in
-    # a corner stays visible for macOS behind one that fills the screen,
-    # because that one has round corners.
-    subprocess.check_call(["defaults", "write", DOMAIN, "NSWindow Frame main", "0 0 1280 772 0 0 2560 1440 "])
     for order in orders:
         pids = {}
         try:
             for app in order:
-                extra = METRON + ["-showGraph", "YES"]
-                if not app.endswith("/Metron.app"):
-                    with open(settings, "w") as file: json.dump(NEXT, file)
-                    extra = ["-aside", "-settings", settings]
-                    if state == "icon": extra += ["-closed"]
-                    if "-i" in opens: extra += ["-inspect"]
-                    if place: extra += ["-open", place]
-                    if history: extra += ["-history", history]
-                    if draws: extra += ["-draw", draws]
-                    if "-r" in opens: extra += ["-record", folder]
+                with open(settings, "w") as file: json.dump(SETTINGS, file)
+                extra = ["-aside", "-settings", settings]
+                if state == "icon": extra += ["-closed"]
+                if "-i" in opens: extra += ["-inspect"]
+                if place: extra += ["-open", place]
+                if history: extra += ["-history", history]
+                if draws: extra += ["-draw", draws]
+                if "-r" in opens: extra += ["-record", folder]
                 subprocess.check_call(["open", "-n", "-g", app, "--args"] + extra)
                 end = time.time() + 10
                 while not running(executable(app)):
@@ -143,12 +126,11 @@ try:
 finally:
     if awake: awake.terminate()
     if "-r" in opens: print("recorded:", *(f"{f} {sum(1 for _ in open(os.path.join(folder, f)))} lines" for f in os.listdir(folder) if f.endswith(".csv")))
-    subprocess.check_call(["defaults", "import", DOMAIN, saved])
     shutil.rmtree(folder)
 
 print(f"{state}: CPU %   M instr/s   CPU mW   GPU %   memory MB")
 for app in apps:
     cpu, instructions, energy, gpu_time = total[app]
     print(f"{cpu * 100 / wall:14.2f} {instructions / 1e6 / wall:11.0f} {energy * 1000 / wall:8.1f} "
-          f"{gpu_time * 100 / wall:7.2f} {memory[app]:11.0f}   {os.path.basename(app)}")
+          f"{gpu_time * 100 / wall:7.2f} {memory[app]:11.0f}   {os.path.relpath(app)}")
     if state != "visible" and gpu_time * 100 / wall >= 0.01: raise SystemExit("It wasn't hidden: these figures don't count.")

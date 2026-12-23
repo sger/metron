@@ -2,7 +2,7 @@
 
 Metron is a free, open-source inspector for processes and CPU cores. It shows both what each process did over time and how the load spreads over the CPU's core tiers, with their frequency, residency and power. Several Mac apps now show core tiers, and several list every process. In December 2026 we found none that also keeps a history of each process next to the core tiers. That history is what Metron is about.
 
-This roadmap takes Metron from a Mac app to macOS, Windows and Linux, with one interface for all three. It is written in Rust with [GPUI Kit](https://github.com/longbridge/gpui-kit) and comes to the Mac first.
+This roadmap takes Metron from a Mac app to macOS, Windows and Linux, with one interface for all three. It is written in Rust with [GPUI Kit](https://github.com/longbridge/gpui-kit) and came to the Mac first.
 
 **What never changes**
 
@@ -21,7 +21,7 @@ This roadmap takes Metron from a Mac app to macOS, Windows and Linux, with one i
 | M8 | macOS | What happened while you weren't looking *(done, 0.2.0)* |
 | M9 | Both | Developer integrations *(JSON and Prometheus done on the Mac, 0.2.0)* |
 | M10 | macOS | A task manager for the Mac *(done, 0.3.0)* |
-| U1 | macOS | One interface: the Mac app in GPUI *(main window done, 0.3.0)* |
+| U1 | macOS | One interface: the Mac app in GPUI *(done, 0.3.0)* |
 | W1 | Windows | Cross-platform sampler and CLI |
 | W2 | Windows | The app on Windows |
 | L1 | Linux | Sampler, CLI and the app on Linux |
@@ -98,13 +98,12 @@ It ships as a zip and through winget.
 
 ## U1: One interface (macOS)
 
-The Mac app is rewritten in Rust with GPUI Kit, so that macOS, Windows and Linux share one interface. The sampler, the CLI, the recorder and every file format stay as they are.
+The Mac app is rewritten in Rust with GPUI Kit, so that macOS, Windows and Linux share one interface. The sampler, the CLI, the recorder and every file format stayed as they were.
 
-- **Why:** the finished main window uses about 2.4 % of one core on an M5 Pro, half as much as the SwiftUI one, and about 145 MB of memory. That stayed the same over 22 minutes.
-- **Shared logic first** *(done)*: search, sorting, the process tree, totals and the Timeline's ranges are now also in a Rust crate, `metron-view`, with their tests. A test compares its results with the Swift code's.
-- **The main window** *(done)*: everything the SwiftUI one does, with the same look, and with names for VoiceOver on everything that can be clicked.
-- **Then the rest:** the Timeline, Insights, settings, alerts, the menu-bar item and the background recorder.
-- **Nothing is lost:** 0.3.0 comes out with the new app once everything the SwiftUI one can do works in it. The SwiftUI app is then removed.
+- **Why:** with its window open it uses 2–3% of one core on an M5 Pro, about half as much as the SwiftUI app, and about 150 MB of memory, which doesn't grow.
+- **Shared logic:** search, sorting, the process tree, totals and the Timeline's ranges are in a crate of their own, `metron-view`, with their tests.
+- **Everything came along:** the main window, Timeline, Insights, settings, alerts, menu-bar item and background recorder. Everything that can be clicked has a name for VoiceOver.
+- **The SwiftUI app is gone.** 0.3.0 takes over its settings once.
 
 ## L1: Linux
 

@@ -23,9 +23,6 @@ pub type Run = Arc<dyn Fn(&[&str]) -> Result<String, String> + Send + Sync>;
 pub struct Recorder {
     run: Run,
     pub location: AppLocation,
-    /// Until this app replaces the other one, that one's recorder is only
-    /// looked at: turning it on here would take it over.
-    pub can_change: bool,
     pub status: Option<AgentStatus>,
     /// A command is running; installing can take a few seconds.
     pub is_busy: bool,
@@ -57,14 +54,13 @@ impl Recorder {
             let error = error.trim();
             Err(error.strip_prefix("Error: ").unwrap_or(error).to_owned())
         };
-        Self::new(Arc::new(run), location, false)
+        Self::new(Arc::new(run), location)
     }
 
-    pub fn new(run: Run, location: AppLocation, can_change: bool) -> Self {
+    pub fn new(run: Run, location: AppLocation) -> Self {
         Self {
             run,
             location,
-            can_change,
             status: None,
             is_busy: false,
             command_failure: None,
@@ -87,10 +83,7 @@ impl Recorder {
     }
 
     pub fn problem(&self) -> Option<AgentProblem> {
-        let problem = self.status.as_ref()?.problem(VERSION)?;
-        // The other app's recorder has that app's version.
-        let is_ours = self.can_change || !matches!(problem, AgentProblem::Outdated(_));
-        is_ours.then_some(problem)
+        self.status.as_ref()?.problem(VERSION)
     }
 
     /// Reads its state for the first time. `model` notes a problem among the
@@ -139,7 +132,7 @@ impl Recorder {
     }
 
     fn change(&mut self, commands: Vec<Vec<&'static str>>, cx: &mut Context<Self>) {
-        if self.is_busy || !self.can_change {
+        if self.is_busy {
             return;
         }
         self.is_busy = true;

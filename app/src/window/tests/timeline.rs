@@ -9,6 +9,7 @@ use gpui_kit::{
     AppContext, Entity, Modifiers, MouseButton, PinchEvent, Pixels, Point, ScrollDelta,
     ScrollEvent, TestAppContext, VisualTestContext, WindowVisibility, point, px, size,
 };
+use metron_view::agent::AppLocation;
 use metron_view::timeline::{Grip, Span};
 
 use super::click;
@@ -337,9 +338,9 @@ fn nothing_recorded_offers_the_recorder(cx: &mut TestAppContext) {
 
 /// Until this app replaces the other one, it never turns the recorder on.
 #[gpui_kit::test]
-fn a_recorder_it_may_not_change_is_not_offered(cx: &mut TestAppContext) {
+fn on_the_disk_image_the_recorder_is_not_offered(cx: &mut TestAppContext) {
     let mut recorder = demo::recorder(demo::recorder_off());
-    recorder.can_change = false;
+    recorder.location = AppLocation::Temporary;
     let model = super::windows::start_with(vec![], recorder, cx);
     cx.update(|cx| {
         cx.global_mut::<windows::Windows>().history.folder = "/nowhere".into();

@@ -569,7 +569,7 @@ impl Timeline {
             None => OFFER.into(),
         };
         let is_permanent = recorder.location == AppLocation::Permanent;
-        let can_turn = recorder.can_change && is_permanent && !is_on;
+        let can_turn = is_permanent && !is_on;
         let can_turn = can_turn && status.is_some_and(|s| !s.installed);
         let is_ready = !recorder.is_busy;
         let turn_on = can_turn.then(|| {

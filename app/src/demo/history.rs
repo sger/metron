@@ -1,6 +1,6 @@
 //! A made-up history on disk, in the background recorder's own format: a week
 //! of minutes and one hour of samples, both up to 15 Jan 2026, 10:00 UTC. It
-//! is that of the Swift app's pictures (`HistoryFixtures.swift`).
+//! is that of the pictures.
 //!
 //! The computer sleeps from 02:00 to 06:00, builds at 09:35 every day, and
 //! wasn't recorded from 09:12 to 09:18 today. syncd spikes at 09:28:30 and an

@@ -25,7 +25,7 @@ pub struct Sampler {
     network: Meter,
 }
 
-// The app (M3) drives the sampler from a background actor through UniFFI,
+// The app drives the sampler from a background thread,
 // which requires `Send`. Keep it that way.
 const _: () = {
     const fn assert_send<T: Send>() {}

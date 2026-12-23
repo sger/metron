@@ -105,7 +105,7 @@ fn an_alert_shows_in_the_window_and_as_a_notification(cx: &mut TestAppContext) {
     pass(6, cx);
     let shown: Vec<SystemNotification> = cx.shown_system_notifications();
     assert_eq!(shown.len(), 1, "{shown:?}");
-    assert_eq!(shown[0].title, "Metron Next alert: comp*");
+    assert_eq!(shown[0].title, "Metron alert: comp*");
     model.read_with(cx, |m, _| {
         let all = m.events.entries().iter().map(|e| &e.event);
         let mut alerts = all.filter(|e| e.kind == EventKind::Alert);

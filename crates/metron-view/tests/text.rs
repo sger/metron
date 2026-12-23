@@ -321,7 +321,7 @@ mod columns {
         assert_eq!(fixed, [Column::History]);
     }
 
-    /// The names in the settings of the Swift app.
+    /// The names in the settings since 0.1.0.
     #[test]
     fn saved_names() {
         let saved = serde_json::to_string(&Column::ALL).unwrap();

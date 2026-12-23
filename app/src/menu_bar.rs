@@ -315,7 +315,7 @@ mod tests {
     fn the_icon_says_the_load_and_what_happened() {
         let mut model = crate::model::Model::default();
         assert_eq!(Label::of(&model).text(), "–");
-        assert_eq!(Label::of(&model).spoken(), "Metron Next, CPU unknown");
+        assert_eq!(Label::of(&model).spoken(), "Metron, CPU unknown");
         model = filled();
         model.activity.mark_seen();
         let label = Label::of(&model);

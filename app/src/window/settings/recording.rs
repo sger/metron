@@ -11,7 +11,6 @@ use metron_view::agent::{AgentProblem, AgentState, AppLocation};
 use metron_view::format;
 
 use super::{Settings, form};
-use crate::NAME;
 use crate::draw::Ink;
 use crate::recorder::{Recorder, confirmation};
 use crate::window::ask;
@@ -70,10 +69,7 @@ impl Settings {
         let recorder = self.recorder.read(cx);
         let is_on = recorder.is_on();
         let is_permanent = recorder.location == AppLocation::Permanent;
-        let can_turn = recorder.can_change
-            && !recorder.is_busy
-            && recorder.status.is_some()
-            && (is_permanent || is_on);
+        let can_turn = !recorder.is_busy && recorder.status.is_some() && (is_permanent || is_on);
         let warns = |text: String| form::note("warning", Ink::Orange, text, cx);
         let press = cx.listener(move |this, _, _, cx| {
             let wish = if is_on {
@@ -91,12 +87,7 @@ impl Settings {
                 .child(form::label(RECORD, WHAT, cx))
                 .child(switch.when(can_turn, |d| d.on_press(press))),
         ];
-        if !recorder.can_change {
-            let text = format!("{NAME} only shows this. Turn it on or off in Metron.");
-            let grey = cx.theme().muted_foreground;
-            let line = div().text_color(grey).child(text.clone());
-            rows.push(div().child(line.says_itself(text)));
-        } else if !is_permanent {
+        if !is_permanent {
             rows.push(warns(MOVE.into()));
         }
         if recorder.is_busy {
@@ -111,7 +102,7 @@ impl Settings {
                     .child(words.says_itself("Working…")),
             );
         } else if let Some(problem) = recorder.problem() {
-            let can_repair = problem.can_repair() && is_permanent && recorder.can_change;
+            let can_repair = problem.can_repair() && is_permanent;
             let note = warns(text(&problem));
             rows.push(if can_repair {
                 let press = cx.listener(|this, _, _, cx| this.tell_recorder(cx, Recorder::turn_on));
@@ -159,7 +150,7 @@ impl Settings {
         let folder = status.filter(|s| s.history_bytes > 0);
         let folder = folder.map(|s| s.history.clone());
         let has_any = folder.is_some();
-        let can_delete = has_any && recorder.can_change && !recorder.is_busy;
+        let can_delete = has_any && !recorder.is_busy;
         let show = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             if let Some(folder) = &folder {
                 cx.open_with_system(Path::new(folder));

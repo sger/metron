@@ -8,8 +8,8 @@ mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::{
     ClickWatch, Processes, StatusItem, allow_notices, app_icon, ask, choose_recording, clock,
-    computer, dialog, reveal, show_about, signature, signature_problem, started_at_login,
-    watch_clicks_elsewhere, watch_front_app,
+    computer, dialog, old_settings, reveal, show_about, signature, signature_problem,
+    started_at_login, watch_clicks_elsewhere, watch_front_app,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -74,6 +74,11 @@ mod other {
         false
     }
 
+    /// There was no older app.
+    pub fn old_settings() -> Option<serde_json::Map<String, serde_json::Value>> {
+        None
+    }
+
     pub fn reveal(_: &[String]) {}
 
     pub fn signature(_: &str) -> Option<crate::signature::Signature> {
@@ -136,6 +141,6 @@ mod other {
 #[cfg(not(target_os = "macos"))]
 pub use other::{
     ClickWatch, Processes, StatusItem, allow_notices, app_icon, ask, choose_recording, clock,
-    computer, dialog, reveal, show_about, signature, signature_problem, started_at_login,
-    watch_clicks_elsewhere, watch_front_app,
+    computer, dialog, old_settings, reveal, show_about, signature, signature_problem,
+    started_at_login, watch_clicks_elsewhere, watch_front_app,
 };

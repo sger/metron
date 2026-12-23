@@ -1,17 +1,13 @@
-# Sourced by the build scripts: finds cargo and full Xcode, and runs cargo
-# with a minimal environment. Xcode's build settings (SDKROOT, SWIFT_*, LD_*
-# and hundreds more) would otherwise reach rustc and the linker, which then
-# warn or cross-compile oddly.
+# Sourced by the build scripts: finds cargo, and runs it with a minimal
+# environment, so that what somebody has set for other projects doesn't reach
+# rustc and the linker.
 
-# xcodebuild needs full Xcode, not the Command Line Tools.
-if [[ -z "${DEVELOPER_DIR:-}" ]] && [[ "$(xcode-select -p 2>/dev/null)" == *CommandLineTools* ]]; then
-    export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
-fi
-
-# Cargo may not be on Xcode's PATH.
+# Cargo may not be on the PATH of what started the script.
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 
-# MACOSX_DEPLOYMENT_TARGET matches the app's minimum macOS.
+# MACOSX_DEPLOYMENT_TARGET is the oldest macOS Metron runs on. Rust writes the
+# paths of source files into programs; a released one needn't name whose Mac
+# it was built on.
 cargo() {
     env -i \
         HOME="$HOME" USER="${USER:-}" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" \
@@ -20,5 +16,6 @@ cargo() {
         ${RUSTUP_HOME:+RUSTUP_HOME="$RUSTUP_HOME"} \
         ${RUSTUP_TOOLCHAIN:+RUSTUP_TOOLCHAIN="$RUSTUP_TOOLCHAIN"} \
         MACOSX_DEPLOYMENT_TARGET=15.0 \
-        command cargo "$@"
+        CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/build" \
+        cargo "$@"
 }

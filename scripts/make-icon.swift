@@ -1,6 +1,6 @@
 #!/usr/bin/env swift
-// Draws Metron's app icon and writes every AppIcon size into the asset
-// catalog. Run from the repository root:
+// Draws Metron's app icon and writes every size of it into app/Metron.iconset.
+// Run from the repository root:
 //
 //     swift scripts/make-icon.swift
 //
@@ -11,7 +11,7 @@
 import AppKit
 
 let output = CommandLine.arguments.dropFirst().first
-    ?? "apple/Metron/Assets.xcassets/AppIcon.appiconset"
+    ?? "app/Metron.iconset"
 
 func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
     CGColor(
@@ -116,26 +116,9 @@ func png(pixels: Int) -> Data {
 let fm = FileManager.default
 try fm.createDirectory(atPath: output, withIntermediateDirectories: true)
 
-var images: [[String: String]] = []
 for points in [16, 32, 128, 256, 512] {
     for scale in [1, 2] {
         let name = "icon_\(points)x\(points)\(scale == 2 ? "@2x" : "").png"
         try png(pixels: points * scale).write(to: URL(fileURLWithPath: "\(output)/\(name)"))
-        images.append([
-            "filename": name, "idiom": "mac",
-            "scale": "\(scale)x", "size": "\(points)x\(points)",
-        ])
     }
 }
-
-let info = ["author": "xcode", "version": 1] as [String: Any]
-let contents: [String: Any] = ["images": images, "info": info]
-let json = try JSONSerialization.data(withJSONObject: contents, options: [.prettyPrinted, .sortedKeys])
-try json.write(to: URL(fileURLWithPath: "\(output)/Contents.json"))
-
-// The catalog itself needs a Contents.json too.
-let catalog = (output as NSString).deletingLastPathComponent
-let catalogJSON = try JSONSerialization.data(withJSONObject: ["info": info], options: [.prettyPrinted, .sortedKeys])
-try catalogJSON.write(to: URL(fileURLWithPath: "\(catalog)/Contents.json"))
-
-print("wrote \(images.count) icons to \(output)")

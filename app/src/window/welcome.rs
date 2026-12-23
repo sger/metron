@@ -11,7 +11,6 @@ use metron_view::agent::AppLocation;
 use super::fit;
 use super::settings::form;
 use super::spoken::{Press, Spoken};
-use crate::NAME;
 use crate::draw::Ink;
 use crate::menus::{Accept, Decline};
 use crate::model::Model;
@@ -109,7 +108,7 @@ impl Welcome {
         let recorder = self.recorder.read(cx);
         let can_wait = !self.is_waiting;
         let is_permanent = recorder.location == AppLocation::Permanent;
-        let can_record = can_wait && is_permanent && recorder.can_change;
+        let can_record = can_wait && is_permanent;
         let warns = |text: String| form::note("warning", Ink::Orange, text, cx);
         let row = |name, help, switch: Stateful<Div>| {
             let label = form::label(name, help, cx);
@@ -137,9 +136,7 @@ impl Welcome {
             }))
         });
         let mut rows = vec![row(RECORD, RECORD_HELP, record)];
-        if !recorder.can_change {
-            rows.push(warns(format!("{NAME} can't turn this on yet.")));
-        } else if !is_permanent {
+        if !is_permanent {
             rows.push(warns(MOVE.into()));
         }
         rows.push(row(MENU_BAR, MENU_BAR_HELP, menu_bar));

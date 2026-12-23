@@ -1,6 +1,6 @@
 //! Draws the window in memory and compares it with `tests/pictures`: no
 //! window opens, and the pointer and the focus stay where they are. The data
-//! is that of the Swift app's pictures.
+//! is made up.
 //!
 //! `scripts/app-tests.sh [--record] [name…]` runs only those whose name
 //! contains one of the words; `--record` saves them.
@@ -148,7 +148,7 @@ impl Pictures {
         change: impl Fn(&mut Model),
         act: fn(&mut HeadlessAppContext, AnyWindowHandle),
     ) {
-        // Below the title bar as high as the Swift app's picture.
+        // As high as the app's usual window below its title bar.
         let room = (Insights::SIZE.width.into(), height + 52.);
         self.each(name, modes, |this, mode| {
             this.draw(
@@ -399,7 +399,7 @@ fn draw_all(p: &mut Pictures) {
     let list = (1000., 520.);
     let without_graph = |m: &mut Model| m.change(|s| s.shows_graph = false);
 
-    // As high as the Swift app's picture below its title bar.
+    // As high as a usual window below its title bar.
     p.window("window", &[LIGHT, DARK], (1280., 772.), |m| {
         m.change(|s| s.graph_height = 320.);
     });
@@ -593,7 +593,7 @@ fn draw_details(p: &mut Pictures) {
     });
 }
 
-/// The inspector is 320 points wide, as in the Swift app's pictures.
+/// The inspector is 320 points wide.
 fn draw_inspector(p: &mut Pictures) {
     let (room, lower) = ((900., 1252.), (900., 912.));
     fn select(m: &mut Model, pid: i32) {
@@ -709,12 +709,6 @@ fn draw_settings(p: &mut Pictures) {
     p.settings("recording-not-installed", &[LIGHT], recording(), || {
         let mut recorder = demo::recorder(off());
         recorder.location = AppLocation::Temporary;
-        recorder
-    });
-    // The recorder of the app that this one is to replace.
-    p.settings("recording-only-shown", &[LIGHT], recording(), || {
-        let mut recorder = demo::recorder(demo::recorder_status());
-        recorder.can_change = false;
         recorder
     });
     let full = "can't write the history: No space left on device (os error 28)";
@@ -930,7 +924,7 @@ fn draw_welcome(p: &mut Pictures) {
     });
     p.welcome("welcome-failed", &[LIGHT], note, || {
         let run = |_: &[&str]| Err("launchctl couldn't load the login item".to_owned());
-        Recorder::new(Arc::new(run), AppLocation::Permanent, true)
+        Recorder::new(Arc::new(run), AppLocation::Permanent)
     });
 }
 

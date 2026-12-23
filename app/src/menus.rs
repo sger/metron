@@ -1,6 +1,7 @@
 //! The menu bar and the keys.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use gpui_kit::component::input;
 use gpui_kit::{
@@ -24,6 +25,7 @@ actions!(
         ShowTimeline,
         ShowSources,
         Help,
+        ShowLicenses,
         Quit,
         Hide,
         HideOthers,
@@ -122,10 +124,23 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &About, _| sys::show_about());
     cx.on_action(|_: &Updates, cx| cx.open_url(&format!("{HOME}/releases")));
     cx.on_action(|_: &Help, cx| cx.open_url(&format!("{HOME}#readme")));
+    cx.on_action(|_: &ShowLicenses, cx| {
+        if let Some(file) = licenses() {
+            cx.open_with_system(&file);
+        }
+    });
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+}
+
+/// The bundle has them; `scripts/licenses.py` writes them.
+fn licenses() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    let contents = program.parent()?.parent()?;
+    let file = contents.join("Resources/Third-Party Licenses.txt");
+    file.exists().then_some(file)
 }
 
 /// What has a check mark or is greyed out. The menu bar is only built again
@@ -265,6 +280,7 @@ pub fn show(checks: &Checks, cx: &App) {
             vec![
                 MenuItem::action(format!("{NAME} Help"), Help),
                 MenuItem::action(Sources::TITLE, ShowSources),
+                MenuItem::action("Third-Party Licenses", ShowLicenses),
             ],
         ),
     ]);

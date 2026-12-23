@@ -5,7 +5,7 @@ use metron_model::{AlertRule, Event};
 
 use crate::history::Subject;
 use crate::windows;
-use crate::{NAME, sys};
+use crate::{ID, NAME, sys};
 
 /// It is all that comes back when the user clicks a notification, perhaps
 /// after Metron was closed.
@@ -27,9 +27,6 @@ pub fn post(alert: &Event, cx: &App) {
         actions: vec![],
     });
 }
-
-/// The same as in the bundle.
-const ID: &str = "com.spirosgerokostas.metron.next";
 
 /// A click on one leads to its moment.
 pub fn listen(cx: &App) {

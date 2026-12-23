@@ -1,5 +1,5 @@
 //! Made-up data, for the tests and for `-demo`: an invented Mac, user and
-//! processes, the same as in the Swift app's pictures
+//! processes, the same as in the pictures
 //! (`MetronSnapshotTests/Fixtures.swift`), so that both can be laid side by
 //! side. Nothing here comes from a real machine.
 
@@ -297,7 +297,7 @@ pub fn tick(second: i64) -> Tick {
     }
 }
 
-/// A window that has run for five minutes, as the Swift app's pictures
+/// A window that has run for five minutes, as the pictures
 /// show it.
 pub fn filled() -> Model {
     let mut model = Model::default();
@@ -523,7 +523,7 @@ impl System for Rc<Pretend> {
     }
 }
 
-/// What the settings show, as in the Swift app's pictures.
+/// What the settings show.
 pub fn alert_rules() -> Vec<AlertRule> {
     let rules = [
         ("comp*", 300., 10., true),
@@ -596,7 +596,7 @@ pub fn recorder_noting(status: AgentStatus, asked: Asked) -> Recorder {
         asked.lock().expect("no test holds it").push(command);
         Ok(String::new())
     };
-    Recorder::new(Arc::new(run), AppLocation::Permanent, true)
+    Recorder::new(Arc::new(run), AppLocation::Permanent)
 }
 
 fn agent_json(status: &AgentStatus) -> String {
@@ -621,7 +621,7 @@ fn agent_json(status: &AgentStatus) -> String {
     .to_string()
 }
 
-/// What the inspector asks for, as in the Swift app's pictures.
+/// What the inspector asks for.
 pub const READS: Reads = Reads {
     signature,
     problem: |path| {
@@ -663,7 +663,7 @@ pub fn topology() -> Topology {
     }
 }
 
-/// Five minutes of totals, as in the Swift app's pictures.
+/// Five minutes of totals.
 pub fn insights() -> Insights {
     let row = |name: &str, cpu_seconds, peak_cpu_pct| InsightRow {
         name: name.into(),

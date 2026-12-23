@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::list::{disk_per_s, network_per_s};
 
-/// The columns, in their default order. They are saved under the names the
-/// Swift app used.
+/// The columns, in their default order. They are saved under the names of
+/// 0.2.0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Column {

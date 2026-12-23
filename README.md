@@ -4,11 +4,11 @@
 
 It needs no root. Metron changes only what you click, never by itself. Quit always asks first.
 
-![The Timeline window: an hour of load per core tier, with three processes drawn as lines under it and the totals per process name](apple/MetronSnapshotTests/__Snapshots__/ScreenTests/timeline-lines.light.png)
+![The Timeline window: an hour of load per core tier, with three processes drawn as lines under it and the totals per process name](app/tests/pictures/timeline-lines.light.png)
 
 *The Timeline, with made-up processes. Click a moment to see what ran then, or a name to draw it.*
 
-![The main window: a live graph, a tile per core cluster, and the process tree](apple/MetronSnapshotTests/__Snapshots__/ScreenTests/window.light.png)
+![The main window: a live graph, a tile per core cluster, and the process tree](app/tests/pictures/window.light.png)
 
 *The live window: load per tier and cluster, and every process.*
 
@@ -30,7 +30,7 @@ Download `Metron-<version>.dmg` from [Releases](https://github.com/sger/metron/r
 
 Or do the same in Terminal: `xattr -dr com.apple.quarantine /Applications/Metron.app`. Or [build it yourself](#development).
 
-To check a download, compare `shasum -a 256 Metron-<version>.dmg` with the `.sha256` file next to it on the release page. Updates are published there too; **Metron › Check for Updates…** opens that page. macOS may ask you to approve an update again.
+To check a download, compare `shasum -a 256 Metron-<version>.dmg` with the `.sha256` file next to it on the release page. Updates are published there too; **Metron › Check for Updates…** opens that page. macOS may ask you to approve an update again. Your settings, alerts and recorded history stay.
 
 At first launch Metron offers to record in the background and to stay in the menu bar. Both are off until you turn them on, and Settings has both.
 
@@ -80,9 +80,11 @@ The macOS app adds:
   - **Zoom** around the pointer with ⌘-scroll or a pinch.
   - **From an alert to its cause:** a click on a notification, a spike or an alert opens that moment with its processes drawn.
   - **What a gap means:** up to 3 hours, lines come from records that list the ten busiest processes. When a process wasn't among them and may have used more than 1% of a core, its line has a gap, not a 0. Longer views use the summary of every minute, which lists every process that used at least 0.01 s of CPU time.
-- **Menu bar** (Settings › General, off by default): the CPU load at a glance, orange after a spike and red after an alert. Its panel has load and frequency per tier and the five busiest apps. With only the menu-bar item, Metron samples every 3 seconds and uses 1.5–2% of one core, against 5–7% with its window open.
+- **Menu bar** (Settings › General, off by default): the CPU load at a glance, orange after a spike and red after an alert. Its panel has load and frequency per tier and the five busiest apps. With only the menu-bar item, Metron samples every 3 seconds and uses about 0.5% of one core, against 2–3% with its window open.
 - **Alerts** (Settings): "processes named `cargo*` above 300 % for 10 s" logs an event, marks the graph and can post a notification. Alerts only watch.
 - **Pinning:** pin a process name (right-click a row) to keep it at the top of the grid and draw it on the graph.
+- **Light or dark:** as macOS is, or as you choose in Settings › General.
+- **VoiceOver** reads every figure, and everything you can click has a name.
 - **Recording:** the Record button writes the same CSV files as `metron record --procs` to `~/Documents/Metron`.
 
 ```text
@@ -234,15 +236,15 @@ macOS refuses most per-process reads for processes owned by root or other users.
 
 ## How it works
 
-Rust does the sampling. The SwiftUI app only displays it: once a second it pulls a finished `Snapshot` through [UniFFI](https://github.com/mozilla/uniffi-rs).
+Metron is written in Rust. The app draws its own interface with [GPUI](https://github.com/zed-industries/gpui) and [GPUI Kit](https://github.com/longbridge/gpui-kit), which also run on Windows and Linux. The command line tool and the background recorder contain nothing of it.
 
 | Crate | Role |
 | --- | --- |
 | `metron-sampler` | Topology, per-core load, the process table, cluster frequency/residency/power (macmon, on its own thread, degrading to "unavailable"), and the CSV recorder. All macOS FFI is isolated in `src/sys/`. Snapshots are built by pure functions and tested against recorded fixtures. |
 | `metron-cli` | The `metron` binary, including the background recorder. The app has a copy inside. |
 | `metron-model` | What happened between two snapshots: process starts, exits and CPU spikes, alerts, and totals per process name. Also the history files. Shared by the app and the background recorder. |
-| `metron-ffi` | UniFFI bindings for the macOS app: a `Sampler` object and flat snapshot records. |
-| `apple/` | The macOS app (SwiftUI) and the `MetronKit` Swift package. See [apple/README.md](apple/README.md). |
+| `metron-view` | What the app decides and says, without drawing: the process tree, search, sorting, totals, texts and the Timeline's ranges. |
+| `app/` | The app, a workspace of its own, so its packages never reach the crates above. All its macOS FFI is in `app/src/sys/`. |
 
 ## What it costs
 
@@ -250,15 +252,14 @@ Measured on a Mac mini M5 Pro with 550 to 700 processes. Percentages are of one 
 
 | | CPU | Memory | Power |
 | --- | --- | --- | --- |
-| App, window open | 5–7% | about 240 MB | 35 mW |
-| App, only the menu-bar item | 1.5–2% | about 200 MB | |
+| App, window open | 2–3% | about 150 MB | 11–15 mW |
+| App, window and Timeline open | about 3% | about 180 MB | 11–15 mW |
+| App, only the menu-bar item | about 0.5% | about 35 MB | 1 mW |
 | `metron top` | about 1% | 13 MB | 24 mW |
 | `metron agent`, recording | 1.4% of a Performance core | 18 MB | 2.4 mW |
 | `metron serve` | 12 ms per scrape, nothing in between | 19 MB | |
 
 The status bar shows Metron's own CPU and memory use while it runs.
-
-With many processes on a busy Mac, the app can still drop a frame when the grid updates.
 
 ## Roadmap
 
@@ -272,29 +273,30 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-The macOS app needs Xcode and XcodeGen:
+The app is a workspace of its own and needs Rust 1.100 or later. The Command Line Tools are enough; you don't need Xcode.
 
 ```sh
-scripts/build-xcframework.sh
-cd apple && xcodegen && open Metron.xcodeproj
+scripts/app-build.sh          # builds build/app/Metron.app
+open build/app/Metron.app
+cd app && cargo clippy --all-targets -- -D warnings
 ```
 
-### Snapshot tests
+`open build/app/Metron.app --args -demo` shows made-up processes and keeps no settings.
 
-`scripts/snapshot-tests.sh` draws each of the app's screens off screen from made-up data, in light and dark, and compares it with the saved picture in `apple/MetronSnapshotTests/__Snapshots__`. When a screen differs, `build/snapshot-failures` holds the saved picture, the new one and the difference.
+### Tests of the app
 
-- **What the window costs:** `scripts/ui-cost.sh` counts the instructions one tick takes, with busy made-up data that is the same every time. Compare it with the commit before yours. It also counts one redraw of the Timeline. It shows a window for a few seconds.
-- **After an intended change:** `scripts/snapshot-tests.sh --record`, then look at the changed pictures before you commit them.
-- **After a macOS update:** fonts and controls change, so the tests are skipped until you record again. Do that from a clean checkout.
-- **`TimelineTests.swift`** checks what the Timeline does rather than how it looks: moving, stepping, zooming, clicking and dragging. The clicks go to a window outside the screen, so your pointer stays yours.
+`scripts/app-tests.sh` clicks, types and draws in memory. No window opens, and your pointer and keyboard focus stay where they are.
+
+- **Pictures:** it draws every screen from made-up data, in light and dark, and compares it with the saved picture in `app/tests/pictures`. A picture that differs is left in `app/target/pictures`.
+- **After an intended change:** `scripts/app-tests.sh --record`, then look at the changed pictures before you commit them. Add a word such as `timeline` to draw only the pictures with it in their name.
+- **After a macOS update:** fonts change, so the pictures may differ. `app/tests/pictures/recorded-on.txt` says which version they are from.
+- **What the app costs:** `scripts/app-cost.sh build/app/Metron.app` measures it while it runs, with settings of its own. Give it an older build too to compare them side by side.
 - **`metron top`** has saved frames in `crates/metron-cli/tests/snapshots`, checked by `cargo test`. `UPDATE_SNAPSHOTS=1 cargo test` rewrites them.
-
-The tests use [swift-snapshot-testing](https://github.com/pointfreeco/swift-snapshot-testing) in a project of their own (`apple/snapshot-tests.yml`), so building the app never downloads it.
 
 ### Releasing
 
-1. Bump `version` in `Cargo.toml` and `MARKETING_VERSION` in `apple/project.yml` (the packaging script refuses mismatches), and add a `CHANGELOG.md` entry.
-2. `scripts/package-app.sh` builds the Release app and signs it ad hoc with the hardened runtime. It writes `dist/Metron-<version>.dmg`, its `.sha256` and `dist/release-notes.md`. Releases aren't notarized.
+1. Bump `version` in `Cargo.toml` and `app/Cargo.toml` (the packaging script refuses mismatches), and add a `CHANGELOG.md` entry.
+2. `scripts/package-app.sh` builds the app and signs it ad hoc with the hardened runtime. `scripts/licenses.py` puts the licenses of all packages into it, and stops at one it doesn't know. The script writes `dist/Metron-<version>.dmg`, its `.sha256` and `dist/release-notes.md`. Releases aren't notarized.
 3. Check by hand what the tests can't, in the app from the DMG:
    - Timeline: click a moment, step with ← and →, drag across a stretch and zoom into it. Click two names in the table, switch to Network, then zoom with ⌘-scroll and with a pinch. Drag the strip's window and both of its edges, click beside it, and move it with ← and →.
    - Alerts: with the recorder on, set one that fires soon (`*` above 50% for 5 s, with a notification). Click the notification: the Timeline opens at that moment. Do it again with every window closed and only the menu-bar item left.
@@ -305,13 +307,14 @@ The tests use [swift-snapshot-testing](https://github.com/pointfreeco/swift-snap
    - Columns: hover a header for its tooltip, drag a column's edge, and move a column. Names, totals and figures still end at the same edge.
    - Inspector: the signature of an app you know, with Check All Files, and the open files of an editor with a document open.
    - Tiles: click each one, and a process in its details. Hover the graph; with the recorder on, click it: the Timeline opens at that moment.
-   - First launch: `defaults delete com.spirosgerokostas.metron welcomed`, then open Metron. Not Now changes nothing and the sheet stays away. The empty Timeline has the switch for the recorder too. In System Settings › General › Login Items, see what name the recorder has.
+   - First launch: start with `open -n Metron.app --args -settings /tmp/new.json`, once on a Mac where Metron never ran. Not Now changes nothing and the sheet stays away.
+   - An update from 0.2.0: pins, columns, alerts and the menu-bar item are as before. The empty Timeline has the switch for the recorder too. In System Settings › General › Login Items, see what name the recorder has.
    - Help › What Metron Can Read Here: nothing says "Not available", and Copy works.
-   - Metron › About Metron: the version, and what Metron never does.
+   - Metron › About Metron: the version, and what Metron never does. Help › Third-Party Licenses opens a text.
 4. Publish: tag `v<version>` and attach the DMG and checksum to a GitHub release, with `release-notes.md` as its notes. The crates aren't published to crates.io.
 
-`swift scripts/make-icon.swift` redraws the app icon into `apple/Metron/Assets.xcassets`.
+`swift scripts/make-icon.swift` redraws the app icon into `app/Metron.iconset`.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The app also contains open-source packages under their own licenses: see Help › Third-Party Licenses.

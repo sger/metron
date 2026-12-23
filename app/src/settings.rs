@@ -135,7 +135,7 @@ impl Settings {
     }
 
     /// Columns that joined since it was saved stand at the end, hidden.
-    fn repair(&mut self) {
+    pub fn repair(&mut self) {
         let mut seen = BTreeSet::new();
         self.columns.retain(|column| seen.insert(*column));
         for column in Column::ALL {
@@ -206,21 +206,40 @@ pub struct SettingsFile {
     path: Option<PathBuf>,
     /// What the file says.
     saved: String,
+    /// Where the background recorder looks for the alert rules.
+    rules: Option<PathBuf>,
 }
 
 impl SettingsFile {
-    /// `~/Library/Application Support/Metron Next/settings.json`.
+    /// `~/Library/Application Support/Metron/settings.json`, beside the
+    /// recorder's files.
     pub fn usual_place() -> Option<PathBuf> {
         let home = std::env::home_dir()?;
         let folder = home.join("Library/Application Support").join(crate::NAME);
         Some(folder.join("settings.json"))
     }
 
-    pub fn open(path: Option<PathBuf>) -> (Self, Settings) {
-        let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
-        let saved = text.unwrap_or_default();
-        let settings = Settings::read(&saved);
-        (Self { path, saved }, settings)
+    /// Without a file, the first ones come from `first`.
+    pub fn open(path: Option<PathBuf>, first: impl FnOnce() -> Settings) -> (Self, Settings) {
+        let text = path.as_ref().map(std::fs::read_to_string);
+        let is_missing = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+        let settings = match &text {
+            Some(Ok(text)) => Settings::read(text),
+            Some(Err(e)) if is_missing(e) => first(),
+            _ => Settings::default(),
+        };
+        let saved = text.and_then(Result::ok).unwrap_or_default();
+        let rules = None;
+        (Self { path, saved, rules }, settings)
+    }
+
+    /// From now on the background recorder gets the alert rules too. Only
+    /// for the user's own settings, not for a trial with other ones.
+    pub fn share_rules(&mut self) {
+        self.rules = self
+            .path
+            .as_ref()
+            .map(|p| p.with_file_name("alert-rules.json"));
     }
 
     /// Writes them if they changed.
@@ -233,14 +252,35 @@ impl SettingsFile {
             replace(path, &text)?;
             self.saved = text;
         }
+        if let Some(rules) = &self.rules {
+            share(rules, &settings.alert_rules)?;
+        }
         Ok(())
     }
+}
+
+/// The recorder reads the file again whenever its date changes, so it stays
+/// alone while it says the same.
+fn share(path: &Path, rules: &[AlertRule]) -> io::Result<()> {
+    let there = std::fs::read_to_string(path);
+    let is_same = match &there {
+        Ok(text) => serde_json::from_str::<Vec<AlertRule>>(text).is_ok_and(|there| there == rules),
+        Err(_) => rules.is_empty(),
+    };
+    if is_same {
+        return Ok(());
+    }
+    replace(path, &serde_json::to_string(rules)?)
 }
 
 /// All at once, so that a crash never leaves half a file.
 fn replace(path: &Path, text: &str) -> io::Result<()> {
     if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
+        let mut new = std::fs::DirBuilder::new();
+        // The history is in there too, and only for the user.
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+        new.recursive(true).create(folder)?;
     }
     let new = path.with_extension("new");
     std::fs::write(&new, text)?;
@@ -250,13 +290,14 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{Frame, Settings, SettingsFile};
+    use metron_model::AlertRule;
     use metron_view::{Column, Layout, Preset, TileKind};
 
     #[test]
     fn they_come_back_as_they_were_saved() {
         let folder = std::env::temp_dir().join(format!("metron-settings-{}", std::process::id()));
         let path = Some(folder.join("deeper/settings.json"));
-        let (mut file, mut settings) = SettingsFile::open(path.clone());
+        let (mut file, mut settings) = SettingsFile::open(path.clone(), Settings::default);
         assert_eq!(settings, Settings::default());
         settings.layout = Layout::Apps;
         settings.pinned.insert("compiler".into());
@@ -273,7 +314,56 @@ mod tests {
             height: 700.0,
         });
         file.save(&settings).unwrap();
-        assert_eq!(SettingsFile::open(path).1, settings);
+        assert_eq!(
+            SettingsFile::open(path, || panic!("it is there")).1,
+            settings
+        );
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_first_ones_come_from_the_older_app() {
+        let folder = std::env::temp_dir().join(format!("metron-first-{}", std::process::id()));
+        let path = Some(folder.join("settings.json"));
+        let older = || Settings {
+            shows_events: true,
+            ..Settings::default()
+        };
+        let (mut file, settings) = SettingsFile::open(path.clone(), older);
+        assert!(settings.shows_events);
+        file.save(&Settings::default()).unwrap();
+        // It is asked only once.
+        assert!(!SettingsFile::open(path.clone(), older).1.shows_events);
+        // A file that is there but can't be read isn't a first start.
+        std::fs::write(path.as_ref().unwrap(), [0xff, 0xfe]).unwrap();
+        assert!(!SettingsFile::open(path, older).1.shows_events);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_recorder_gets_the_alert_rules() {
+        let folder = std::env::temp_dir().join(format!("metron-rules-{}", std::process::id()));
+        let rules = folder.join("alert-rules.json");
+        let (mut file, mut settings) =
+            SettingsFile::open(Some(folder.join("settings.json")), Settings::default);
+        settings.alert_rules = crate::demo::alert_rules();
+        file.save(&settings).unwrap();
+        assert!(!rules.exists(), "a trial with other settings");
+        file.share_rules();
+        file.save(&settings).unwrap();
+        let read = || -> Vec<AlertRule> {
+            serde_json::from_str(&std::fs::read_to_string(&rules).unwrap()).unwrap()
+        };
+        assert_eq!(read(), settings.alert_rules);
+        let date = || std::fs::metadata(&rules).unwrap().modified().unwrap();
+        let before = date();
+        settings.shows_events = true;
+        file.save(&settings).unwrap();
+        assert_eq!(date(), before, "nothing new for the recorder");
+        // The last rule is gone, not the file.
+        settings.alert_rules.clear();
+        file.save(&settings).unwrap();
+        assert!(read().is_empty());
         std::fs::remove_dir_all(folder).unwrap();
     }
 

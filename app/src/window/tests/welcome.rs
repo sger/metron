@@ -83,7 +83,7 @@ fn a_recorder_that_does_not_start_keeps_it_open(cx: &mut TestAppContext) {
         "install" => Err("launchctl couldn't load the login item".to_owned()),
         _ => Err("no status".to_owned()),
     };
-    let recorder = Recorder::new(Arc::new(run), AppLocation::Permanent, true);
+    let recorder = Recorder::new(Arc::new(run), AppLocation::Permanent);
     let (model, cx) = open(recorder, cx);
     let before = cx.update(|window, _| window.bounds().size.height);
     click(RECORD, cx);
