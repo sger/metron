@@ -170,7 +170,7 @@ fn a_busy_app_leads_to_its_row(cx: &mut TestAppContext) {
         close_main(cx);
     }
     // The other buttons.
-    for (button, windows) in [("Timeline", 1), ("Open Metron", 1), ("Settings", 2)] {
+    for (button, windows) in [("Timeline", 1), ("Open Metron", 2), ("Settings", 3)] {
         if panel(cx).is_none() {
             pass(1, cx);
             open_panel(cx);
@@ -203,7 +203,11 @@ fn a_spike_colours_the_icon_until_somebody_looks(cx: &mut TestAppContext) {
     let mut inside = open_panel(cx);
     assert_eq!(label(cx).attention, None, "seen");
     click("event 0", &mut inside);
-    assert_eq!(count(cx), 1, "the main window, until there is a Timeline");
+    assert_eq!(
+        count(cx),
+        1,
+        "the main window, until the Timeline shows a moment"
+    );
 }
 
 #[gpui_kit::test]

@@ -10,6 +10,7 @@ pub mod actions;
 pub mod demo;
 mod draw;
 pub mod feed;
+pub mod history;
 pub mod icons;
 pub mod look;
 mod menu_bar;
@@ -33,6 +34,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use actions::Actions;
+use history::Source;
 use model::Model;
 use reads::Reads;
 use recorder::Recorder;
@@ -49,12 +51,14 @@ const HOME: &str = "https://github.com/sger/metron";
 /// the lower right corner without taking the focus, `-inspect` selects the app
 /// itself, `-record <folder>` starts a recording there, `-open settings` opens
 /// that window too, and `-closed` opens none if Metron is in the menu bar.
-/// `-panel` opens the panel there.
+/// `-panel` opens the panel there. `-history <folder>` shows another history
+/// in the Timeline.
 struct Options {
     demo: bool,
     aside: bool,
     inspects: bool,
     records: Option<PathBuf>,
+    history: Option<PathBuf>,
     settings: Option<PathBuf>,
     opens: Option<Place>,
     closed: bool,
@@ -76,6 +80,7 @@ impl Options {
             aside: has("-aside"),
             inspects: has("-inspect"),
             records: place("-record"),
+            history: place("-history"),
             settings: place("-settings").or_else(usual),
             closed: has("-closed"),
             panel: has("-panel"),
@@ -170,7 +175,12 @@ pub fn run() {
             recorder
         });
         notices::listen(cx);
-        let mut shared = Windows::new(model.clone(), sampling.clone(), recorder);
+        let history = match options.history {
+            Some(folder) => Source::of(folder),
+            None if options.demo => demo::history::source(),
+            None => Source::real(),
+        };
+        let mut shared = Windows::new(model.clone(), sampling.clone(), recorder, history);
         shared.is_aside = options.aside;
         shared.welcomes = !options.demo && !model.read(cx).settings().welcomed;
         windows::begin(shared, cx);

@@ -35,7 +35,10 @@ pub fn start_with(
         let sampling = cx.new(|cx| Sampling::new(of, true, Shelf::usual(true), cx));
         let recorder = cx.new(|_| recorder);
         notices::listen(cx);
-        windows::begin(Windows::new(model.clone(), sampling, recorder), cx);
+        windows::begin(
+            Windows::new(model.clone(), sampling, recorder, demo::history::source()),
+            cx,
+        );
         windows::show(Place::Main, cx);
         model
     })

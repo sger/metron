@@ -3,6 +3,8 @@
 //! (`MetronSnapshotTests/Fixtures.swift`), so that both can be laid side by
 //! side. Nothing here comes from a real machine.
 
+pub mod history;
+
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -552,6 +554,21 @@ pub fn recorder_status() -> AgentStatus {
         history_bytes: 48_300_000,
         first_record_ms: Some(NOW_MS as u64 - 86_400_000),
         last_record_ms: Some(NOW_MS as u64),
+    }
+}
+
+/// One that was never turned on.
+pub fn recorder_off() -> AgentStatus {
+    AgentStatus {
+        state: AgentState::Off,
+        installed: false,
+        program: None,
+        program_exists: false,
+        version: None,
+        history_bytes: 0,
+        first_record_ms: None,
+        last_record_ms: None,
+        ..recorder_status()
     }
 }
 

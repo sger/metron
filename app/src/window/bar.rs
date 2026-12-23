@@ -19,7 +19,6 @@ use crate::windows::{self, Place};
 pub const HEIGHT: f32 = 52.;
 /// The least the search field gets; the buttons left of it keep their width.
 const SEARCH: std::ops::RangeInclusive<f32> = 120.0..=324.;
-const LATER: &str = "Comes with a later version";
 const SCOPE: &str = "All processes, or only those that used at least 0.1% of a core in the \
                      last 60 s";
 
@@ -229,7 +228,14 @@ impl Main {
             item(record.0, record.1, 58., None, record.2, {
                 Some(|this, cx| this.record(cx))
             }),
-            item("timeline", "Timeline", 93.3, None, LATER, None),
+            item(
+                "timeline",
+                "Timeline",
+                93.3,
+                None,
+                "Look back at what was recorded in the background (⇧⌘T)",
+                Some(|_, cx| cx.defer(|cx| windows::show(Place::Timeline, cx))),
+            ),
             item(
                 "insights",
                 "Insights",

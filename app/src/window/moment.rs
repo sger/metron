@@ -5,6 +5,8 @@
 //! on under it. It lies beside the graph, not in it: a view that changes
 //! takes those around it along, and the graph is expensive to draw.
 
+use std::rc::Rc;
+
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use metron_view::events::{GraphMarker, MarkerKind};
@@ -48,40 +50,34 @@ impl Moment {
             cx.notify();
         }
     }
+}
 
-    /// Hears where the pointer is.
-    fn watch(cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let this = cx.entity();
-        let place = |bounds, window: &mut Window, _: &mut App| {
-            window.insert_hitbox(bounds, HitboxBehavior::Normal)
-        };
-        let listen =
-            move |bounds: Bounds<Pixels>, plot: Hitbox, window: &mut Window, _: &mut App| {
-                let left = this.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Bubble {
-                        return;
-                    }
-                    let at = || {
-                        let x = f32::from(event.position.x - bounds.left());
-                        (x, f32::from(bounds.size.width))
-                    };
-                    let pointer = plot.is_hovered(window).then(at);
-                    this.update(cx, |this, cx| this.point_at(pointer, cx));
-                });
-                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble {
-                        left.update(cx, |this, cx| this.point_at(None, cx));
-                    }
-                });
+/// Tells where the pointer is over this element, from its left edge, and how
+/// wide it is.
+pub fn follow_pointer(tell: impl Fn(Option<(f32, f32)>, &mut App) + 'static) -> Canvas<Hitbox> {
+    let tell = Rc::new(tell);
+    let place = |bounds, window: &mut Window, _: &mut App| {
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    };
+    let listen = move |bounds: Bounds<Pixels>, plot: Hitbox, window: &mut Window, _: &mut App| {
+        let left = Rc::clone(&tell);
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            let at = || {
+                let x = f32::from(event.position.x - bounds.left());
+                (x, f32::from(bounds.size.width))
             };
-        canvas(place, listen)
-            .absolute()
-            .top_0()
-            .left_0()
-            .right(LABELS)
-            .bottom(NOW)
-    }
+            tell(plot.is_hovered(window).then(at), cx);
+        });
+        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                left(None, cx);
+            }
+        });
+    };
+    canvas(place, listen)
 }
 
 /// "CPU 44% · Super 78% · GPU 30%". It wraps between figures only.
@@ -180,7 +176,13 @@ fn bubble(model: &Model, moment: &SystemPoint, mark: Option<&GraphMarker>, cx: &
 
 impl Render for Moment {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layer = div().absolute().inset_0().child(Self::watch(cx));
+        let this = cx.entity();
+        let watch = follow_pointer(move |at, cx| this.update(cx, |this, cx| this.point_at(at, cx)));
+        let watch = watch.absolute().top_0().left_0();
+        let layer = div()
+            .absolute()
+            .inset_0()
+            .child(watch.right(LABELS).bottom(NOW));
         let Some((x, width)) = self.pointer else {
             return layer;
         };

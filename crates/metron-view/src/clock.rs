@@ -162,6 +162,80 @@ impl Clock {
         }
         days
     }
+
+    /// Up to nine round times from `from_ms` to `to_ms` for the axis of a
+    /// graph, each as it is written there. Over more than a day and a half
+    /// they are days: "Wed 14".
+    pub fn axis(&self, from_ms: u64, to_ms: u64) -> Vec<(u64, String)> {
+        const HOUR: u64 = 3600;
+        const STEPS: [u64; 12] = [
+            10,
+            30,
+            60,
+            120,
+            300,
+            900,
+            1800,
+            HOUR,
+            2 * HOUR,
+            3 * HOUR,
+            6 * HOUR,
+            12 * HOUR,
+        ];
+        const MOST: u64 = 8;
+        let length = to_ms.saturating_sub(from_ms);
+        if length > 36 * HOUR * 1000 {
+            let days = self.days(from_ms.saturating_sub(1), to_ms + 1);
+            let every = days.len().div_ceil(MOST as usize).max(1);
+            let days = days.into_iter().step_by(every);
+            return days.map(|ms| (ms, self.weekday_and_day(ms))).collect();
+        }
+        let fits = |step: &&u64| length <= **step * 1000 * MOST;
+        let step = *STEPS.iter().find(fits).unwrap_or(&(12 * HOUR));
+        let times: Vec<u64> = if step < HOUR {
+            // Round in the user's time zone, which may be half an hour off.
+            let offset = i64::from(self.at(from_ms).offset().seconds()) * 1000;
+            let step = step * 1000;
+            let local = from_ms.saturating_add_signed(offset);
+            let first = local.div_ceil(step) * step;
+            let first = first.saturating_add_signed(-offset);
+            (first..=to_ms).step_by(step as usize).collect()
+        } else {
+            self.hours(from_ms, to_ms, step / HOUR)
+        };
+        let text = |ms| {
+            if step < 60 {
+                self.time_with_seconds(ms)
+            } else {
+                self.time(ms)
+            }
+        };
+        times.into_iter().map(|ms| (ms, text(ms))).collect()
+    }
+
+    /// Every `step` hours of the day. An hour that the clocks skip counts
+    /// once.
+    fn hours(&self, from_ms: u64, to_ms: u64, step: u64) -> Vec<u64> {
+        let mut times: Vec<u64> = Vec::new();
+        let last = self.at(to_ms).date();
+        let mut date = self.at(from_ms).date();
+        loop {
+            for hour in (0..24).step_by(step as usize) {
+                let time = date.at(hour, 0, 0, 0);
+                let time = time.to_zoned_datetime(self.time_zone.clone()).ok();
+                let ms = time.and_then(|t| u64::try_from(t.timestamp().as_millisecond()).ok());
+                let is_next = |ms: &u64| times.last().is_none_or(|last| ms > last);
+                let ms = ms.filter(|ms| (from_ms..=to_ms).contains(ms));
+                if let Some(ms) = ms.filter(is_next) {
+                    times.push(ms);
+                }
+            }
+            match date.tomorrow() {
+                Ok(next) if next <= last => date = next,
+                _ => return times,
+            }
+        }
+    }
 }
 
 fn month(date: Date) -> &'static str {

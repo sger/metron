@@ -21,6 +21,7 @@ actions!(
         ShowSettings,
         ShowMain,
         ShowInsights,
+        ShowTimeline,
         ShowSources,
         Help,
         Quit,
@@ -52,6 +53,9 @@ actions!(
         ScrollToEnd,
         ScrollUp,
         ScrollDown,
+        // With the arrow keys in the Timeline's strip.
+        StripEarlier,
+        StripLater,
         // The details of a tile, and the panel in the menu bar.
         CloseDetails,
         ClosePanel,
@@ -78,6 +82,7 @@ pub fn init(cx: &mut App) {
         "cmd-q" => Quit,
         "cmd-," => ShowSettings,
         "shift-cmd-i" => ShowInsights,
+        "shift-cmd-t" => ShowTimeline,
         "cmd-h" => Hide,
         "alt-cmd-h" => HideOthers,
         "cmd-w" => CloseWindow,
@@ -100,6 +105,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("pageup", ScrollUp, list),
         KeyBinding::new("pagedown", ScrollDown, list),
         KeyBinding::new("escape", NoAction {}, list),
+        KeyBinding::new("left", StripEarlier, Some("Strip")),
+        KeyBinding::new("right", StripLater, Some("Strip")),
         KeyBinding::new("escape", CloseDetails, Some("Details")),
         KeyBinding::new("escape", ClosePanel, Some("Panel")),
         KeyBinding::new("escape", Decline, Some("Welcome")),
@@ -243,6 +250,7 @@ pub fn show(checks: &Checks, cx: &App) {
                 MenuItem::separator(),
                 MenuItem::action(NAME, ShowMain),
                 MenuItem::action("Insights", ShowInsights),
+                MenuItem::action("Timeline", ShowTimeline),
             ],
         ),
         menu(

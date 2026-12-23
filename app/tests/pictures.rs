@@ -23,10 +23,11 @@ use gpui_kit::{
 use image::RgbaImage;
 use metron_app::actions::{Refusal, Target, confirmation, dialog, explanation};
 use metron_app::feed::Recording;
+use metron_app::history::{History, Source};
 use metron_app::model::Model;
 use metron_app::recorder::Recorder;
 use metron_app::settings::SettingsTab;
-use metron_app::window::{Insights, Main, Panel, Settings, Sources, Welcome};
+use metron_app::window::{Insights, Main, Panel, Settings, Sources, Timeline, Welcome};
 use metron_app::{demo, icons, look, recorder};
 use metron_model::{Event, EventKind};
 use metron_sampler::{BatteryInfo, CpuPowerSource, SourceStatus, ThermalState, UsageReading};
@@ -161,6 +162,30 @@ impl Pictures {
                         model
                     });
                     cx.new(|cx| Insights::new(model, window, cx))
+                },
+                act,
+            )
+        });
+    }
+
+    /// The Timeline, below its title bar as high as this.
+    fn timeline(
+        &mut self,
+        name: &str,
+        modes: &[ThemeMode],
+        room: (f32, f32),
+        source: impl Fn() -> Source,
+        act: fn(&mut HeadlessAppContext, AnyWindowHandle),
+    ) {
+        self.each(name, modes, |this, mode| {
+            this.draw(
+                mode,
+                room,
+                |window, cx| {
+                    let model = cx.new(|_| demo::filled());
+                    let history = cx.new(|_| History::new(source()));
+                    let recorder = cx.new(|_| demo::recorder(demo::recorder_off()));
+                    cx.new(|cx| Timeline::new(model, history, recorder, window, cx))
                 },
                 act,
             )
@@ -352,6 +377,7 @@ fn draw_all(p: &mut Pictures) {
     draw_welcome(p);
     draw_insights(p);
     draw_sources(p);
+    draw_timeline(p);
     p.window("list-flat", &[LIGHT, DARK], list, |m| {
         without_graph(m);
         m.change(|s| s.layout = Layout::Flat);
@@ -730,6 +756,45 @@ fn draw_sources(p: &mut Pictures) {
         m.snapshot = None;
         m.error = Some("this Mac has no cores Metron knows".into());
     });
+}
+
+fn draw_timeline(p: &mut Pictures) {
+    let usual = demo::history::source;
+    // As high as its part of the Swift app's picture.
+    let room = (1040., 340.);
+    p.timeline("timeline", &[LIGHT, DARK], room, usual, |_, _| ());
+    p.timeline("timeline-week", &[LIGHT, DARK], room, usual, |cx, w| {
+        point_at(cx, w, (207., 20.), true);
+    });
+    p.timeline(
+        "timeline-day-small",
+        &[LIGHT],
+        (760., 452.),
+        usual,
+        |cx, w| {
+            point_at(cx, w, (129., 20.), true);
+        },
+    );
+    // The pointer near the spike's mark.
+    p.timeline("timeline-spike", &[LIGHT, DARK], room, usual, |cx, w| {
+        point_at(cx, w, (476., 120.), false);
+    });
+    // A week earlier there is nothing.
+    p.timeline("timeline-gap", &[LIGHT], room, usual, |cx, w| {
+        point_at(cx, w, (207., 20.), true);
+        point_at(cx, w, (408., 20.), true);
+    });
+    let nowhere = || Source {
+        folder: "/nowhere".into(),
+        ..demo::history::source()
+    };
+    p.timeline(
+        "timeline-empty",
+        &[LIGHT, DARK],
+        (1040., 480.),
+        nowhere,
+        |_, _| (),
+    );
 }
 
 fn draw_welcome(p: &mut Pictures) {

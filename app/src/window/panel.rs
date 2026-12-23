@@ -344,13 +344,16 @@ impl Panel {
         let open = open.on_press(cx.listener(|this, _, window, cx| {
             this.leave(window, cx, |cx| windows::show(Place::Main, cx));
         }));
-        let timeline = button("Timeline", false, cx).child("Timeline");
+        let timeline = button("Timeline", true, cx).child("Timeline");
+        let timeline = timeline.on_press(cx.listener(|this, _, window, cx| {
+            this.leave(window, cx, |cx| windows::show(Place::Timeline, cx));
+        }));
         div()
             .h(px(BUTTON))
             .flex()
             .gap_2()
             .child(open)
-            .child(timeline.tip(|_| Some("Comes with a later version".into())))
+            .child(timeline)
             .child(div().flex_1())
             .child(settings)
             .child(quit)

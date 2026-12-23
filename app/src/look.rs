@@ -154,3 +154,18 @@ pub fn bar(cx: &App) -> [Hsla; 4] {
         pick(cx, 0xe3e3e3, 0x4d4f50),
     ]
 }
+
+/// Time without records.
+pub fn gap() -> Hsla {
+    Hsla::from(rgb(0x8e8e93)).opacity(0.17)
+}
+
+/// One of several choices beside each other in a window: the ground, the one
+/// that counts, and the line between two others.
+pub fn segments(cx: &App) -> [Hsla; 3] {
+    [
+        pick(cx, 0xebebeb, 0x303030),
+        pick(cx, 0xcdcdcd, 0x4a4a4a),
+        pick(cx, 0xc0c0c0, 0x646464),
+    ]
+}

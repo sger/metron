@@ -8,6 +8,7 @@ mod menu_bar;
 mod recording;
 mod settings;
 mod spoken;
+mod timeline;
 mod welcome;
 mod windows;
 
@@ -62,10 +63,6 @@ fn the_title_bar_chooses_what_the_list_shows(cx: &mut TestAppContext) {
         assert_eq!(m.settings().layout, Layout::Flat);
         assert!(m.lines.iter().all(|l| l.depth == 0));
     });
-    // Those of later steps do nothing yet.
-    let before = model.read_with(cx, |m, _| m.settings().clone());
-    click("timeline", cx);
-    assert_eq!(model.read_with(cx, |m, _| m.settings().clone()), before);
 }
 
 #[gpui_kit::test]

@@ -197,6 +197,98 @@ impl TimelineRange {
     }
 }
 
+/// How many times as much time a pinch shows. Spread fingers (above 0) show
+/// less of it.
+pub fn pinch_factor(delta: f64) -> f64 {
+    (-delta).exp()
+}
+
+/// The same for scrolling with the Command key, upwards above 0. A wheel
+/// counts notches, a trackpad points.
+pub fn scroll_factor(delta: f64, is_precise: bool) -> f64 {
+    (-delta * if is_precise { 0.006 } else { 0.12 }).exp()
+}
+
+/// The figure at the top of the power graph: 5, 10, 20, 50 …, so that the
+/// scale doesn't jump about while the graph follows now.
+pub fn watts_top(peak: f64) -> f64 {
+    let round = [5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0];
+    round
+        .into_iter()
+        .find(|top| *top >= peak)
+        .unwrap_or(peak.ceil())
+}
+
+/// The CPU % that fills the strip's height. Most of the time a computer is
+/// nearly idle, which would be flat on a scale up to 100 %.
+pub fn strip_top(peak: f64) -> f64 {
+    peak.clamp(25.0, 100.0)
+}
+
+/// Times and places in the strip below the graphs, which shows everything
+/// that was recorded.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StripPlace {
+    pub from_ms: u64,
+    pub to_ms: u64,
+    /// In points.
+    pub width: f64,
+}
+
+impl StripPlace {
+    /// An hour of a week would be too thin to see and to hold.
+    pub const NARROWEST: f64 = 10.0;
+    /// How far beside an edge the pointer still holds it.
+    const REACH: f64 = 7.0;
+
+    fn length_ms(&self) -> f64 {
+        self.to_ms.saturating_sub(self.from_ms).max(1) as f64
+    }
+
+    pub fn x(&self, time_ms: u64) -> f64 {
+        let time = time_ms.clamp(self.from_ms, self.to_ms.max(self.from_ms));
+        self.width * (time - self.from_ms) as f64 / self.length_ms()
+    }
+
+    pub fn time_ms(&self, x: f64) -> u64 {
+        shifted(self.from_ms, self.ms(x))
+    }
+
+    /// How much time so many points are.
+    pub fn ms(&self, points: f64) -> i64 {
+        if self.width > 0.0 {
+            (self.length_ms() * points / self.width).round() as i64
+        } else {
+            0
+        }
+    }
+
+    /// Where the window over `range` begins and ends.
+    pub fn window(&self, range: &TimelineRange) -> (f64, f64) {
+        let (low, high) = (self.x(range.from_ms()), self.x(range.to_ms()));
+        if high - low >= Self::NARROWEST {
+            return (low, high);
+        }
+        let most = (self.width - Self::NARROWEST).max(0.0);
+        let start = ((low + high - Self::NARROWEST) / 2.0).clamp(0.0, most);
+        (start, start + Self::NARROWEST)
+    }
+
+    /// What a press at `x` holds; `None` beside the window. The edges are
+    /// held mostly from outside, so a narrow window can still be moved.
+    pub fn grip(&self, x: f64, range: &TimelineRange) -> Option<Grip> {
+        let (low, high) = self.window(range);
+        let inside = Self::REACH.min((high - low) / 4.0);
+        if (low - Self::REACH..low + inside).contains(&x) {
+            Some(Grip::Start)
+        } else if (high - inside..high + Self::REACH).contains(&x) {
+            Some(Grip::End)
+        } else {
+            (low..=high).contains(&x).then_some(Grip::Window)
+        }
+    }
+}
+
 fn shifted(time_ms: u64, by_ms: i64) -> u64 {
     time_ms.saturating_add_signed(by_ms)
 }

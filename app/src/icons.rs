@@ -29,6 +29,8 @@ icons!(
     "locked",
     "record",
     "timeline",
+    "earlier",
+    "later",
     "insights",
     "events",
     "graph",

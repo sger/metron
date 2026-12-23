@@ -8,11 +8,12 @@ use gpui_kit::{
     TitlebarOptions, WindowBounds, WindowKind, WindowOptions, point, px, size,
 };
 
+use crate::history::{History, Source};
 use crate::menu_bar::MenuBar;
 use crate::model::Model;
 use crate::recorder::Recorder;
 use crate::sampling::{Sampling, Viewer};
-use crate::window::{self, Insights, Main, Settings, Sources, Welcome};
+use crate::window::{self, Insights, Main, Settings, Sources, Timeline, Welcome};
 use crate::{look, menus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -20,6 +21,7 @@ pub enum Place {
     Main,
     Settings,
     Insights,
+    Timeline,
     /// What Metron can read on this computer.
     Sources,
     /// A sheet of the main window.
@@ -33,6 +35,7 @@ impl Place {
             "main" => Some(Self::Main),
             "settings" => Some(Self::Settings),
             "insights" => Some(Self::Insights),
+            "timeline" => Some(Self::Timeline),
             "sources" => Some(Self::Sources),
             "welcome" => Some(Self::Welcome),
             _ => None,
@@ -45,6 +48,8 @@ impl Place {
             Self::Main => Some(Viewer::Main),
             Self::Insights => Some(Viewer::Insights),
             Self::Sources => Some(Viewer::Sources),
+            // It shows what was recorded, not what is going on.
+            Self::Timeline => None,
             Self::Settings | Self::Welcome => None,
         }
     }
@@ -54,6 +59,8 @@ pub struct Windows {
     pub model: Entity<Model>,
     pub sampling: Entity<Sampling>,
     pub recorder: Entity<Recorder>,
+    /// What the Timeline reads.
+    pub history: Source,
     /// The main window in the lower right corner, another one in the lower
     /// left, without taking the focus.
     pub is_aside: bool,
@@ -72,11 +79,13 @@ impl Windows {
         model: Entity<Model>,
         sampling: Entity<Sampling>,
         recorder: Entity<Recorder>,
+        history: Source,
     ) -> Self {
         Self {
             model,
             sampling,
             recorder,
+            history,
             is_aside: false,
             welcomes: false,
             menu_bar: None,
@@ -98,6 +107,7 @@ pub fn begin(mut windows: Windows, cx: &mut App) {
     cx.on_action(|_: &menus::ShowMain, cx| show(Place::Main, cx));
     cx.on_action(|_: &menus::ShowSettings, cx| show(Place::Settings, cx));
     cx.on_action(|_: &menus::ShowInsights, cx| show(Place::Insights, cx));
+    cx.on_action(|_: &menus::ShowTimeline, cx| show(Place::Timeline, cx));
     cx.on_action(|_: &menus::ShowSources, cx| show(Place::Sources, cx));
     cx.on_window_closed(move |cx, id| {
         menu_bar.update(cx, |m, cx| m.window_closed(id, cx));
@@ -159,6 +169,7 @@ pub fn show(place: Place, cx: &mut App) {
         Place::Main => open_main(cx),
         Place::Settings => open_settings(cx),
         Place::Insights => open_insights(cx),
+        Place::Timeline => open_timeline(cx),
         Place::Sources => open_sources(cx),
         Place::Welcome => open_welcome(cx),
     }
@@ -263,6 +274,38 @@ fn open_insights(cx: &mut App) {
             let mut insights = Insights::new(model, window, cx);
             insights.sample(sampling, window, cx);
             insights
+        })
+    });
+    cx.spawn(async move |_| opened.await.map(|_| ()))
+        .detach_and_log_err(cx);
+}
+
+fn open_timeline(cx: &mut App) {
+    let windows = cx.global::<Windows>();
+    let (model, recorder) = (windows.model.clone(), windows.recorder.clone());
+    let source = windows.history.clone();
+    let frame = model.read(cx).settings().timeline_window.clone();
+    let (display, bounds) = window::place(frame.as_ref(), Timeline::SIZE, cx);
+    let (bounds, focus) = beside(bounds, cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id: display,
+        window_min_size: Some(Timeline::LEAST),
+        focus,
+        titlebar: Some(TitlebarOptions {
+            title: Some(Timeline::TITLE.into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        is_open(Place::Timeline, window.window_handle(), cx);
+        // What it has read goes with the window.
+        let history = cx.new(|_| History::new(source));
+        cx.new(|cx| {
+            let mut timeline = Timeline::new(model, history, recorder, window, cx);
+            timeline.follow(window, cx);
+            timeline
         })
     });
     cx.spawn(async move |_| opened.await.map(|_| ()))

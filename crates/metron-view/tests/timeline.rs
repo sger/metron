@@ -4,7 +4,10 @@ use metron_model::history::Figure;
 use metron_view::Clock;
 use metron_view::clock::TimeZone;
 use metron_view::drawn::{DrawnNames, figure_text, figure_top};
-use metron_view::timeline::{Bounds, Grip, Span, TimelineRange};
+use metron_view::timeline::{
+    Bounds, Grip, Span, StripPlace, TimelineRange, pinch_factor, scroll_factor, strip_top,
+    watts_top,
+};
 
 /// 15 Jan 2026 10:00:20 UTC.
 const NOW: u64 = 1_768_471_220_000;
@@ -353,5 +356,115 @@ mod clock {
         let midnight = NOW - 20 * SECOND - 10 * HOUR;
         assert!(utc.days(midnight, midnight + DAY).is_empty());
         assert_eq!(utc.days(midnight - 1, midnight + DAY + 1).len(), 2);
+    }
+
+    fn times(clock: &Clock, from: u64, to: u64) -> Vec<String> {
+        let axis = clock.axis(from, to);
+        assert!(axis.iter().all(|(ms, _)| (from..=to).contains(ms)));
+        assert!(axis.len() <= 9, "{axis:?}");
+        axis.into_iter().map(|(_, text)| text).collect()
+    }
+
+    #[test]
+    fn an_axis_has_round_times() {
+        let utc = clock("UTC");
+        let ten = NOW - 20 * SECOND;
+        let hour = times(&utc, ten - HOUR, ten);
+        assert_eq!(hour, ["9:00", "9:15", "9:30", "9:45", "10:00"]);
+        assert_eq!(times(&utc, NOW - HOUR, NOW)[0], "9:15");
+        let day = times(&utc, ten - DAY, ten);
+        assert_eq!(day[..3], ["12:00", "15:00", "18:00"]);
+        assert_eq!(day.len(), 8);
+        let week = times(&utc, ten - 7 * DAY, ten);
+        assert_eq!((week.len(), week[0].as_str()), (7, "Fri 9"));
+        // Shorter than a minute apart they need their seconds.
+        let minute = times(&utc, ten, ten + 60 * SECOND);
+        assert_eq!(minute[..2], ["10:00:00", "10:00:10"]);
+        // A long recording leaves out days, not room.
+        assert_eq!(times(&utc, ten - 20 * DAY, ten).len(), 7);
+    }
+
+    #[test]
+    fn an_axis_is_round_where_the_user_is() {
+        // Five and three quarter hours ahead of UTC.
+        let nepal = clock("Asia/Kathmandu");
+        let midnight = NOW - 20 * SECOND + 8 * HOUR + HOUR / 4;
+        assert_eq!(nepal.time(midnight), "0:00");
+        let hours = times(&nepal, midnight - 2 * HOUR, midnight);
+        assert_eq!(hours[..2], ["22:00", "22:15"]);
+        let day = times(&nepal, midnight - DAY, midnight);
+        assert_eq!(day[..2], ["0:00", "3:00"]);
+        // Berlin: 2:00 to 3:00 is missing, and it isn't there twice.
+        let berlin = clock("Europe/Berlin");
+        let one_am = 1_774_742_400_000;
+        let night = times(&berlin, one_am, one_am + 8 * HOUR);
+        assert_eq!(night[..3], ["1:00", "3:00", "4:00"]);
+    }
+}
+
+mod strip {
+    use super::*;
+
+    const TEN: u64 = NOW - 20 * SECOND;
+    const MINUTE: u64 = 60 * SECOND;
+    /// A day, 960 points wide.
+    const PLACE: StripPlace = StripPlace {
+        from_ms: TEN - DAY,
+        to_ms: TEN,
+        width: 960.0,
+    };
+
+    #[test]
+    fn its_window_can_always_be_held() {
+        assert_eq!(PLACE.x(TEN - HOUR), 920.0);
+        assert_eq!(PLACE.time_ms(920.0), TEN - HOUR);
+        assert_eq!(PLACE.ms(-40.0), -(HOUR as i64));
+        // Six hours: edges at 480 and 720.
+        let range = TimelineRange::new(TEN - 12 * HOUR, TEN - 6 * HOUR);
+        assert_eq!(PLACE.window(&range), (480.0, 720.0));
+        let grip = |x: f64| PLACE.grip(x, &range);
+        assert_eq!(
+            (grip(474.0), grip(486.0)),
+            (Some(Grip::Start), Some(Grip::Start))
+        );
+        assert_eq!(grip(600.0), Some(Grip::Window));
+        assert_eq!(
+            (grip(714.0), grip(726.0)),
+            (Some(Grip::End), Some(Grip::End))
+        );
+        assert_eq!((grip(470.0), grip(730.0)), (None, None));
+        // A minute would be less than a point wide.
+        let minute = TimelineRange::new(TEN - MINUTE, TEN);
+        assert_eq!(PLACE.window(&minute), (950.0, 960.0));
+        assert_eq!(PLACE.grip(955.0, &minute), Some(Grip::Window));
+        assert_eq!(PLACE.grip(945.0, &minute), Some(Grip::Start));
+        // Older than the strip: still there, at its left end.
+        let old = TimelineRange::new(TEN - 4 * DAY, TEN - 3 * DAY);
+        assert_eq!(PLACE.window(&old), (0.0, 10.0));
+    }
+
+    #[test]
+    fn nothing_breaks_without_room() {
+        let none = StripPlace {
+            width: 0.0,
+            ..PLACE
+        };
+        assert_eq!((none.ms(5.0), none.x(TEN)), (0, 0.0));
+        assert_eq!(none.window(&hour()), (0.0, 10.0));
+    }
+
+    #[test]
+    fn spreading_and_scrolling_up_show_less_time() {
+        assert!(pinch_factor(0.1) < 1.0 && pinch_factor(-0.1) > 1.0);
+        assert!(scroll_factor(30.0, true) < 1.0);
+        assert!(scroll_factor(-1.0, false) > 1.0);
+        assert_eq!(scroll_factor(0.0, true), 1.0);
+    }
+
+    #[test]
+    fn scales_are_round_and_never_flat() {
+        assert_eq!([0.3, 5.0, 24.6].map(watts_top), [5.0, 5.0, 50.0]);
+        assert_eq!(watts_top(700.2), 701.0);
+        assert_eq!([4.0, 61.0, 130.0].map(strip_top), [25.0, 61.0, 100.0]);
     }
 }

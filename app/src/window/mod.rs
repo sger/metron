@@ -20,6 +20,7 @@ mod status;
 #[cfg(test)]
 mod tests;
 mod tiles;
+mod timeline;
 mod tip;
 mod totals;
 mod trend;
@@ -59,6 +60,7 @@ pub use panel::Panel;
 pub use place::{USUAL, frame, options, place};
 pub use settings::Settings;
 pub use sources::Sources;
+pub use timeline::Timeline;
 pub use welcome::Welcome;
 
 /// How high graph and tiles can be.
