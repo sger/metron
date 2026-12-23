@@ -2,6 +2,8 @@
 
 ## 0.4.0 — unreleased
 
+Longer history and clearer answers: the Timeline shows 30 days, lists what happened in them, and draws memory, disk, heat and battery too.
+
 ### New
 
 - The Timeline shows up to 30 days.

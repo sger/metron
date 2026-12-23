@@ -7,8 +7,9 @@ Metron started on the Mac. The plan is to bring it to Windows and Linux, with th
 | | What | Status |
 | --- | --- | --- |
 | 0.1.0 – 0.3.0 | The Mac app, the command line tool and the background recorder | Done |
-| **0.4.0** | [Longer history, clearer answers](#040-longer-history-clearer-answers) (Mac) | **In progress** |
-| W1 | [The command line tool on Windows](#w1-the-command-line-tool-on-windows) | Next |
+| 0.4.0 | 30 days of history, more graphs and "What happened" (Mac) | Done |
+| **0.5.0** | [Clearer answers](#050-clearer-answers) (Mac) | **Next** |
+| W1 | [The command line tool on Windows](#w1-the-command-line-tool-on-windows) | Planned |
 | W2 | [The app on Windows](#w2-the-app-on-windows) | Planned |
 | L1 | [Linux](#l1-linux) | Planned |
 | W3 | [More detail on Windows](#w3-more-detail-on-windows) | Planned |
@@ -22,18 +23,15 @@ Metron started on the Mac. The plan is to bring it to Windows and Linux, with th
 - **Core tiers have the names the system gives them.** Metron never guesses.
 - **Builds aren't signed by Apple or Microsoft.** The README explains how to approve the app, or how to build it yourself.
 
-## 0.4.0: Longer history, clearer answers
+## 0.5.0: Clearer answers
 
-For the Mac, in eight steps:
+For the Mac, in five steps:
 
-1. **Lower CPU use** *(done)*. Each sample costs less, and Metron reads nothing it doesn't show.
-2. **30 days of history and "What happened"** *(done)*. The Timeline lists long stretches of high CPU, GPU, heat or memory use, with the program behind each one.
-3. **More graphs in the Timeline** *(done)*: memory, disk, temperature with fans, and battery. Gaps say why they are there: the Mac was asleep, it was off, or Metron wasn't recording.
-4. **"Unusual for this program".** Metron compares a program with its own last days, for example "usually 4%, now 60%". You can also compare two time ranges side by side.
-5. **Selecting several processes** to quit, pause or copy them together. Rows keep their places while the pointer is over the list.
-6. **"What keeps the Mac awake?" and "Which app uses this file?"**
-7. **Hints about leaks and leftovers:** memory, open files or child processes that keep growing, and helpers whose app is gone.
-8. **Access for AI tools.** `metron mcp` answers questions from the history. It is read-only and off until you turn it on. It never gives out command lines, paths, user names or open files.
+1. **"Unusual for this program".** Metron compares a program with its own last days, for example "usually 4%, now 60%". You can also compare two time ranges side by side.
+2. **Selecting several processes** to quit, pause or copy them together. Rows keep their places while the pointer is over the list.
+3. **"What keeps the Mac awake?" and "Which app uses this file?"**
+4. **Hints about leaks and leftovers:** memory, open files or child processes that keep growing, and helpers whose app is gone.
+5. **Access for AI tools.** `metron mcp` answers questions from the history. It is read-only and off until you turn it on. It never gives out command lines, paths, user names or open files.
 
 ## W1: The command line tool on Windows
 
@@ -74,6 +72,7 @@ The [changelog](../CHANGELOG.md) has the details.
 - **0.1.0:** the sampler, the command line tool, and the app with its process list and inspector.
 - **0.2.0:** capacity figures, network, disk and battery, GPU use per process, grouping by app, the background recorder, the Timeline, the menu bar item, JSON and Prometheus.
 - **0.3.0:** Pause and Background Mode, signatures and open files, and a new app written in Rust with [GPUI Kit](https://github.com/longbridge/gpui-kit). It uses about half as much CPU as the old one.
+- **0.4.0:** 30 days of history in compressed files, "What happened", graphs for memory, disk, heat and battery, the reason for gaps, and less CPU for every sample.
 
 ## You can help
 
